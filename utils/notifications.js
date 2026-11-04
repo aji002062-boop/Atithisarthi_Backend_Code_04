@@ -97,6 +97,11 @@ function buildNotificationEventRecord({
 }
 
 async function createNotificationEvent(input = {}) {
+  // A legacy callback may receive rounded JSON bigint IDs. The atomic intent
+  // retains the canonical ID; do not create a competing rounded-source card.
+  if(env.task7PaidOrderNotificationOutboxEnabled&&String(input.sourceType||"").trim().toLowerCase()==="order"&&typeof input.sourceId==="number"&&!Number.isSafeInteger(input.sourceId)){
+    throw new Error("PAID_ORDER_NOTIFICATION_CANONICAL_ID_REQUIRED");
+  }
   const record = buildNotificationEventRecord(input);
   const databaseClient = input.databaseClient || supabase;
   let result = await databaseClient
@@ -794,21 +799,26 @@ async function processNotificationEventDeliveryLegacy(notificationEvent = {}, op
 // The new branch preserves caller-scoped settings reads and mail rendering.
 // Only its internal lease RPCs use the explicit privileged delivery broker.
 async function performLeasedNotificationDelivery(notificationEvent, options, effect) {
+  const paidAdmission=env.task7PaidOrderNotificationOutboxEnabled?await require("./paid-order-notification-delivery-guard").assertPaidOrderNotificationAdmission(notificationEvent):null;
   const settings=await fetchHotelNotificationSettings(notificationEvent.hotel_slug,options.databaseClient||supabase);
   const reason=getNotificationDeliverySkipReason(notificationEvent,settings);
   if(reason)return{status:NOTIFICATION_SKIPPED_STATUS,errorMessage:reason};
   // Settings can involve I/O. Recheck the same lease immediately before SMTP.
   await effect.assertOwned();
   try{
+    const deliveryEvent=env.task7TestimonialNotificationOutboxEnabled&&options.testimonialIntentDelivery===true
+      ?require("./testimonial-delivery-projection").projectTestimonialDeliveryEvent(notificationEvent,true)
+      :env.task7PaidOrderNotificationOutboxEnabled&&(options.paidOrderIntentDelivery===true||paidAdmission==="ready")
+        ?require("./paid-order-notification-contract").projectPaidOrderDeliveryEvent(notificationEvent,true):notificationEvent;
     if(env.task7NotificationSmtpDeadlineEnabled){
       await sendBoundedNotificationSmtp({
         transportOptions:{host:String(env.notificationSmtpHost||"").trim(),port:Number(env.notificationSmtpPort||587),secure:!!env.notificationSmtpSecure,
           auth:{user:String(env.notificationSmtpUser||"").trim(),pass:String(env.notificationSmtpPass||"")}},
         mail:{disableFileAccess:true,disableUrlAccess:true,from:String(env.notificationEmailFrom||"").trim(),to:String(settings.ownerEmail||"").trim(),
-          subject:buildNotificationEmailSubject(notificationEvent),text:buildNotificationEmailText(notificationEvent),html:buildNotificationEmailHtml(notificationEvent)},
+          subject:buildNotificationEmailSubject(deliveryEvent),text:buildNotificationEmailText(deliveryEvent),html:buildNotificationEmailHtml(deliveryEvent)},
         signal:effect.signal,timeoutMs:45000
       });
-    }else await sendNotificationEventEmail(notificationEvent,settings);
+    }else await sendNotificationEventEmail(deliveryEvent,settings);
     return{status:NOTIFICATION_SENT_STATUS,errorMessage:null};
   }catch(error){
     if(error?.code==="NOTIFICATION_DELIVERY_LEASE_LOST")throw error;
@@ -824,7 +834,9 @@ async function processNotificationEventDelivery(notificationEvent = {}, options 
   if(env.task7QrLeasedWorkerEnabled&&!env.task7NotificationLeasesEnabled){
     throw Object.assign(new Error("NOTIFICATION_DELIVERY_SHARED_GATE_REQUIRED"),{code:"NOTIFICATION_DELIVERY_SHARED_GATE_REQUIRED"});
   }
+  if(env.task7PaidOrderNotificationOutboxEnabled&&!env.task7NotificationLeasesEnabled)throw new Error("PAID_ORDER_NOTIFICATION_SHARED_GATE_REQUIRED");
   if(!env.task7NotificationLeasesEnabled)return processNotificationEventDeliveryLegacy(notificationEvent,options);
+  if(env.task7PaidOrderNotificationOutboxEnabled)await require("./paid-order-notification-delivery-guard").assertPaidOrderNotificationAdmission(notificationEvent);
   leasedNotificationDelivery ||= createNotificationDeliveryGate({leaseStore:new NotificationDeliveryLeaseStore(supabase),perform:performLeasedNotificationDelivery});
   return leasedNotificationDelivery(notificationEvent,options);
 }

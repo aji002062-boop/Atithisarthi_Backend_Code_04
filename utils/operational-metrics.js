@@ -38,7 +38,7 @@ function createMetrics({ now = Date.now } = {}) {
   const startedAt = now();
   const requests = new Map();
   const database = Object.fromEntries(["success", "timeout", "deadlock", "lock_timeout", "serialization", "constraint", "connection", "other"].map((key) => [key, 0]));
-  const workers = { payment_webhook: {}, qr_outbox: {}, public_notification_intents: {} };
+  const workers = { payment_webhook: {}, qr_outbox: {}, public_notification_intents: {}, support_notification_intents: {}, testimonial_notification_intents: {}, staff_round_notification_intents: {}, paid_order_notification_intents: {} };
   let loop;
   let databaseDurationMs = 0;
   const count = (value) => Number.isFinite(value) && value >= 0 ? value : 0;

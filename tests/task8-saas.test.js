@@ -1,0 +1,142 @@
+"use strict";
+process.env.NODE_ENV = "test";
+process.env.SUPABASE_URL = "https://task8-tests.invalid";
+process.env.SUPABASE_SERVICE_ROLE_KEY = require("node:crypto").randomBytes(32).toString("base64url");
+process.env.JWT_SECRET = require("node:crypto").randomBytes(32).toString("base64url");
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { readSaasConfig } = require("../saas/config");
+const { parseCommand } = require("../saas/protocol");
+const { createSaasRouter, safeFailure } = require("../saas/router");
+const { createSaasStore } = require("../saas/store");
+const { createLegacyAdminFence } = require("../saas/legacy-fence");
+const { canUse, createStaffEntitlementGuard, operationForRequest } = require("../saas/entitlements");
+const { createMockBillingAdapter } = require("../saas/mock-billing-adapter");
+
+const tenantId = "11111111-1111-4111-8111-111111111111";
+const sessionId = "22222222-2222-4222-8222-222222222222";
+const noop = (_req, _res, next) => next();
+const principal = { principal_type: "platform_admin", principal_id: "1", session_id: sessionId, version: "1", email: "admin@example.invalid" };
+function dependencies(overrides = {}) {
+  return { config: () => ({ controlPlaneEnabled: true }), limiter: noop, stepupLimiter: noop,
+    sessions: { verifyAccessToken: () => ({ principal_type: "platform_admin" }), validateSession: async () => principal,
+      assertAccessPrincipalBinding: () => true, getAdminLoginPrincipal: async () => ({ principal_id: "1", password_hash: "internal-hash" }) },
+    store: { execute: async (_req, cmd) => ({ operation: cmd.operation }), stepup: async () => ({ token: "opaque-proof-token-long", expiresAt: "2026-11-03T12:00:00Z" }) },
+    compare: async () => true, ...overrides };
+}
+function request(router, { method = "GET", url = "/overview", body = {}, authorization = "Bearer opaque-test-access" } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = { method, url, originalUrl: url, headers: { authorization }, body };
+    const res = { statusCode: 200, headers: {}, set(k, v) { this.headers[k] = v; return this; },
+      status(v) { this.statusCode = v; return this; }, json(value) { resolve({ status: this.statusCode, body: value, headers: this.headers }); return this; } };
+    router.handle(req, res, error => error ? reject(error) : resolve({ status: 404 }));
+  });
+}
+
+test("Task8 has no production/provider/sender activation switch and defaults off", () => {
+  assert.deepEqual(readSaasConfig({}), { controlPlaneEnabled: false, entitlementEnforcementEnabled: false, productionActivationEnabled: false, providerBillingEnabled: false, notificationDeliveryEnabled: false });
+  assert.equal(readSaasConfig({ TASK8_CONTROL_PLANE_ENABLED: "TRUE", TASK8_PROVIDER_BILLING_ENABLED: "true" }).controlPlaneEnabled, false);
+});
+test("disabled routes do not authenticate or touch a database", async () => {
+  const router = createSaasRouter(dependencies({ config: () => ({ controlPlaneEnabled: false }), sessions: new Proxy({}, { get() { throw new Error("unexpected access"); } }) }));
+  const result = await request(router);
+  assert.equal(result.status, 503); assert.equal(result.body.code, "TASK8_DISABLED"); assert.equal(result.headers["Cache-Control"], "no-store");
+});
+test("hotel owner and legacy token cannot enter the control plane", async () => {
+  const deps = dependencies(); deps.sessions.verifyAccessToken = () => ({ principal_type: "hotel_staff" });
+  assert.equal((await request(createSaasRouter(deps))).status, 403);
+  deps.sessions.verifyAccessToken = () => { throw new Error("legacy invalid"); };
+  assert.equal((await request(createSaasRouter(deps))).status, 401);
+});
+test("revoked or mismatched principal/session is denied before command execution", async () => {
+  const deps = dependencies(); deps.sessions.validateSession = async () => { throw new Error("revoked"); };
+  assert.equal((await request(createSaasRouter(deps))).status, 401);
+  deps.sessions.validateSession = async () => principal;
+  deps.sessions.assertAccessPrincipalBinding = () => { throw new Error("binding"); };
+  assert.equal((await request(createSaasRouter(deps))).status, 401);
+});
+test("valid session gets safe dashboard and no cache", async () => {
+  const result = await request(createSaasRouter(dependencies()));
+  assert.equal(result.status, 200); assert.equal(result.body.safety.productionActivationEnabled, false);
+  assert.deepEqual(result.body.data, { operation: "overview" });
+});
+test("write requests require idempotency and strict server payload shape", () => {
+  const create = { operation: "tenants.create", payload: { tenantKey: "new-hotel", displayName: "New hotel", businessType: "hotel", property: { slug: "new-hotel", name: "New hotel" } } };
+  assert.throws(() => parseCommand(create), /idempotency key/);
+  assert.equal(parseCommand({ ...create, idempotencyKey: "create-12345678" }).payload.businessType, "hotel");
+  assert.throws(() => parseCommand({ ...create, idempotencyKey: "create-12345678", payload: { ...create.payload, tenant_id: tenantId } }));
+  assert.throws(() => parseCommand({ operation: "tenants.get", payload: { tenantId, password: "do-not-save" } }));
+  assert.throws(() => parseCommand({ operation: "__proto__", payload: {} }));
+});
+test("production activation, LIVE payments, frontend price fields and unsupported outlets are rejected", () => {
+  assert.throws(() => parseCommand({ operation: "lifecycle.transition", payload: { tenantId, revision: 1, state: "active", reason: "please activate" }, idempotencyKey: "transition-1234" }));
+  assert.throws(() => parseCommand({ operation: "payments.record", payload: { mode: "LIVE" }, idempotencyKey: "payment-1234" }));
+  assert.throws(() => parseCommand({ operation: "invoices.create", payload: { tenantId, periodStart: "2026-11-01T00:00:00Z", periodEnd: "2026-12-01T00:00:00Z", amountMinor: 1 }, idempotencyKey: "invoice-1234" }));
+});
+test("stepup reuses current admin identity and never passes password to store", async () => {
+  let supplied;
+  const deps = dependencies(); deps.store.stepup = async (_req, command) => { supplied = command; return { token: "one-use-proof-long" }; };
+  const result = await request(createSaasRouter(deps), { method: "POST", url: "/step-up", body: { operation: "trials.extend", payload: { tenantId, until: "2026-12-01T00:00:00Z", reason: "authorized extension" }, password: "admin-password" } });
+  assert.equal(result.status, 200);
+  // Store uses only operation/payload; the transport must strip the credential.
+  assert.equal(supplied.operation, "trials.extend");
+  assert.equal(Object.hasOwn(supplied, "password"), false);
+  assert.equal(JSON.stringify(result.body).includes("admin-password"), false);
+});
+test("stepup cannot switch administrator identity", async () => {
+  const deps = dependencies(); deps.sessions.getAdminLoginPrincipal = async () => ({ principal_id: "2", password_hash: "internal-hash" });
+  const result = await request(createSaasRouter(deps), { method: "POST", url: "/step-up", body: { operation: "trials.extend", payload: { tenantId, until: "2026-12-01T00:00:00Z", reason: "authorized extension" }, password: "admin-password" } });
+  assert.equal(result.status, 401);
+});
+test("database errors and embedded secrets never appear in HTTP failures", () => {
+  for (const error of [Object.assign(new Error("password=secret and SQL text"), { code: "P0001" }), new Error("raw session token")]) {
+    const result = safeFailure(error); assert.equal(JSON.stringify(result).includes(error.message), false);
+  }
+});
+test("store uses parameterized narrow RPC, preserving decimal BIGINT IDs", async () => {
+  let captured;
+  const store = createSaasStore(async (work, options) => work({ query: async (sql, params) => { captured = { sql, params, options }; return { rows: [{ result: { allowed: true } }] }; } }));
+  await store.canUse({ authSession: { session_id: sessionId, version: "1" }, tenant: { id: tenantId }, property: { id: "9007199254740993" } }, "pms", "new_work");
+  assert.equal(captured.params[3], "9007199254740993"); assert.equal(captured.sql.includes("9007199254740993"), false); assert.equal(captured.options.readOnly, true);
+});
+test("control-plane mode fences old blanket admin access without affecting default compatibility", () => {
+  let next = 0, status;
+  const res = { status(v) { status = v; return this; }, json() { return this; } };
+  createLegacyAdminFence(() => ({ controlPlaneEnabled: false }))({}, res, () => next++);
+  assert.equal(next, 1);
+  createLegacyAdminFence(() => ({ controlPlaneEnabled: true }))({}, res, () => next++);
+  assert.equal(next, 1); assert.equal(status, 403);
+});
+test("commercial entitlement never grants missing RBAC or cross-tenant access", async () => {
+  const staff = { principal_type: "hotel_staff", role: "staff", tenant_id: tenantId, property_id: "1" };
+  const context = { principal: staff, session: {}, tenant: { id: tenantId }, property: { id: "1" } };
+  const evaluate = async () => { throw new Error("must not reach subscription"); };
+  assert.equal((await canUse("pms", context, { permission: "payments.refund", evaluate })).allowed, false);
+  assert.equal((await canUse("pos", { ...context, property: { id: "2" } }, { permission: "orders.manage", evaluate })).allowed, false);
+});
+test("expiry classifies completion, refunds, history and security separately from new work", () => {
+  assert.equal(operationForRequest({ method: "PATCH", originalUrl: "/api/staff/orders/42/mark-billed" }), "complete");
+  assert.equal(operationForRequest({ method: "POST", originalUrl: "/api/staff/room-booking/bookings/1/combined-checkout" }), "complete");
+  assert.equal(operationForRequest({ method: "POST", originalUrl: "/api/staff/room-booking/bookings/1/refunds" }), "refund");
+  assert.equal(operationForRequest({ method: "GET", originalUrl: "/api/staff/orders" }), "read");
+  assert.equal(operationForRequest({ method: "POST", originalUrl: "/api/staff/logout" }), "security");
+  assert.equal(operationForRequest({ method: "POST", originalUrl: "/api/staff/orders" }), "create");
+});
+test("entitlement enforcement fails closed and defaults to unchanged existing path", async () => {
+  let next = 0, status;
+  const res = { status(v) { status = v; return this; }, json() { return this; } };
+  await createStaffEntitlementGuard({ config: () => ({ entitlementEnforcementEnabled: false }) })({}, res, () => next++);
+  assert.equal(next, 1);
+  await createStaffEntitlementGuard({ config: () => ({ entitlementEnforcementEnabled: true }) })({ method: "POST", originalUrl: "/api/staff/orders" }, res, () => next++);
+  assert.equal(next, 1); assert.equal(status, 403);
+});
+test("independent mock billing evidence rejects tampered amount merchant mode and currency", () => {
+  const adapter = createMockBillingAdapter("synthetic-task8-platform-billing-signing-secret");
+  const event = { tenantId, invoiceId: tenantId, provider: "mock", mode: "test", paymentId: "mock_payment", eventId: "mock_event", amountMinor: 12345, currency: "INR", status: "captured" };
+  const signature = adapter.signForLocalTest(event);
+  assert.deepEqual(adapter.verifyEvidence(event, signature), event);
+  assert.throws(() => adapter.verifyEvidence({ ...event, amountMinor: 12346 }, signature));
+  for (const update of [{ provider: "razorpay" }, { mode: "live" }, { currency: "USD" }, { propertyMerchant: "hotel-guest" }]) assert.throws(() => adapter.verifyEvidence({ ...event, ...update }, signature));
+  assert.throws(() => adapter.verifyEvidence(event, ""));
+  assert.equal(adapter.providerVerified, false);
+});

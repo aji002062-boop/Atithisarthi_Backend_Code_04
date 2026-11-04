@@ -6,6 +6,7 @@ const logger = require("../utils/logger");
 const { timeDatabaseCall } = require("../utils/request-timing");
 const { supabase } = require("../utils/supabase");
 const { createNotificationEventSafely } = require("../utils/notifications");
+const { addStaffRoundWithNotificationIntent } = require("../utils/staff-round-notification-source");
 const { invalidatePublicTestimonialsCache } = require("../utils/public-route-cache");
 const {
   buildOrderTrackingReference,
@@ -4230,9 +4231,9 @@ router.post(
       });
       const createdByStaffId = normalizeOrderCreatedByStaffId(req.staffUser?.sub || req.staffUser?.id);
       const databaseClient = await getStaffTenantMutationClient(req, supabase);
-      const { data: rpcData, error: rpcError } = await databaseClient.rpc(
-        "add_staff_items_to_active_order",
-        {
+      const { data: rpcData, error: rpcError, intentPersisted } = await addStaffRoundWithNotificationIntent({
+        databaseClient,
+        request: {
           p_hotel_slug: hotelSlug,
           p_order_id: orderId,
           p_table_number: tableNumber,
@@ -4245,8 +4246,16 @@ router.post(
           p_note: note,
           p_created_by_staff_id: createdByStaffId || null,
           p_created_by_role: req.staffRole || req.staffUser?.role || "staff"
+        },
+        presentation: {
+          includeFinancials: canStaffViewOrderFinancials(req),
+          actor: {
+            id: req.staffUser?.sub || req.staffUser?.id || "",
+            displayName: req.staffUser?.displayName || "Staff",
+            role: req.staffRole || req.staffUser?.role || "staff"
+          }
         }
-      );
+      });
 
       if (rpcError) {
         if (isMissingOrderRoundsSchemaError(rpcError)) {
@@ -4282,7 +4291,7 @@ router.post(
         includeFinancials: canStaffViewOrderFinancials(req)
       });
 
-      if (!result.duplicate) {
+      if (!result.duplicate && !intentPersisted) {
         void createNotificationEventSafely({
           hotelSlug,
           sourceType: "order",

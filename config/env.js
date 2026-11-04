@@ -23,6 +23,10 @@ port: Number(getEnv("PORT", "10000")),
   task7NotificationLeasesEnabled: getEnv("TASK7_NOTIFICATION_LEASES_ENABLED", "false") === "true",
   task7NotificationSmtpDeadlineEnabled: getEnv("TASK7_NOTIFICATION_SMTP_DEADLINE_ENABLED", "false") === "true",
   task7PublicNotificationOutboxEnabled: getEnv("TASK7_PUBLIC_NOTIFICATION_OUTBOX_ENABLED", "false") === "true",
+  task7SupportNotificationOutboxEnabled: getEnv("TASK7_SUPPORT_NOTIFICATION_OUTBOX_ENABLED", "false") === "true",
+  task7TestimonialNotificationOutboxEnabled: getEnv("TASK7_TESTIMONIAL_NOTIFICATION_OUTBOX_ENABLED", "false") === "true",
+  task7StaffRoundNotificationOutboxEnabled: getEnv("TASK7_STAFF_ROUND_NOTIFICATION_OUTBOX_ENABLED", "false") === "true",
+  task7PaidOrderNotificationOutboxEnabled: getEnv("TASK7_PAID_ORDER_NOTIFICATION_OUTBOX_ENABLED", "false") === "true",
 
 
   supabaseUrl: getRequiredEnv("SUPABASE_URL"),

@@ -17,6 +17,8 @@ const {
 const { attachTenantRequestContext } = require("../utils/tenant-request-context");
 const { getEffectivePermissions } = require("../utils/permissions");
 const { enforceRoutePermission } = require("./enforce-route-permission");
+const { createStaffEntitlementGuard } = require("../saas/entitlements");
+const enforceCommercialAccess = createStaffEntitlementGuard();
 
 function bearerToken(req) {
   const header = String(req.headers.authorization || "");
@@ -78,7 +80,7 @@ async function requireStaffAuth(req, res, next) {
       }
       const principal = await validateSession(decoded);
       attachStaffCompatibilityFields(req, principal, decoded);
-      return enforceRoutePermission(req, res, next);
+      return enforceRoutePermission(req, res, () => enforceCommercialAccess(req, res, next));
     }
 
     if (!env.authLegacyTokenAccepted) {
@@ -97,7 +99,7 @@ async function requireStaffAuth(req, res, next) {
     req.staffRole = normalizedRole;
     req.staffKdsRole = normalizedKdsRole;
     req.staffCanViewManagerData = isStaffManagerRole(normalizedRole);
-    return enforceRoutePermission(req, res, next);
+    return enforceRoutePermission(req, res, () => enforceCommercialAccess(req, res, next));
   } catch (error) {
     return res.status(401).json({
       success: false,

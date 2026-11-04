@@ -14,6 +14,7 @@ const {
   isMissingOrderTrackingColumnsError
 } = require("../utils/order-tracking");
 const { createNotificationEventSafely } = require("../utils/notifications");
+const { insertSupportNotificationSource } = require("../utils/support-notification-source");
 const {
   buildFeatureDisabledPayload,
   isHotelFeatureEnabled,
@@ -847,11 +848,10 @@ router.post("/:hotelSlug/:orderId/support-requests", trackingSupportLimiter, req
       updated_at: new Date().toISOString()
     };
 
-    const { data: supportRequest, error: supportRequestError } = await database
-      .from("order_support_requests")
-      .insert([insertPayload])
-      .select()
-      .single();
+    const { data: supportRequest, error: supportRequestError, intentPersisted } = await insertSupportNotificationSource({
+      databaseClient: database,
+      record: insertPayload
+    });
 
     if (supportRequestError) {
       if (isMissingSupportRequestsRelationError(supportRequestError)) {
@@ -866,7 +866,7 @@ router.post("/:hotelSlug/:orderId/support-requests", trackingSupportLimiter, req
       throw supportRequestError;
     }
 
-    void createNotificationEventSafely({
+    if (!intentPersisted) void createNotificationEventSafely({
       databaseClient: database,
       tenantId: scope?.tenantId,
       propertyId: scope?.propertyId,

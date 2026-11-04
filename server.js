@@ -19,6 +19,10 @@ const restrictedDatabaseHealth = createDependencyHealth({
 });
 const { startQrOutboxWorker, stopQrOutboxWorker } = require("./utils/qr-outbox");
 const {startPublicNotificationIntentWorker,stopPublicNotificationIntentWorker}=require("./workers/public-notification-intent-worker");
+const {startSupportNotificationIntentWorker,stopSupportNotificationIntentWorker}=require("./workers/support-notification-intent-worker");
+const {startTestimonialNotificationIntentWorker,stopTestimonialNotificationIntentWorker}=require("./workers/testimonial-notification-intent-worker");
+const {startStaffRoundNotificationIntentWorker,stopStaffRoundNotificationIntentWorker}=require("./workers/staff-round-notification-intent-worker");
+const {startPaidOrderNotificationIntentWorker,stopPaidOrderNotificationIntentWorker}=require("./workers/paid-order-notification-intent-worker");
 const {
   startPaymentWebhookWorker,
   stopPaymentWebhookWorker
@@ -34,6 +38,8 @@ const contactSubmissionsRoute = require("./routes/contact-submissions");
 const reservationsRoute = require("./routes/reservations");
 const testimonialsRoute = require("./routes/testimonials");
 const adminRoute = require("./routes/admin");
+const { createSaasRouter } = require("./saas/router");
+const { createLegacyAdminFence } = require("./saas/legacy-fence");
 const adminRoomBookingRoute = require("./routes/admin-room-booking");
 const tenantRoute = require("./routes/tenant");
 const publicRoute = require("./routes/public");
@@ -502,6 +508,8 @@ app.use("/api/inquiries", inquiriesRoute);
 app.use("/api/contact-submissions", contactSubmissionsRoute);
 app.use("/api/reservations", reservationsRoute);
 app.use("/api/testimonials", testimonialsRoute);
+app.use("/api/admin/saas", createSaasRouter());
+app.use("/api/admin", createLegacyAdminFence());
 app.use("/api/admin/room-booking", adminRoomBookingRoute);
 app.use("/api/admin/room-checkout-bill", adminRoomCheckoutBillRoute);
 app.use("/api/admin/login-branding", adminLoginBrandingRouter);
@@ -568,12 +576,20 @@ try {
     startQrOutboxWorker();
     startPaymentWebhookWorker();
     startPublicNotificationIntentWorker();
+    startSupportNotificationIntentWorker();
+    startTestimonialNotificationIntentWorker();
+    startStaffRoundNotificationIntentWorker();
+    startPaidOrderNotificationIntentWorker();
   });
   const shutdown = () => {
     metrics.stop();
     stopQrOutboxWorker();
     stopPaymentWebhookWorker();
     stopPublicNotificationIntentWorker();
+    stopSupportNotificationIntentWorker();
+    stopTestimonialNotificationIntentWorker();
+    stopStaffRoundNotificationIntentWorker();
+    stopPaidOrderNotificationIntentWorker();
     server.close(() => process.exit(0));
   };
   process.once("SIGTERM", shutdown);

@@ -4,6 +4,7 @@ const path = require("path");
 const projectRoot = path.resolve(__dirname, "..", "..");
 const read = (relativePath) => fs.readFileSync(path.join(projectRoot, relativePath), "utf8");
 const route = read("backend/routes/staff.js");
+const notificationSource = read("backend/utils/staff-round-notification-source.js");
 const validator = read("backend/validators/staff.js");
 const migration = read("backend/scripts/create-active-order-item-rounds.sql");
 const rollback = read("backend/scripts/rollback-active-order-item-rounds.sql");
@@ -25,13 +26,16 @@ function main() {
   requirePattern(migration, /payment_status[\s\S]*PAYMENT_LOCKED[\s\S]*billing_status[\s\S]*BILLING_LOCKED/m, "payment and final bill locks");
   requirePattern(migration, /order_version[\s\S]*p_expected_version[\s\S]*ORDER_VERSION_CONFLICT/m, "optimistic order concurrency");
   requirePattern(migration, /v_round_items[\s\S]*orderRoundSequence[\s\S]*kotReference[\s\S]*kitchenStatus[\s\S]*insert into public\.order_rounds[\s\S]*update public\.orders/m, "new-item-only KOT batch and same-order append");
-  requirePattern(migration, /revoke all on function public\.add_staff_items_to_active_order[\s\S]*grant execute[\s\S]*service_role/m, "service-role-only atomic RPC");
+  requirePattern(migration, /revoke all on function public\.add_staff_items_to_active_order[\s\S]*grant execute[\s\S]*service_role/m, "explicit atomic RPC execute grant in the historical base migration");
   requirePattern(rollback, /drop function if exists public\.add_staff_items_to_active_order[\s\S]*drop table if exists public\.order_rounds[\s\S]*drop column if exists order_version/m, "reversible rollback");
 
   requirePattern(validator, /staffOrderItemAdditionSchema[\s\S]*tableNumber[\s\S]*expectedVersion[\s\S]*idempotencyKey[\s\S]*items: z\.array\(staffTableOrderItemSchema\)\.min\(1\)\.max\(100\)/m, "bounded item-addition contract");
   requirePattern(route, /"\/orders\/:id\/items"[\s\S]*requireStaffAuth[\s\S]*requireStaffFoodModule[\s\S]*validateBody\(staffOrderItemAdditionSchema\)/m, "authenticated feature-gated add-items API");
   requirePattern(route, /req\.staffHotelSlug[\s\S]*\.eq\("id", orderId\)[\s\S]*\.eq\("hotel_slug", hotelSlug\)/m, "hotel-scoped order lookup");
-  requirePattern(route, /calculateStaffTableOrderPricing\(\{ hotelSlug, items: requestedItems \}\)[\s\S]*add_staff_items_to_active_order/m, "trusted backend pricing before atomic append");
+  requirePattern(route, /calculateStaffTableOrderPricing\(\{ hotelSlug, items: requestedItems \}\)[\s\S]*addStaffRoundWithNotificationIntent\(\{/m, "trusted backend pricing before atomic append adapter");
+  requirePattern(notificationSource, /LEGACY_RPC="add_staff_items_to_active_order"/, "unchanged legacy atomic RPC identity");
+  requirePattern(notificationSource, /if\(!env\.task7StaffRoundNotificationOutboxEnabled\)return\{\.\.\.await databaseClient\.rpc\(LEGACY_RPC,request\)/m, "flag-off delegation to unchanged atomic RPC");
+  requirePattern(route, /if \(!result\.duplicate && !intentPersisted\)/m, "no duplicate callback after atomic intent persistence");
   requirePattern(route, /req\.get\("Idempotency-Key"\)[\s\S]*buildStaffOrderAdditionFingerprint/m, "request idempotency and payload fingerprint");
   requirePattern(route, /function buildStaffKdsRoundTickets[\s\S]*isAdditionRound: true/m, "round-aware KDS ticket construction");
   requirePattern(route, /flatMap\(\(order\) => buildStaffKdsRoundTickets/m, "round-aware KDS ticket expansion");

@@ -43,6 +43,9 @@ const TENANT_RPCS = new Set([
   "get_staff_active_table_order",
   "is_dine_in_order_open", "record_room_booking_refund", "reorder_room_images",
   "task7d_create_public_source_with_intent",
+  "task7d_create_support_source_with_intent",
+  "task7d_create_testimonial_source_with_intent",
+  "task7d_add_staff_round_with_intent",
   "record_room_booking_payment",
   "room_negotiated_rate_ready", "settle_room_combined_checkout",
   "shift_room_booking", "submit_secure_qr_table_order"

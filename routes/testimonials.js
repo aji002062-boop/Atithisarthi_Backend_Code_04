@@ -2,6 +2,7 @@ const express = require("express");
 const { supabase } = require("../utils/supabase");
 const { publicTestimonialSubmissionLimiter } = require("../middleware/public-rate-limiters");
 const { createNotificationEventSafely } = require("../utils/notifications");
+const { insertTestimonialNotificationSource } = require("../utils/testimonial-notification-source");
 const { ensurePublicHotelAccess } = require("../utils/public-hotel-access");
 const { getTenantMutationClient } = require("../utils/tenant-route-database");
 const { validateBody } = require("../validators/common");
@@ -39,10 +40,9 @@ router.post("/", publicTestimonialSubmissionLimiter, validateBody(testimonialSub
     }
 
     const database = getTenantMutationClient(req, supabase);
-    const { data, error } = await database
-      .from("testimonials")
-      .insert([
-        {
+    const { data, error, intentPersisted } = await insertTestimonialNotificationSource({
+      databaseClient: database,
+      record: {
           tenant_id: hotelAccess.tenant_id,
           property_id: hotelAccess.id,
           hotel_slug: hotelAccess.slug,
@@ -56,10 +56,8 @@ router.post("/", publicTestimonialSubmissionLimiter, validateBody(testimonialSub
           is_archived: false,
           is_approved: false,
           updated_at: new Date().toISOString()
-        }
-      ])
-      .select()
-      .single();
+      }
+    });
 
     if (error) {
       if (isMissingTestimonialsRelationError(error)) {
@@ -72,7 +70,7 @@ router.post("/", publicTestimonialSubmissionLimiter, validateBody(testimonialSub
       throw error;
     }
 
-    void createNotificationEventSafely({
+    if (!intentPersisted) void createNotificationEventSafely({
       databaseClient: database,
       tenantId: hotelAccess.tenant_id,
       propertyId: hotelAccess.id,

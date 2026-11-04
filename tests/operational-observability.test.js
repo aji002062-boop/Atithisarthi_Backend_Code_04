@@ -171,7 +171,7 @@ test("worker heartbeat distinguishes enabled, running, completed and failed cycl
   const state = local.snapshot().workers.payment_webhook;
   assert.equal(state.lastStartedAt, 1000); assert.equal(state.lastCompletedAt, 1100); assert.equal(state.failures, 1);
   local.worker("untrusted-worker", { enabled: true });
-  assert.deepEqual(Object.keys(local.snapshot().workers).sort(), ["payment_webhook", "qr_outbox", "public_notification_intents"].sort());
+  assert.deepEqual(Object.keys(local.snapshot().workers).sort(), ["payment_webhook", "qr_outbox", "public_notification_intents", "support_notification_intents", "testimonial_notification_intents", "staff_round_notification_intents", "paid_order_notification_intents"].sort());
   assert.equal(Object.hasOwn(local.snapshot().workers, "untrusted-worker"), false);
 });
 

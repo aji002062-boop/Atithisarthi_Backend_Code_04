@@ -176,6 +176,16 @@ class PaymentIntentStore {
   }
 
   async finalizeCaptured(intent, evidence, source, evidenceDigest) {
+    if (require("../config/env").env.task7PaidOrderNotificationOutboxEnabled) {
+      return require("../utils/paid-order-notification-source").finalizeCapturedPaymentWithNotificationIntent({
+        databaseClient: this.db, intent, request: {
+          p_intent_id: intent.id, p_provider: evidence.provider, p_merchant_ref: evidence.merchantRef,
+          p_provider_order_id: evidence.providerOrderId, p_provider_payment_id: evidence.providerPaymentId,
+          p_amount_minor: evidence.amountMinor, p_currency: evidence.currency,
+          p_provider_status: evidence.status, p_evidence_source: source, p_evidence_digest: evidenceDigest
+        }
+      });
+    }
     const { data, error } = await this.db.rpc("finalize_captured_payment", {
       p_intent_id: intent.id, p_provider: evidence.provider, p_merchant_ref: evidence.merchantRef,
       p_provider_order_id: evidence.providerOrderId, p_provider_payment_id: evidence.providerPaymentId,

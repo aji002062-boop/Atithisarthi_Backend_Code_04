@@ -1,0 +1,67 @@
+"use strict";
+
+const { z } = require("zod");
+const id = z.string().regex(/^[1-9][0-9]{0,18}$/).refine(v => BigInt(v) <= 9223372036854775807n);
+const uuid = z.string().uuid();
+const key = z.string().min(8).max(120).regex(/^[a-zA-Z0-9._:-]+$/);
+const reason = z.string().trim().min(8).max(500);
+const word = z.string().trim().min(1).max(160);
+const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const tenant = z.object({ tenantId: uuid }).strict();
+const operations = Object.freeze({
+  overview: z.object({}).strict(),
+  "tenants.list": z.object({ search: z.string().max(160).optional(), state: z.string().max(40).optional() }).strict(),
+  "tenants.get": tenant,
+  "tenants.create": z.object({ tenantKey: z.string().regex(/^[a-z0-9][a-z0-9-]{0,79}$/), displayName: word,
+    businessType: z.enum(["hotel", "restaurant", "hotel_restaurant"]),
+    property: z.object({ slug: z.string().regex(/^[a-z0-9][a-z0-9-]{0,118}[a-z0-9]$|^[a-z0-9]$/), name: word }).strict() }).strict(),
+  "onboarding.save": z.object({ tenantId: uuid, step: z.string().min(1).max(40), revision,
+    values: z.record(z.string().max(80), z.json()) }).strict(),
+  "readiness.get": tenant,
+  "lifecycle.transition": z.object({ tenantId: uuid, revision, state: z.enum(["draft", "configuring", "ready_for_review", "approved_for_test", "blocked", "suspended", "archived"]), reason }).strict(),
+  "owner.assign": z.object({ tenantId: uuid, propertyId: id, ownerId: id, reason }).strict(),
+  "plans.list": z.object({}).strict(),
+  "plans.create": z.object({ code: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,49}$/), name: z.string().trim().min(2).max(120), amountMinor: z.number().int().min(0).max(1000000000000),
+    currency: z.literal("INR"), interval: z.enum(["month", "year"]), trialDays: z.number().int().min(0).max(366),
+    graceDays: z.number().int().min(0).max(90), taxBps: z.number().int().min(0).max(10000), taxReviewed: z.boolean(),
+    capabilities: z.object({ pms: z.boolean(), pos: z.boolean(), qr_ordering: z.boolean(), reporting: z.boolean(), website: z.boolean() }).strict(),
+    limits: z.object({ properties: z.number().int().min(1).max(10000), rooms: z.number().int().min(0).max(1000000),
+      outlets: z.number().int().min(0).max(1), staff: z.number().int().min(1).max(1000000) }).strict() }).strict(),
+  "plans.retire": z.object({ planVersionId: uuid, reason }).strict(),
+  "subscriptions.assign": z.object({ tenantId: uuid, planVersionId: uuid, mode: z.enum(["trial", "paid", "complimentary"]), reason }).strict(),
+  "subscriptions.change": z.object({ tenantId: uuid, planVersionId: uuid, mode: z.enum(["trial", "paid", "complimentary"]), reason }).strict(),
+  "subscriptions.cancel": z.object({ tenantId: uuid, reason }).strict(),
+  "trials.extend": z.object({ tenantId: uuid, until: z.string().datetime(), reason }).strict(),
+  "invoices.create": z.object({ tenantId: uuid, periodKey: z.string().regex(/^[a-zA-Z0-9_-]{1,60}$/) }).strict(),
+  "invoices.credit": z.object({ tenantId: uuid, invoiceId: uuid, amountMinor: z.number().int().positive().max(2000000000000), reason }).strict(),
+  "payments.record": z.object({ tenantId: uuid, invoiceId: uuid, paymentId: z.string().regex(/^mock_[a-zA-Z0-9_-]{1,100}$/), eventId: z.string().regex(/^mock_[a-zA-Z0-9_-]{1,100}$/),
+    amountMinor: z.number().int().min(0).max(2000000000000), currency: z.literal("INR"), mode: z.literal("test"), provider: z.literal("mock"), status: z.enum(["captured", "failed"]) }).strict(),
+  "domains.claim": z.object({ tenantId: uuid, propertyId: id, hostname: z.string().min(4).max(253), kind: z.enum(["custom", "platform"]) }).strict(),
+  "domains.verify": z.object({ tenantId: uuid, domainId: uuid, evidenceDigest: z.string().regex(/^[a-f0-9]{64}$/), simulation: z.literal(true) }).strict(),
+  "usage.get": tenant,
+  "support.grant": z.object({ tenantId: uuid, propertyId: id, adminUserId: id,
+    capabilities: z.array(z.enum(["configuration.read", "usage.read", "readiness.read"])).min(1).max(3), expiresAt: z.string().datetime(), reason }).strict(),
+  "support.revoke": z.object({ tenantId: uuid, grantId: uuid, reason }).strict(),
+  "audit.list": z.object({ tenantId: uuid.optional() }).strict()
+});
+
+const READ_OPERATIONS = new Set(["overview", "tenants.list", "tenants.get", "plans.list", "readiness.get", "usage.get", "audit.list"]);
+const SENSITIVE_OPERATIONS = new Set(["lifecycle.transition", "owner.assign", "plans.create", "plans.retire", "subscriptions.assign", "subscriptions.change",
+  "subscriptions.cancel", "trials.extend", "invoices.credit", "domains.verify", "support.grant", "support.revoke", "payments.record"]);
+
+function parseCommand(input, { stepup = false } = {}) {
+  const envelope = z.object({ operation: z.string().max(60), payload: z.record(z.string(), z.json()),
+    ...(stepup ? { password: z.string().min(8).max(256) } : { idempotencyKey: key.optional(), stepupToken: z.string().min(16).max(200).optional() }) }).strict().parse(input);
+  const schema = Object.hasOwn(operations, envelope.operation) && operations[envelope.operation];
+  if (!schema) throw Object.assign(new Error("Unknown control-plane operation"), { code: "TASK8_OPERATION_INVALID" });
+  if (Buffer.byteLength(JSON.stringify(envelope.payload)) > 32768) throw Object.assign(new Error("Configuration is too large"), { code: "TASK8_INPUT_INVALID" });
+  const payload = schema.parse(envelope.payload);
+  if (stepup && !SENSITIVE_OPERATIONS.has(envelope.operation)) throw Object.assign(new Error("Operation does not use this proof"), { code: "TASK8_OPERATION_INVALID" });
+  if (!stepup && !READ_OPERATIONS.has(envelope.operation) && !envelope.idempotencyKey) throw Object.assign(new Error("An idempotency key is required"), { code: "TASK8_IDEMPOTENCY_REQUIRED" });
+  return { ...envelope, payload };
+}
+
+const ownerSchema = z.object({ tenantId: uuid, propertyId: id, displayName: word,
+  newPin: z.string().regex(/^[0-9]{6,12}$/), password: z.string().min(8).max(256), idempotencyKey: key }).strict();
+
+module.exports = { operations, parseCommand, ownerSchema, READ_OPERATIONS, SENSITIVE_OPERATIONS };
