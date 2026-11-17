@@ -4,8 +4,6 @@ const express = require("express");
 const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const rateLimit = require("express-rate-limit");
-const auth = require("../utils/auth-session");
-const { env } = require("../config/env");
 const { readSaasConfig } = require("./config");
 const { createSaasStore } = require("./store");
 const { parseCommand, ownerSchema } = require("./protocol");
@@ -26,8 +24,8 @@ function safeFailure(error) {
   return { status: 500, code: "TASK8_UNAVAILABLE", message: "The control plane could not complete the request. Retry using the same request identity." };
 }
 
-function createSaasRouter({ sessions = auth, store = createSaasStore(), config = readSaasConfig,
-  compare = bcrypt.compare, hash = bcrypt.hash, credentialSecret = () => env.refreshTokenHmacSecret,
+function createSaasRouter({ sessions = require("../utils/auth-session"), store = createSaasStore(), config = readSaasConfig,
+  compare = bcrypt.compare, hash = bcrypt.hash, credentialSecret = () => require("../config/env").env.refreshTokenHmacSecret,
   limiter = rateLimit({ windowMs: 15 * 60000, limit: 60, standardHeaders: true, legacyHeaders: false }),
   stepupLimiter = rateLimit({ windowMs: 15 * 60000, limit: 8, standardHeaders: true, legacyHeaders: false }) } = {}) {
   const router = express.Router();
@@ -45,7 +43,7 @@ function createSaasRouter({ sessions = auth, store = createSaasStore(), config =
     try {
       const header = String(req.headers.authorization || "");
       if (!header.startsWith("Bearer ")) throw task8Error("TASK8_SESSION_REQUIRED", 401);
-      const decoded = sessions.verifyAccessToken(header.slice(7).trim());
+      const decoded = await sessions.verifyAccessToken(header.slice(7).trim());
       if (decoded.principal_type !== "platform_admin") throw task8Error("TASK8_PLATFORM_REQUIRED");
       const principal = await sessions.validateSession(decoded);
       sessions.assertAccessPrincipalBinding(decoded, principal);

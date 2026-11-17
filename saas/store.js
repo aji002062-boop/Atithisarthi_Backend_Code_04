@@ -1,8 +1,6 @@
 "use strict";
 
-const { withAuthTransaction } = require("../utils/tenant-database");
-
-function createSaasStore(transaction = withAuthTransaction) {
+function createSaasStore(transaction = require("../utils/tenant-database").withAuthTransaction) {
   async function call(sql, params, readOnly = false) {
     return transaction(async client => {
       const result = await client.query(sql, params);

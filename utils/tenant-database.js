@@ -1,7 +1,6 @@
 const fs = require("fs");
 const path = require("path");
 const { Pool } = require("pg");
-const { env } = require("../config/env");
 const logger = require("./logger");
 const { metrics } = require("./operational-metrics");
 
@@ -41,21 +40,16 @@ function getTenantDbCa() {
   }
 }
 
-function normalizePositiveInteger(value, fallback, name) {
+function normalizePositiveInteger(value, fallback) {
   const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
 
-  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-    if (fallback !== undefined) {
-      return fallback;
-    }
-
-    throw createConfigError(
-      "TENANT_DATABASE_CONFIG_INVALID",
-      `${name} must be a positive integer`
-    );
-  }
-
-  return parsed;
+function getStatementTimeoutMs(value) {
+  return normalizePositiveInteger(value, null) ?? normalizePositiveInteger(
+    require("../config/env").env.tenantDatabaseStatementTimeoutMs,
+    15000
+  );
 }
 
 function normalizeTenantContext(context = {}) {
@@ -85,7 +79,35 @@ function normalizeTenantContext(context = {}) {
   };
 }
 
+function createRestrictedRuntimePool(connectionString, options = {}) {
+  const databaseUrl = new URL(connectionString);
+
+  // node-postgres can override the explicit TLS config from the URL. Callers
+  // validate their DSN and provide sslmode=verify-full; apply that mode here
+  // with the bundled CA instead of passing the sslmode query parameter.
+  databaseUrl.searchParams.delete("sslmode");
+
+  const pool = new Pool({
+    connectionString: databaseUrl.toString(),
+    ssl: { ca: getTenantDbCa(), rejectUnauthorized: true },
+    max: normalizePositiveInteger(options.max, 10),
+    idleTimeoutMillis: normalizePositiveInteger(options.idleTimeoutMillis, 30000),
+    connectionTimeoutMillis: normalizePositiveInteger(options.connectionTimeoutMillis, 10000),
+    allowExitOnIdle: options.allowExitOnIdle === true
+  });
+
+  pool.on("error", (error) => {
+    logger.error("Tenant database pool error", {
+      code: error?.code || "UNKNOWN",
+      message: error?.message || "Unknown pool error"
+    });
+  });
+
+  return pool;
+}
+
 function getTenantPool() {
+  const { env } = require("../config/env");
   if (!env.tenantRuntimeEnabled) {
     throw createConfigError(
       "TENANT_RUNTIME_DISABLED",
@@ -100,53 +122,12 @@ function getTenantPool() {
     );
   }
 
-  const databaseUrl = new URL(env.tenantDatabaseUrl);
-
-// The verifier requires sslmode=verify-full in the configured URL.
-// node-postgres can override the explicit `ssl` object when SSL
-// parameters are present in the connection string, so remove only
-// sslmode from the connection string passed to Pool and configure
-// certificate verification explicitly below.
-databaseUrl.searchParams.delete("sslmode");
-
   if (!tenantPool) {
-    
-tenantPool = new Pool({
-  connectionString: databaseUrl.toString(),
-  ssl: {
-    ca: getTenantDbCa(),
-    rejectUnauthorized: true
-  },
-
-      max: normalizePositiveInteger(
-        env.tenantDatabasePoolMax,
-        10
-      ),
-
-      idleTimeoutMillis: normalizePositiveInteger(
-        env.tenantDatabaseIdleTimeoutMs,
-        30000
-      ),
-
-      connectionTimeoutMillis: normalizePositiveInteger(
-        env.tenantDatabaseConnectionTimeoutMs,
-        10000
-      ),
-
+    tenantPool = createRestrictedRuntimePool(env.tenantDatabaseUrl, {
+      max: env.tenantDatabasePoolMax,
+      idleTimeoutMillis: env.tenantDatabaseIdleTimeoutMs,
+      connectionTimeoutMillis: env.tenantDatabaseConnectionTimeoutMs,
       allowExitOnIdle: env.isDevelopment
-    });
-
-    tenantPool.on("error", (error) => {
-      logger.error("Tenant database pool error", {
-        code:
-          error && error.code
-            ? error.code
-            : "UNKNOWN",
-        message:
-          error && error.message
-            ? error.message
-            : "Unknown pool error"
-      });
     });
   }
 
@@ -175,14 +156,7 @@ async function runTenantTransaction(
 
   const scope = normalizeTenantContext(context);
 
-  const statementTimeoutMs = normalizePositiveInteger(
-    options.statementTimeoutMs,
-    normalizePositiveInteger(
-      env.tenantDatabaseStatementTimeoutMs,
-      15000
-    ),
-    "statementTimeoutMs"
-  );
+  const statementTimeoutMs = getStatementTimeoutMs(options.statementTimeoutMs);
 
   const startedAt = process.hrtime.bigint();
   let client;
@@ -311,11 +285,7 @@ async function runAuthTransaction(pool, work, options = {}) {
     );
   }
 
-  const statementTimeoutMs = normalizePositiveInteger(
-    options.statementTimeoutMs,
-    normalizePositiveInteger(env.tenantDatabaseStatementTimeoutMs, 15000),
-    "statementTimeoutMs"
-  );
+  const statementTimeoutMs = getStatementTimeoutMs(options.statementTimeoutMs);
   const startedAt = process.hrtime.bigint();
   let client;
   try { client = await pool.connect(); }
@@ -392,6 +362,7 @@ function getTenantPoolDiagnostics() {
 
 module.exports = {
   closeTenantPool,
+  createRestrictedRuntimePool,
   getTenantPoolDiagnostics,
   normalizeTenantContext,
   runAuthTransaction,
