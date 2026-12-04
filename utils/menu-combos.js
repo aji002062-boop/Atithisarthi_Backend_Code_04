@@ -227,7 +227,7 @@ function buildMenuComboPresentationMap({
   }, new Map());
 }
 
-async function fetchMenuComboPresentationMap({ hotelSlug, menuItems = [] }) {
+async function fetchMenuComboPresentationMap({ hotelSlug, menuItems = [], supabaseClient = supabase }) {
   const normalizedHotelSlug = String(hotelSlug || "").trim();
   const comboMenuItems = (Array.isArray(menuItems) ? menuItems : []).filter(
     (menuItem) => String(menuItem?.item_type || "single").trim() === "combo"
@@ -241,7 +241,7 @@ async function fetchMenuComboPresentationMap({ hotelSlug, menuItems = [] }) {
     .map((menuItem) => String(menuItem?.item_id || "").trim())
     .filter(Boolean);
 
-  const { data: comboChildRows, error: comboChildRowsError } = await supabase
+  const { data: comboChildRows, error: comboChildRowsError } = await supabaseClient
     .from("menu_combo_items")
     .select("*")
     .eq("hotel_slug", normalizedHotelSlug)
@@ -253,7 +253,7 @@ async function fetchMenuComboPresentationMap({ hotelSlug, menuItems = [] }) {
     throw comboChildRowsError;
   }
 
-  const { data: comboSettingsRows, error: comboSettingsRowsError } = await supabase
+  const { data: comboSettingsRows, error: comboSettingsRowsError } = await supabaseClient
     .from("menu_combo_settings")
     .select("*")
     .eq("hotel_slug", normalizedHotelSlug)
@@ -274,7 +274,7 @@ async function fetchMenuComboPresentationMap({ hotelSlug, menuItems = [] }) {
   let childMenuItems = [];
 
   if (childItemIds.length) {
-    const { data, error: childMenuItemsError } = await supabase
+    const { data, error: childMenuItemsError } = await supabaseClient
       .from("menu_items")
       .select("hotel_slug,item_id,name,price,category,image,is_available")
       .eq("hotel_slug", normalizedHotelSlug)

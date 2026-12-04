@@ -2,6 +2,7 @@ const {
   normalizePublicHostname,
   normalizePublicText
 } = require("./public-hotel-access");
+const { normalizeTenantResolveHost } = require("./public-identity-cache");
 
 const SUBDOMAIN_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -38,8 +39,7 @@ function validateHotelDomainSettings({
     if (
       normalizedPrimaryDomain &&
       (
-        normalizedPrimaryDomain.length > 255 ||
-        !normalizedPrimaryDomain.includes(".") ||
+        normalizeTenantResolveHost(normalizedPrimaryDomain) !== normalizedPrimaryDomain ||
         normalizedPrimaryDomain === "localhost" ||
         normalizedPrimaryDomain === "127.0.0.1" ||
         normalizedPrimaryDomain === "0.0.0.0"

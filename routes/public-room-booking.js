@@ -1,6 +1,7 @@
 const express = require("express");
 const { ZodError } = require("zod");
 const { ensurePublicHotelAccess } = require("../utils/public-hotel-access");
+const { publicIdentityCacheKey, createCanonicalPublicReadClient } = require("../utils/public-identity-cache");
 const { env } = require("../config/env");
 const { getTenantMutationClient } = require("../utils/tenant-route-database");
 const { getTenantRequestScope } = require("../utils/tenant-request-context");
@@ -63,8 +64,12 @@ const {
 } = require("../utils/room-availability");
 
 const router = express.Router();
-const PUBLIC_ROOM_CACHE_CONTROL = "public, max-age=30, stale-while-revalidate=120";
+const PUBLIC_ROOM_CACHE_CONTROL = "no-store";
 const PUBLIC_ROOM_LIVE_CACHE_CONTROL = "private, no-store";
+router.use((req, res, next) => {
+  if (req.method === "GET") res.set("Cache-Control", PUBLIC_ROOM_LIVE_CACHE_CONTROL);
+  next();
+});
 const PUBLIC_ROOM_DISCOVERY_SCAN_LIMIT = 500;
 
 function isMissingRoomBookingSchemaError(error) {
@@ -109,17 +114,17 @@ function isMissingRoomGallerySchemaError(error) {
   return details.includes("room_images") && ["42P01", "42703", "PGRST204", "PGRST205"].includes(code);
 }
 
-async function fetchManagedPublicRoomImages(hotelSlug, roomIds, roomTypeIds) {
+async function fetchManagedPublicRoomImages(hotelSlug, roomIds, roomTypeIds, publicClient) {
   if (!roomIds.length && !roomTypeIds.length) return { room: new Map(), roomType: new Map(), schemaReady: true };
   const emptyResult = { data: [], error: null };
   const [roomResult, roomTypeResult] = await Promise.all([
     roomIds.length
-      ? supabase.from("room_images")
+      ? publicClient.from("room_images")
         .select("id,room_id,room_type_id,original_url,card_url,optimized_url,thumbnail_url,alt_text,caption,is_primary,width,height,display_order")
         .eq("hotel_slug", hotelSlug).eq("is_active", true).in("room_id", roomIds).order("display_order").order("id")
       : Promise.resolve(emptyResult),
     roomTypeIds.length
-      ? supabase.from("room_images")
+      ? publicClient.from("room_images")
         .select("id,room_id,room_type_id,original_url,card_url,optimized_url,thumbnail_url,alt_text,caption,is_primary,width,height,display_order")
         .eq("hotel_slug", hotelSlug).eq("is_active", true).in("room_type_id", roomTypeIds).order("display_order").order("id")
       : Promise.resolve(emptyResult)
@@ -159,7 +164,7 @@ function buildMissingSchemaResponse(res) {
   });
 }
 
-async function ensurePublicRoomBookingEnabled(res, hotelSlug = "", tenantScope = null) {
+async function ensurePublicRoomBookingEnabled(res, hotelSlug = "", tenantScope = null, publicClient = null) {
   let featureConfig;
   if (env.tenantRuntimePublicRoomsEnabled && tenantScope) {
     featureConfig = await fetchTenantPublicRoomFeatureConfig(
@@ -173,7 +178,8 @@ async function ensurePublicRoomBookingEnabled(res, hotelSlug = "", tenantScope =
   } else {
     featureConfig = await ensureHotelFeatureEnabled(res, {
       featureKey: "rooms",
-      hotelSlug
+      hotelSlug,
+      supabaseClient: publicClient
     });
   }
 
@@ -261,8 +267,8 @@ function mapPublicBooking(booking = {}) {
   };
 }
 
-async function fetchPublicRooms(hotelSlug = "", { adults = 0, children = 0 } = {}) {
-  let roomsQuery = supabase
+async function fetchPublicRooms(hotelSlug = "", { adults = 0, children = 0 } = {}, publicClient) {
+  let roomsQuery = publicClient
     .from("rooms")
     .select("*")
     .eq("hotel_slug", hotelSlug)
@@ -290,7 +296,7 @@ async function fetchPublicRooms(hotelSlug = "", { adults = 0, children = 0 } = {
   let roomTypesById = new Map();
 
   if (roomTypeIds.length) {
-    const { data: roomTypes, error: roomTypesError } = await supabase
+    const { data: roomTypes, error: roomTypesError } = await publicClient
       .from("room_types")
       .select("*")
       .eq("hotel_slug", hotelSlug)
@@ -307,7 +313,7 @@ async function fetchPublicRooms(hotelSlug = "", { adults = 0, children = 0 } = {
   }
 
   const roomIds = (rooms || []).map((room) => room.id);
-  const managedImages = await fetchManagedPublicRoomImages(hotelSlug, roomIds, roomTypeIds);
+  const managedImages = await fetchManagedPublicRoomImages(hotelSlug, roomIds, roomTypeIds, publicClient);
 
   return (rooms || []).map((room) => {
     const roomType = roomTypesById.get(String(room.room_type_id)) || null;
@@ -321,16 +327,16 @@ async function fetchPublicRooms(hotelSlug = "", { adults = 0, children = 0 } = {
   });
 }
 
-async function fetchPrimaryPublicImages(hotelSlug, roomIds = [], roomTypeIds = []) {
+async function fetchPrimaryPublicImages(hotelSlug, roomIds = [], roomTypeIds = [], publicClient) {
   const emptyResult = { data: [], error: null };
   const [roomResult, roomTypeResult] = await Promise.all([
     roomIds.length
-      ? supabase.from("room_images")
+      ? publicClient.from("room_images")
         .select("id,room_id,room_type_id,original_url,card_url,optimized_url,thumbnail_url,alt_text,caption,is_primary,width,height,display_order")
         .eq("hotel_slug", hotelSlug).eq("is_active", true).eq("is_primary", true).in("room_id", roomIds).order("display_order").order("id")
       : Promise.resolve(emptyResult),
     roomTypeIds.length
-      ? supabase.from("room_images")
+      ? publicClient.from("room_images")
         .select("id,room_id,room_type_id,original_url,card_url,optimized_url,thumbnail_url,alt_text,caption,is_primary,width,height,display_order")
         .eq("hotel_slug", hotelSlug).eq("is_active", true).eq("is_primary", true).in("room_type_id", roomTypeIds).order("display_order").order("id")
       : Promise.resolve(emptyResult)
@@ -347,14 +353,14 @@ async function fetchPrimaryPublicImages(hotelSlug, roomIds = [], roomTypeIds = [
   };
 }
 
-async function fetchBlockedRoomIds({ hotelSlug, roomIds, checkInDate, checkOutDate }) {
+async function fetchBlockedRoomIds({ hotelSlug, roomIds, checkInDate, checkOutDate, publicClient }) {
   if (!checkInDate || !checkOutDate || !roomIds.length) return new Set();
   const bookingQuery = applyActiveBookingOverlapFilter(
-    supabase.from("room_bookings").select("room_id").eq("hotel_slug", hotelSlug).in("room_id", roomIds),
+    publicClient.from("room_bookings").select("room_id").eq("hotel_slug", hotelSlug).in("room_id", roomIds),
     { checkInDate, checkOutDate }
   );
   const maintenanceQuery = fetchMaintenanceBlockedRoomIds({
-    supabaseClient: supabase,
+    supabaseClient: publicClient,
     hotelSlug,
     roomIds,
     checkInDate,
@@ -366,9 +372,9 @@ async function fetchBlockedRoomIds({ hotelSlug, roomIds, checkInDate, checkOutDa
   maintenance.forEach((roomId) => blocked.add(String(roomId)));
   return blocked;
 }
-async function fetchPublicRoomTypeDiscovery(hotelSlug, filters) {
+async function fetchPublicRoomTypeDiscovery(hotelSlug, filters, publicClient) {
   const { page, pageSize, search, adults = 0, children = 0, minPrice, maxPrice, amenity, sort, checkInDate, checkOutDate } = filters;
-  let query = supabase
+  let query = publicClient
     .from("room_types")
     .select("id,name,description,base_price,max_adults,max_children,amenities_json,images_json,cancellation_policy", { count: "exact" })
     .eq("hotel_slug", hotelSlug)
@@ -388,7 +394,7 @@ async function fetchPublicRoomTypeDiscovery(hotelSlug, filters) {
   if (error) throw error;
   const typeIds = (roomTypes || []).map((type) => type.id);
   if (!typeIds.length) return { items: [], pagination: buildPagination(page, pageSize, count) };
-  let roomQuery = supabase
+  let roomQuery = publicClient
     .from("rooms")
     .select("id,room_type_id,title,room_number,base_price,discount_price,max_adults,max_children,images_json")
     .eq("hotel_slug", hotelSlug).eq("is_active", true).eq("status", "available").in("room_type_id", typeIds);
@@ -400,8 +406,8 @@ async function fetchPublicRoomTypeDiscovery(hotelSlug, filters) {
   if (roomsError) throw roomsError;
   const roomIds = (rooms || []).map((room) => room.id);
   const [blockedRoomIds, images] = await Promise.all([
-    fetchBlockedRoomIds({ hotelSlug, roomIds, checkInDate, checkOutDate }),
-    fetchPrimaryPublicImages(hotelSlug, roomIds, typeIds)
+    fetchBlockedRoomIds({ hotelSlug, roomIds, checkInDate, checkOutDate, publicClient }),
+    fetchPrimaryPublicImages(hotelSlug, roomIds, typeIds, publicClient)
   ]);
   const availableByType = new Map();
   for (const room of rooms || []) {
@@ -440,9 +446,9 @@ async function fetchPublicRoomTypeDiscovery(hotelSlug, filters) {
   return { items, pagination: buildPagination(page, pageSize, count) };
 }
 
-async function fetchPublicRoomDiscovery(hotelSlug, filters) {
+async function fetchPublicRoomDiscovery(hotelSlug, filters, publicClient) {
   const { page, pageSize, search, roomTypeId, adults = 0, children = 0, minPrice, maxPrice, amenity, bedType, floor, sort, checkInDate, checkOutDate } = filters;
-  let query = supabase
+  let query = publicClient
     .from("rooms")
     .select("id,room_type_id,room_number,floor,title,capacity,max_adults,max_children,bed_type,base_price,discount_price,tax_percent,amenities_json,images_json,description", { count: "exact" })
     .eq("hotel_slug", hotelSlug).eq("is_active", true).eq("status", "available");
@@ -460,9 +466,9 @@ async function fetchPublicRoomDiscovery(hotelSlug, filters) {
   const candidateRooms = candidates || [];
   const roomTypeIds = [...new Set(candidateRooms.map((room) => room.room_type_id).filter(Boolean))];
   const roomTypesPromise = roomTypeIds.length
-    ? supabase.from("room_types").select("id,name,description,base_price,max_adults,max_children,amenities_json,images_json").eq("hotel_slug", hotelSlug).eq("is_active", true).in("id", roomTypeIds)
+    ? publicClient.from("room_types").select("id,name,description,base_price,max_adults,max_children,amenities_json,images_json").eq("hotel_slug", hotelSlug).eq("is_active", true).in("id", roomTypeIds)
     : Promise.resolve({ data: [], error: null });
-  const blockedRoomIdsPromise = fetchBlockedRoomIds({ hotelSlug, roomIds: candidateRooms.map((room) => room.id), checkInDate, checkOutDate });
+  const blockedRoomIdsPromise = fetchBlockedRoomIds({ hotelSlug, roomIds: candidateRooms.map((room) => room.id), checkInDate, checkOutDate, publicClient });
   const [{ data: roomTypes, error: typesError }, blockedRoomIds] = await Promise.all([roomTypesPromise, blockedRoomIdsPromise]);
   if (typesError) throw typesError;
   const typesById = new Map((roomTypes || []).map((type) => [String(type.id), type]));  let availableRooms = candidateRooms.filter((room) => !blockedRoomIds.has(String(room.id)));
@@ -492,7 +498,7 @@ async function fetchPublicRoomDiscovery(hotelSlug, filters) {
   const totalItems = summaries.length;
   const offset = (page - 1) * pageSize;
   const pageItems = summaries.slice(offset, offset + pageSize);
-  const images = await fetchPrimaryPublicImages(hotelSlug, pageItems.map((item) => item.id), [...new Set(pageItems.map((item) => item.roomTypeId).filter(Boolean))]);
+  const images = await fetchPrimaryPublicImages(hotelSlug, pageItems.map((item) => item.id), [...new Set(pageItems.map((item) => item.roomTypeId).filter(Boolean))], publicClient);
   const items = pageItems.map((item) => {
     const primary = images.room.get(String(item.id)) || images.roomType.get(String(item.roomTypeId)) || firstLegacyImage(item._room.images_json, item.name) || firstLegacyImage(item._type?.images_json, item.name);
     const { _room, _type, ...publicItem } = item;
@@ -506,21 +512,21 @@ async function fetchPublicRoomDiscovery(hotelSlug, filters) {
   };
 }
 
-async function fetchPublicRoomDetail(hotelSlug, roomId) {
-  const { data: room, error } = await supabase
+async function fetchPublicRoomDetail(hotelSlug, roomId, publicClient) {
+  const { data: room, error } = await publicClient
     .from("rooms").select("*").eq("id", roomId).eq("hotel_slug", hotelSlug).eq("is_active", true).eq("status", "available").maybeSingle();
   if (error) throw error;
   if (!room) return null;
   const { data: roomType, error: typeError } = room.room_type_id
-    ? await supabase.from("room_types").select("*").eq("id", room.room_type_id).eq("hotel_slug", hotelSlug).eq("is_active", true).maybeSingle()
+    ? await publicClient.from("room_types").select("*").eq("id", room.room_type_id).eq("hotel_slug", hotelSlug).eq("is_active", true).maybeSingle()
     : { data: null, error: null };
   if (typeError) throw typeError;
-  const managed = await fetchManagedPublicRoomImages(hotelSlug, [room.id], room.room_type_id ? [room.room_type_id] : []);
+  const managed = await fetchManagedPublicRoomImages(hotelSlug, [room.id], room.room_type_id ? [room.room_type_id] : [], publicClient);
   const galleryImages = combinePublicRoomImages(room, roomType, managed.room.get(String(room.id)) || [], managed.roomType.get(String(room.room_type_id)) || []);
   return mapPublicRoom(room, roomType, galleryImages);
 }
-async function fetchPublicBookableRoom({ hotelSlug, roomId }) {
-  const { data, error } = await supabase
+async function fetchPublicBookableRoom({ hotelSlug, roomId, publicClient }) {
+  const { data, error } = await publicClient
     .from("rooms")
     .select("*")
     .eq("id", roomId)
@@ -547,9 +553,9 @@ async function fetchPublicBookableRoom({ hotelSlug, roomId }) {
   };
 }
 
-async function hasBlockingBooking({ hotelSlug, roomId, checkInDate, checkOutDate }) {
+async function hasBlockingBooking({ hotelSlug, roomId, checkInDate, checkOutDate, publicClient }) {
   const { data, error } = await applyActiveBookingOverlapFilter(
-    supabase
+    publicClient
       .from("room_bookings")
       .select("id")
       .eq("hotel_slug", hotelSlug)
@@ -577,11 +583,12 @@ router.get("/:slug/discovery", async (req, res) => {
     });
     if (!hotelAccess) return;
     const canonicalSlug = hotelAccess.slug;
+    const publicClient = createCanonicalPublicReadClient(supabase, hotelAccess);
     const tenantScope = getTenantRequestScope(req);
-    if (!(await ensurePublicRoomBookingEnabled(res, canonicalSlug, tenantScope))) return;
+    if (!(await ensurePublicRoomBookingEnabled(res, canonicalSlug, tenantScope, publicClient))) return;
     const filters = parsedQuery.values;
     const hasLiveAvailability = Boolean(filters.checkInDate && filters.checkOutDate);
-    const cacheKey = `rooms:${canonicalSlug}:discovery:${JSON.stringify(filters)}`;
+    const cacheKey = publicIdentityCacheKey("rooms", hotelAccess, `discovery:${JSON.stringify(filters)}`);
     if (!hasLiveAvailability) {
       const cached = getCachedPublicRoutePayload(cacheKey);
       if (cached) {
@@ -592,8 +599,8 @@ router.get("/:slug/discovery", async (req, res) => {
     const result = env.tenantRuntimePublicRoomsEnabled
       ? await fetchTenantPublicRoomDiscovery(tenantScope, canonicalSlug, filters)
       : filters.mode === "rooms"
-        ? await fetchPublicRoomDiscovery(canonicalSlug, filters)
-        : await fetchPublicRoomTypeDiscovery(canonicalSlug, filters);
+        ? await fetchPublicRoomDiscovery(canonicalSlug, filters, publicClient)
+        : await fetchPublicRoomTypeDiscovery(canonicalSlug, filters, publicClient);
     const payload = {
       success: true,
       hotelSlug: canonicalSlug,
@@ -635,11 +642,12 @@ router.get("/:slug/rooms/:roomId", async (req, res) => {
     });
     if (!hotelAccess) return;
     const canonicalSlug = hotelAccess.slug;
+    const publicClient = createCanonicalPublicReadClient(supabase, hotelAccess);
     const tenantScope = getTenantRequestScope(req);
-    if (!(await ensurePublicRoomBookingEnabled(res, canonicalSlug, tenantScope))) return;
+    if (!(await ensurePublicRoomBookingEnabled(res, canonicalSlug, tenantScope, publicClient))) return;
     const room = env.tenantRuntimePublicRoomsEnabled
       ? await fetchTenantPublicRoomDetail(tenantScope, canonicalSlug, roomId)
-      : await fetchPublicRoomDetail(canonicalSlug, roomId);
+      : await fetchPublicRoomDetail(canonicalSlug, roomId, publicClient);
     if (!room) return res.status(404).json({ success: false, message: "Room is not publicly available" });
     res.set("Cache-Control", PUBLIC_ROOM_CACHE_CONTROL);
     return res.json({ success: true, hotelSlug: canonicalSlug, room });
@@ -662,14 +670,15 @@ router.get("/:slug", async (req, res) => {
     }
 
     const canonicalSlug = hotelAccess.slug;
+    const publicClient = createCanonicalPublicReadClient(supabase, hotelAccess);
     const tenantScope = getTenantRequestScope(req);
-    if (!(await ensurePublicRoomBookingEnabled(res, canonicalSlug, tenantScope))) {
+    if (!(await ensurePublicRoomBookingEnabled(res, canonicalSlug, tenantScope, publicClient))) {
       return;
     }
 
     const rooms = env.tenantRuntimePublicRoomsEnabled
       ? await fetchTenantPublicRooms(tenantScope, canonicalSlug)
-      : await fetchPublicRooms(canonicalSlug);
+      : await fetchPublicRooms(canonicalSlug, {}, publicClient);
 
     res.set("Cache-Control", PUBLIC_ROOM_CACHE_CONTROL);
     res.json({
@@ -714,8 +723,9 @@ router.get("/:slug/availability", async (req, res) => {
     }
 
     const canonicalSlug = hotelAccess.slug;
+    const publicClient = createCanonicalPublicReadClient(supabase, hotelAccess);
     const tenantScope = getTenantRequestScope(req);
-    if (!(await ensurePublicRoomBookingEnabled(res, canonicalSlug, tenantScope))) {
+    if (!(await ensurePublicRoomBookingEnabled(res, canonicalSlug, tenantScope, publicClient))) {
       return;
     }
 
@@ -742,7 +752,7 @@ router.get("/:slug/availability", async (req, res) => {
       });
     }
 
-    const rooms = await fetchPublicRooms(canonicalSlug, { adults, children });
+    const rooms = await fetchPublicRooms(canonicalSlug, { adults, children }, publicClient);
     const roomIds = rooms.map((room) => room.id);
 
     if (!roomIds.length) {
@@ -758,7 +768,7 @@ router.get("/:slug/availability", async (req, res) => {
     }
 
     const { data: blockingBookings, error: bookingsError } = await applyActiveBookingOverlapFilter(
-      supabase
+      publicClient
         .from("room_bookings")
         .select("room_id")
         .eq("hotel_slug", canonicalSlug)
@@ -774,7 +784,7 @@ router.get("/:slug/availability", async (req, res) => {
       (blockingBookings || []).map((booking) => String(booking.room_id))
     );
     const maintenanceBlockedRoomIds = await fetchMaintenanceBlockedRoomIds({
-      supabaseClient: supabase,
+      supabaseClient: publicClient,
       hotelSlug: canonicalSlug,
       roomIds,
       checkInDate,
@@ -837,8 +847,9 @@ router.post(
         return;
       }
       const canonicalSlug = hotelAccess.slug;
+      const publicClient = createCanonicalPublicReadClient(supabase, hotelAccess);
 
-      if (!(await ensurePublicRoomBookingEnabled(res, canonicalSlug))) {
+      if (!(await ensurePublicRoomBookingEnabled(res, canonicalSlug, getTenantRequestScope(req), publicClient))) {
         return;
       }
 
@@ -872,7 +883,7 @@ router.post(
         }
       });
       const existingBooking = await findRoomBookingByIdempotency({
-        supabaseClient: supabase,
+        supabaseClient: publicClient,
         hotelSlug: canonicalSlug,
         key: idempotency.key
       });
@@ -894,6 +905,7 @@ router.post(
       }
 
       const roomResult = await fetchPublicBookableRoom({
+        publicClient,
         hotelSlug: canonicalSlug,
         roomId
       });
@@ -922,6 +934,7 @@ router.post(
       }
 
       const hasConflict = await hasBlockingBooking({
+        publicClient,
         hotelSlug: canonicalSlug,
         roomId,
         checkInDate,
@@ -930,7 +943,7 @@ router.post(
 
       if (hasConflict) {
         const concurrentReplay = await findRoomBookingByIdempotency({
-          supabaseClient: supabase,
+          supabaseClient: publicClient,
           hotelSlug: canonicalSlug,
           key: idempotency.key
         });
@@ -958,7 +971,7 @@ router.post(
       }
 
       const maintenanceBlocked = await fetchMaintenanceBlockedRoomIds({
-        supabaseClient: supabase,
+        supabaseClient: publicClient,
         hotelSlug: canonicalSlug,
         roomIds: [roomId],
         checkInDate,
@@ -973,7 +986,7 @@ router.post(
       }
 
       const totals = await resolveRoomBookingPricing({
-        supabaseClient: supabase,
+        supabaseClient: publicClient,
         hotelSlug: canonicalSlug,
         room,
         checkInDate,

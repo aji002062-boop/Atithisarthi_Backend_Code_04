@@ -193,4 +193,4 @@ function createDomainVerificationAdminRouter({ enabled = false, workflow, requir
   return router;
 }
 
-module.exports = { createDomainVerificationAdminRouter };
+module.exports = { createDomainVerificationAdminRouter, strictAdminJson: strictJson };

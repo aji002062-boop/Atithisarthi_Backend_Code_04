@@ -4,7 +4,6 @@ const {
   attachTenantRequestContext
 } = require("./tenant-request-context");
 
-const PUBLIC_HOTEL_ACCESS_CACHE_TTL_MS = 30 * 1000;
 const PUBLIC_HOTEL_ACCESS_FIELDS = [
   "id",
   "tenant_id",
@@ -13,7 +12,6 @@ const PUBLIC_HOTEL_ACCESS_FIELDS = [
   "subdomain",
   "is_active"
 ].join(",");
-const publicHotelAccessCache = new Map();
 
 function normalizePublicText(value = "", maxLength = 255) {
   return typeof value === "string"
@@ -32,14 +30,12 @@ function normalizePublicHostname(value = "") {
     const parsedUrl = new URL(candidate);
     return String(parsedUrl.hostname || "")
       .trim()
-      .toLowerCase()
-      .replace(/^www\./, "");
+      .toLowerCase();
   } catch {
     return candidate
       .toLowerCase()
       .replace(/^https?:\/\//, "")
-      .replace(/\/.*$/, "")
-      .replace(/^www\./, "");
+      .replace(/\/.*$/, "");
   }
 }
 
@@ -180,42 +176,15 @@ function isTrustedConfiguredSubdomainHost(hostname = "") {
   return getTrustedPublicSubdomainParentHosts().includes(parentHost);
 }
 
-function getCachedPublicHotelAccess(cacheKey) {
-  const cachedEntry = publicHotelAccessCache.get(cacheKey);
-
-  if (!cachedEntry) {
-    return null;
-  }
-
-  if (cachedEntry.expiresAt <= Date.now()) {
-    publicHotelAccessCache.delete(cacheKey);
-    return null;
-  }
-
-  return cachedEntry.payload;
-}
-
-function setCachedPublicHotelAccess(cacheKey, payload) {
-  publicHotelAccessCache.set(cacheKey, {
-    expiresAt: Date.now() + PUBLIC_HOTEL_ACCESS_CACHE_TTL_MS,
-    payload
-  });
-}
-
 async function fetchPublicHotelAccess(slug = "") {
-  const normalizedSlug = normalizePublicText(slug, 120).toLowerCase();
+  const normalizedSlug = normalizePublicHotelSlug(slug);
 
   if (!normalizedSlug) {
     return null;
   }
 
-  const cacheKey = `hotel-access:${normalizedSlug}`;
-  const cachedPayload = getCachedPublicHotelAccess(cacheKey);
-
-  if (cachedPayload) {
-    return cachedPayload;
-  }
-
+  // Admission is always a fresh canonical read. An in-process TTL cannot
+  // coordinate suspension or hostname/slug reassignment across API replicas.
   const { data, error } = await supabase
     .from("hotels")
     .select(PUBLIC_HOTEL_ACCESS_FIELDS)
@@ -230,7 +199,33 @@ async function fetchPublicHotelAccess(slug = "") {
     return null;
   }
 
-  setCachedPublicHotelAccess(cacheKey, data);
+  if (data.slug !== normalizedSlug) {
+    throw Object.assign(new Error("PUBLIC_CANONICAL_SCOPE_MISMATCH"), { code: "PUBLIC_CANONICAL_SCOPE_MISMATCH" });
+  }
+
+  // During the opt-in publication rollout, the restricted tenant database
+  // contributes a committed effect revision to every replica's cache key.
+  // The default path does not require the Task 8 addon to be installed.
+  if (env.task8DomainPublicationReadsEnabled === true) {
+    const { withTenantTransaction } = require("./tenant-database");
+    const revision = await withTenantTransaction(
+      { tenantId: data.tenant_id, propertyId: data.id },
+      async client => {
+        const result = await client.query(
+          "SELECT saas_domain_publication_test.scope_revision($1::uuid,$2::bigint) AS result",
+          [data.tenant_id, String(data.id)]
+        );
+        return result.rows?.[0]?.result ?? null;
+      },
+      { readOnly: true, statementTimeoutMs: 2000 }
+    );
+    if (!revision || !Number.isSafeInteger(revision.effectVersion) || revision.effectVersion < 0
+      || revision.mode !== "test" || revision.productionActivationApproved !== false) {
+      throw Object.assign(new Error("PUBLIC_DOMAIN_REVISION_UNCONFIRMED"), { code: "PUBLIC_DOMAIN_REVISION_UNCONFIRMED" });
+    }
+    return { ...data, publicationEffectVersion: revision.effectVersion };
+  }
+
   return data;
 }
 

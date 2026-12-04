@@ -185,24 +185,25 @@ function invalidateHotelOrderingSettings(hotelSlug = "") {
   orderingSettingsCache.delete(normalizeOrderingText(hotelSlug, 120));
 }
 
-async function fetchHotelOrderingSettings(hotelSlug = "") {
+async function fetchHotelOrderingSettings(hotelSlug = "", { supabaseClient } = {}) {
   const normalizedHotelSlug = normalizeOrderingText(hotelSlug, 120);
 
   if (!normalizedHotelSlug) {
     return buildHotelOrderingSettings(null, "");
   }
 
-  const cached = orderingSettingsCache.get(normalizedHotelSlug);
+  const cached = supabaseClient ? null : orderingSettingsCache.get(normalizedHotelSlug);
   if (cached && cached.expiresAt > Date.now()) return cached.settings;
   if (cached) orderingSettingsCache.delete(normalizedHotelSlug);
 
-  const { data, error } = await supabase
+  const { data, error } = await (supabaseClient || supabase)
     .from("hotel_ordering_settings")
     .select("*")
     .eq("hotel_slug", normalizedHotelSlug)
     .maybeSingle();
 
   if (error) {
+    if (supabaseClient) throw error;
     if (isMissingHotelOrderingSettingsTableError(error)) {
       return buildHotelOrderingSettings(null, normalizedHotelSlug, {
         schemaReady: false
@@ -213,6 +214,10 @@ async function fetchHotelOrderingSettings(hotelSlug = "") {
   }
 
   const settings = buildHotelOrderingSettings(data, normalizedHotelSlug);
+  if (supabaseClient) {
+    if (!data) throw Object.assign(new Error("PUBLIC_CANONICAL_ORDERING_SETTINGS_REQUIRED"), { code: "PUBLIC_CANONICAL_ORDERING_SETTINGS_REQUIRED" });
+    return settings;
+  }
   orderingSettingsCache.set(normalizedHotelSlug, {
     settings,
     expiresAt: Date.now() + ORDERING_SETTINGS_CACHE_TTL_MS

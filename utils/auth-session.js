@@ -200,18 +200,18 @@ function isVersionTwoAccessToken(token) {
   return decoded?.ver === ACCESS_TOKEN_VERSION || decoded?.typ === "access" || !!decoded?.sid;
 }
 
-async function queryJsonFunction(sql, params = [], { readOnly = false } = {}) {
-  return withAuthTransaction(async (client) => {
+async function queryJsonFunction(sql, params = [], { readOnly = false, transaction = withAuthTransaction } = {}) {
+  return transaction(async (client) => {
     const result = await client.query(sql, params);
     return result.rows?.[0]?.result ?? null;
   }, { readOnly });
 }
 
-async function getAdminLoginPrincipal(email) {
+async function getAdminLoginPrincipal(email, { transaction = withAuthTransaction } = {}) {
   return queryJsonFunction(
     "SELECT public.task4_get_admin_login_principal($1) AS result",
     [String(email || "").trim().toLowerCase()],
-    { readOnly: true }
+    { readOnly: true, transaction }
   );
 }
 
@@ -277,10 +277,11 @@ async function createSession({ principalType, principalId, userAgent = "", reque
   };
 }
 
-async function validateSession(decoded) {
+async function validateSession(decoded, { transaction = withAuthTransaction } = {}) {
   const result = await queryJsonFunction(
     "SELECT public.task4_validate_auth_session($1,$2,$3) AS result",
-    [decoded.sid, decoded.principal_type, decoded.sub]
+    [decoded.sid, decoded.principal_type, decoded.sub],
+    { transaction }
   );
   if (result?.status !== "active") {
     throw securityError(

@@ -39,6 +39,7 @@ const reservationsRoute = require("./routes/reservations");
 const testimonialsRoute = require("./routes/testimonials");
 const adminRoute = require("./routes/admin");
 const { createSaasRouter } = require("./saas/router");
+const { installHostedTask8Test } = require("./saas/hosted-test-installation");
 const { createLegacyAdminFence } = require("./saas/legacy-fence");
 const adminRoomBookingRoute = require("./routes/admin-room-booking");
 const tenantRoute = require("./routes/tenant");
@@ -175,6 +176,13 @@ function getReadinessChecks() {
   const tenantRuntimeWritesReady =
     !env.tenantRuntimeWritesEnabled ||
     (env.tenantRuntimeEnabled && hasText(env.tenantDatabaseUrl));
+  const task8PublicationReadsReady =
+    !env.task8DomainPublicationReadsEnabled || (
+      env.task8DomainHttpEnabled &&
+      env.task8DomainPublicationHttpEnabled &&
+      env.tenantRuntimeEnabled &&
+      hasText(env.tenantDatabaseUrl)
+    );
   const sessionSecurityEnabled =
     env.authSessionIssuanceEnabled ||
     env.authRefreshEnabled ||
@@ -329,6 +337,12 @@ function getReadinessChecks() {
       env.tenantRuntimeWritesEnabled
     ),
     buildReadinessCheck(
+      "task8_domain_publication_reads",
+      task8PublicationReadsReady,
+      "task8_domain_publication_reads_require_the_enabled_test_boundary_and_restricted_database",
+      env.task8DomainPublicationReadsEnabled
+    ),
+    buildReadinessCheck(
       "auth_session_security",
       sessionSecurityReady,
       "session_security_requires_restricted_database_strong_secrets_and_valid_ttls",
@@ -418,6 +432,9 @@ app.use(
   express.raw({ type: "application/json", limit: "1mb" }),
   paymentWebhooksRoute
 );
+// TEST-only boundaries own their raw parsing, CORS and admission. With no
+// explicit flags they return 503 and load no Task 8 credentials or clients.
+const hostedTask8Test = installHostedTask8Test(app, { source: process.env });
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 
@@ -484,6 +501,8 @@ app.get("/api/health", (req, res) => {
 
 app.get("/api/readiness", async (req, res) => {
   const checks = getReadinessChecks();
+  const hostedReadiness = hostedTask8Test.readiness();
+  if (hostedReadiness) checks.push(buildReadinessCheck("task8_hosted_test", hostedReadiness.ready, hostedReadiness.issue, true));
   if (env.task7DependencyReadinessEnabled) {
     const dependency = await restrictedDatabaseHealth();
     checks.push(buildReadinessCheck("restricted_database_connectivity", dependency.ready, dependency.issue, true));
@@ -581,7 +600,8 @@ try {
     startStaffRoundNotificationIntentWorker();
     startPaidOrderNotificationIntentWorker();
   });
-  const shutdown = () => {
+  const shutdown = async () => {
+    const task8Stopped = hostedTask8Test.close();
     metrics.stop();
     stopQrOutboxWorker();
     stopPaymentWebhookWorker();
@@ -590,11 +610,13 @@ try {
     stopTestimonialNotificationIntentWorker();
     stopStaffRoundNotificationIntentWorker();
     stopPaidOrderNotificationIntentWorker();
+    await task8Stopped;
     server.close(() => process.exit(0));
   };
   process.once("SIGTERM", shutdown);
   process.once("SIGINT", shutdown);
 } catch (error) {
+  hostedTask8Test.close();
   logger.error("Server failed to start", {
     message: error.message,
     stack: error.stack

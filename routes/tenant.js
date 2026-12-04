@@ -3,14 +3,11 @@ const { supabase } = require("../utils/supabase");
 const {
   extractConfiguredSubdomainLabel,
   isTrustedConfiguredSubdomainHost,
-  normalizePublicHostname,
-  resolveConfiguredTenantHostAlias
+  parseConfiguredTenantHostAliases
 } = require("../utils/public-hotel-access");
+const { normalizeTenantResolveHost } = require("../utils/public-identity-cache");
 
 const router = express.Router();
-const TENANT_RESOLVE_CACHE_CONTROL = "public, max-age=120, stale-while-revalidate=600";
-const TENANT_RESOLVE_CACHE_TTL_MS = 2 * 60 * 1000;
-const tenantResolveCache = new Map();
 
 const PUBLIC_TENANT_FIELDS = [
   "slug",
@@ -20,28 +17,6 @@ const PUBLIC_TENANT_FIELDS = [
   "is_active"
 ].join(",");
 
-function getCachedTenantResolvePayload(cacheKey) {
-  const cachedEntry = tenantResolveCache.get(cacheKey);
-
-  if (!cachedEntry) {
-    return null;
-  }
-
-  if (cachedEntry.expiresAt <= Date.now()) {
-    tenantResolveCache.delete(cacheKey);
-    return null;
-  }
-
-  return cachedEntry.payload;
-}
-
-function setCachedTenantResolvePayload(cacheKey, payload) {
-  tenantResolveCache.set(cacheKey, {
-    expiresAt: Date.now() + TENANT_RESOLVE_CACHE_TTL_MS,
-    payload
-  });
-}
-
 /*
   GET /api/tenant/resolve?host=example.com
   Returns hotel record matching:
@@ -49,24 +24,20 @@ function setCachedTenantResolvePayload(cacheKey, payload) {
   - or subdomain
 */
 router.get("/resolve", async (req, res) => {
+  // Canonical routing must reach the database after suspension/reassignment.
+  // CDN/browser SWR and per-replica identity TTLs cannot act as authority.
+  res.set("Cache-Control", "no-store");
   try {
-    const host = String(req.query.host || "").trim().toLowerCase();
+    const host = normalizeTenantResolveHost(req.query.host);
 
     if (!host) {
       return res.status(400).json({
         success: false,
-        message: "Host is required"
+        message: "A valid DNS hostname is required"
       });
     }
 
-    const normalizedHost = normalizePublicHostname(host);
-    const cacheKey = `resolve:${normalizedHost}`;
-    const cachedPayload = getCachedTenantResolvePayload(cacheKey);
-
-    if (cachedPayload) {
-      res.set("Cache-Control", TENANT_RESOLVE_CACHE_CONTROL);
-      return res.json(cachedPayload);
-    }
+    const normalizedHost = host;
 
     // First try exact primary domain match
     let { data, error } = await supabase
@@ -79,8 +50,9 @@ router.get("/resolve", async (req, res) => {
     // Exact deployment-host aliases support safe preview/staging hostnames
     // without replacing a hotel's real primary domain or enabling ?hotel=.
     if (!data) {
-      const aliasedHotelSlug =
-        resolveConfiguredTenantHostAlias(normalizedHost);
+      const aliasedHotelSlug = parseConfiguredTenantHostAliases().find(
+        entry => entry.hostname === normalizedHost
+      )?.hotelSlug;
 
       if (aliasedHotelSlug) {
         const aliasResult = await supabase
@@ -126,8 +98,6 @@ router.get("/resolve", async (req, res) => {
       hotel: data
     };
 
-    setCachedTenantResolvePayload(cacheKey, payload);
-    res.set("Cache-Control", TENANT_RESOLVE_CACHE_CONTROL);
     res.json(payload);
   } catch (error) {
     console.error("Tenant resolve error:", error);

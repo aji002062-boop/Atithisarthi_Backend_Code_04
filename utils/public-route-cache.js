@@ -1,6 +1,7 @@
 "use strict";
 
 const PUBLIC_ROUTE_CACHE_TTL_MS = 30 * 1000;
+const PUBLIC_ROUTE_CACHE_MAX_ENTRIES = 512;
 const publicRouteCache = new Map();
 
 function getCachedPublicRoutePayload(cacheKey) {
@@ -19,8 +20,16 @@ function getCachedPublicRoutePayload(cacheKey) {
 }
 
 function setCachedPublicRoutePayload(cacheKey, payload) {
+  const now = Date.now();
+  for (const [key, entry] of publicRouteCache) {
+    if (entry.expiresAt <= now) publicRouteCache.delete(key);
+  }
+  publicRouteCache.delete(String(cacheKey || ""));
+  while (publicRouteCache.size >= PUBLIC_ROUTE_CACHE_MAX_ENTRIES) {
+    publicRouteCache.delete(publicRouteCache.keys().next().value);
+  }
   publicRouteCache.set(String(cacheKey || ""), {
-    expiresAt: Date.now() + PUBLIC_ROUTE_CACHE_TTL_MS,
+    expiresAt: now + PUBLIC_ROUTE_CACHE_TTL_MS,
     payload
   });
 }
@@ -49,16 +58,19 @@ function invalidatePublicTestimonialsCache(hotelSlug = "") {
     return false;
   }
 
-  return publicRouteCache.delete(`testimonials:${normalizedHotelSlug}`);
+  const legacy = publicRouteCache.delete(`testimonials:${normalizedHotelSlug}`);
+  return invalidateCachedPublicRoutePrefix(`testimonials:${normalizedHotelSlug}:`) > 0 || legacy;
 }
 function invalidatePublicMenuCache(hotelSlug = "") {
   const normalizedHotelSlug = String(hotelSlug || "").trim();
   if (!normalizedHotelSlug) return false;
-  return publicRouteCache.delete(`menu:${normalizedHotelSlug}`);
+  const legacy = publicRouteCache.delete(`menu:${normalizedHotelSlug}`);
+  return invalidateCachedPublicRoutePrefix(`menu:${normalizedHotelSlug}:`) > 0 || legacy;
 }
 
 module.exports = {
   PUBLIC_ROUTE_CACHE_TTL_MS,
+  PUBLIC_ROUTE_CACHE_MAX_ENTRIES,
   getCachedPublicRoutePayload,
   invalidateCachedPublicRoutePrefix,
   invalidatePublicMenuCache,

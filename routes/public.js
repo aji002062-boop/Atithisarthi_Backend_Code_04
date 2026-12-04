@@ -57,9 +57,14 @@ const {
   fetchHotelMenuCategories,
 } = require("../utils/menu-categories");
 const router = express.Router();
-const PUBLIC_ROUTE_CACHE_CONTROL = "public, max-age=30, stale-while-revalidate=120";
-const PUBLIC_ROUTE_CACHE_TTL_MS = 30 * 1000;
-const publicRouteCache = new Map();
+const { publicIdentityCacheKey, createCanonicalPublicReadClient } = require("../utils/public-identity-cache");
+// Content may be cached internally only after fresh canonical admission. An
+// external cache keyed by slug cannot observe tenant/property reassignment.
+const PUBLIC_ROUTE_CACHE_CONTROL = "no-store";
+router.use((req, res, next) => {
+  if (req.method === "GET") res.set("Cache-Control", PUBLIC_ROUTE_CACHE_CONTROL);
+  next();
+});
 
 const PUBLIC_HOTEL_PROFILE_FIELDS = [
   "hotel_slug",
@@ -83,6 +88,7 @@ const PUBLIC_HOTEL_PROFILE_FIELDS = [
 ].join(",");
 
 const PUBLIC_MENU_FIELDS = [
+  "hotel_slug",
   "item_id",
   "item_type",
   "name",
@@ -199,7 +205,8 @@ router.get("/hotel/:slug", async (req, res) => {
     }
 
     const canonicalSlug = hotelAccess.slug;
-    const cacheKey = `hotel:${canonicalSlug}`;
+    const publicClient = createCanonicalPublicReadClient(supabase, hotelAccess);
+    const cacheKey = publicIdentityCacheKey("hotel", hotelAccess);
     const cachedPayload = getCachedPublicRoutePayload(cacheKey);
 
     if (cachedPayload) {
@@ -208,7 +215,7 @@ router.get("/hotel/:slug", async (req, res) => {
           getTenantRequestScope(req),
           canonicalSlug
         )
-        : await fetchHotelOrderingSettings(slug);
+        : await fetchHotelOrderingSettings(canonicalSlug, { supabaseClient: publicClient });
       const refreshedPayload = {
         ...cachedPayload,
         hotel: {
@@ -231,15 +238,15 @@ router.get("/hotel/:slug", async (req, res) => {
       data = tenantResult.profile;
       orderingSettings = tenantResult.orderingSettings;
     } else {
-      const profileResult = await supabase
+      const profileResult = await publicClient
         .from("hotel_profiles")
         .select(PUBLIC_HOTEL_PROFILE_FIELDS)
-        .eq("hotel_slug", slug)
+        .eq("hotel_slug", canonicalSlug)
         .maybeSingle();
 
       if (profileResult.error) throw profileResult.error;
       data = profileResult.data;
-      orderingSettings = await fetchHotelOrderingSettings(slug);
+      orderingSettings = await fetchHotelOrderingSettings(canonicalSlug, { supabaseClient: publicClient });
     }
 
     if (!data) {
@@ -279,6 +286,7 @@ router.get("/menu/:slug", async (req, res) => {
     }
 
     const canonicalSlug = hotelAccess.slug;
+    const publicClient = createCanonicalPublicReadClient(supabase, hotelAccess);
 
     if (env.tenantRuntimePublicMenuEnabled) {
       const featureConfig = await fetchTenantPublicMenuFeature(
@@ -292,12 +300,12 @@ router.get("/menu/:slug", async (req, res) => {
       }
     } else if (!(await ensureHotelFeatureEnabled(
       res,
-      { featureKey: "food", hotelSlug: canonicalSlug }
+      { featureKey: "food", hotelSlug: canonicalSlug, supabaseClient: publicClient }
     ))) {
       return;
     }
 
-    const cacheKey = `menu:${canonicalSlug}`;
+    const cacheKey = publicIdentityCacheKey("menu", hotelAccess);
     const cachedPayload = getCachedPublicRoutePayload(cacheKey);
 
     if (cachedPayload) {
@@ -318,7 +326,7 @@ router.get("/menu/:slug", async (req, res) => {
       categoryResult = tenantResult.categoryResult;
       comboPresentationMap = tenantResult.comboPresentationMap;
     } else {
-      const { data, error } = await supabase
+      const { data, error } = await publicClient
         .from("menu_items")
         .select(PUBLIC_MENU_FIELDS)
         .eq("hotel_slug", canonicalSlug)
@@ -331,7 +339,7 @@ router.get("/menu/:slug", async (req, res) => {
       if (error) throw error;
       menuItems = data || [];
       categoryResult = await fetchHotelMenuCategories({
-        supabase,
+        supabase: publicClient,
         hotelSlug: canonicalSlug,
         consumer: "website",
         menuItems
@@ -340,6 +348,7 @@ router.get("/menu/:slug", async (req, res) => {
 
       try {
         comboPresentationMap = await fetchMenuComboPresentationMap({
+          supabaseClient: publicClient,
           hotelSlug: canonicalSlug,
           menuItems
         });
@@ -378,7 +387,8 @@ router.get("/gallery/:slug", async (req, res) => {
     }
 
     const canonicalSlug = hotelAccess.slug;
-    const cacheKey = `gallery:${canonicalSlug}`;
+    const publicClient = createCanonicalPublicReadClient(supabase, hotelAccess);
+    const cacheKey = publicIdentityCacheKey("gallery", hotelAccess);
     const cachedPayload = getCachedPublicRoutePayload(cacheKey);
 
     if (cachedPayload) {
@@ -393,7 +403,7 @@ router.get("/gallery/:slug", async (req, res) => {
         canonicalSlug
       );
     } else {
-      const { data, error } = await supabase
+      const { data, error } = await publicClient
         .from("gallery_items")
         .select(PUBLIC_GALLERY_FIELDS)
         .eq("hotel_slug", canonicalSlug)
@@ -429,7 +439,8 @@ router.get("/testimonials/:slug", async (req, res) => {
     }
 
     const canonicalSlug = hotelAccess.slug;
-    const cacheKey = `testimonials:${canonicalSlug}`;
+    const publicClient = createCanonicalPublicReadClient(supabase, hotelAccess);
+    const cacheKey = publicIdentityCacheKey("testimonials", hotelAccess);
     const cachedPayload = getCachedPublicRoutePayload(cacheKey);
 
     if (cachedPayload) {
@@ -445,7 +456,7 @@ router.get("/testimonials/:slug", async (req, res) => {
           canonicalSlug
         );
       } else {
-        const { data, error } = await supabase
+        const { data, error } = await publicClient
           .from("testimonials")
           .select(PUBLIC_TESTIMONIAL_FIELDS)
           .eq("hotel_slug", canonicalSlug)
@@ -490,7 +501,8 @@ router.get("/popup-notification/:slug", async (req, res) => {
     }
 
     const canonicalSlug = hotelAccess.slug;
-    const cacheKey = `popup-notification:${canonicalSlug}`;
+    const publicClient = createCanonicalPublicReadClient(supabase, hotelAccess);
+    const cacheKey = publicIdentityCacheKey("popup-notification", hotelAccess);
     const cachedPayload = getCachedPublicRoutePayload(cacheKey);
 
     if (cachedPayload) {
@@ -506,7 +518,7 @@ router.get("/popup-notification/:slug", async (req, res) => {
           canonicalSlug
         );
       } else {
-        const { data, error } = await supabase
+        const { data, error } = await publicClient
           .from("hotel_popup_notifications")
           .select(PUBLIC_POPUP_NOTIFICATION_FIELDS)
           .eq("hotel_slug", canonicalSlug)
