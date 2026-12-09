@@ -108,18 +108,15 @@ async function readBody(response) {
   return body;
 }
 
-function createRazorpayTestClient({ enabled = false, keyId, keySecret, accountId, credentialVersion, webhookSecret, fetchImpl, timeoutMs = 8000 } = {}) {
+function testRequest({ enabled = false, keyId, keySecret, fetchImpl, timeoutMs = 8000 }) {
   requireValue(enabled === true, "TASK8_PROVIDER_DISABLED");
   requireValue(typeof keyId === "string" && /^rzp_test_[A-Za-z0-9]{6,100}$/.test(keyId)
     && typeof keySecret === "string" && keySecret.trim().length >= 16 && keySecret.length <= 512
-    && typeof accountId === "string" && /^acc_[A-Za-z0-9]{1,80}$/.test(accountId)
-    && typeof credentialVersion === "string" && /^[A-Za-z0-9._-]{1,80}$/.test(credentialVersion)
-    && typeof webhookSecret === "string" && webhookSecret.trim().length >= 32 && webhookSecret.length <= 512
     && typeof fetchImpl === "function" && Number.isSafeInteger(timeoutMs) && timeoutMs >= 10 && timeoutMs <= 15000,
   "TASK8_PROVIDER_CONFIG_UNAVAILABLE");
   const authorization = `Basic ${Buffer.from(`${keyId}:${keySecret}`).toString("base64")}`;
 
-  async function request(method, path, body, normalize) {
+  return async function request(method, path, body, normalize) {
     const controller = new AbortController();
     let timer;
     let receivedStatus = null;
@@ -149,7 +146,60 @@ function createRazorpayTestClient({ enabled = false, keyId, keySecret, accountId
       if (method === "POST" && !definiteRejection) throw failure("TASK8_PROVIDER_OUTCOME_UNKNOWN", true);
       throw failure(method === "POST" ? "TASK8_PROVIDER_REQUEST_REJECTED" : "TASK8_PROVIDER_READ_UNAVAILABLE");
     } finally { clearTimeout(timer); controller.abort(); }
+  };
+}
+
+function planMethods(request, identity) {
+  const notes = {saas_namespace: NAMESPACE};
+  if (identity !== undefined) {
+    exactKeys(identity, ["planCode", "planVersionId"]);
+    requireValue(typeof identity.planCode === "string" && /^[a-z0-9][a-z0-9-]{0,99}$/.test(identity.planCode)
+      && typeof identity.planVersionId === "string" && UUID.test(identity.planVersionId));
+    notes.saas_plan_code = identity.planCode;
+    notes.saas_plan_version_id = identity.planVersionId;
   }
+  const normalize = value => {
+    const result = plan(value);
+    if (identity !== undefined) requireValue(object(value.notes)
+      && Object.entries(notes).every(([key, expected]) => value.notes[key] === expected), "TASK8_PROVIDER_RESPONSE_INVALID");
+    return result;
+  };
+  return Object.freeze({
+    async createPlan(input) {
+      exactKeys(input, ["name", "amountMinor", "interval"]);
+      requireValue(typeof input.name === "string" && input.name.trim().length >= 2 && input.name.trim().length <= 120
+        && Number.isSafeInteger(input.amountMinor) && input.amountMinor >= MIN_PLAN_AMOUNT_MINOR && input.amountMinor <= MAX_PLAN_AMOUNT_MINOR
+        && ["month", "year"].includes(input.interval));
+      return request("POST", "/plans", { period: input.interval === "month" ? "monthly" : "yearly", interval: 1,
+        item: { name: input.name.trim(), amount: input.amountMinor, currency: "INR" }, notes }, value => {
+        const result = normalize(value);
+        requireValue(result.name === input.name.trim() && result.amountMinor === input.amountMinor && result.interval === input.interval,
+          "TASK8_PROVIDER_RESPONSE_INVALID");
+        return result;
+      });
+    },
+    async fetchPlan(id) {
+      inputIdentifier(id, "plan");
+      const result = await request("GET", "/plans/" + id, null, normalize);
+      requireValue(result.id === id, "TASK8_PROVIDER_RESPONSE_INVALID");
+      return result;
+    }
+  });
+}
+
+// Provider catalog only. This interface has no account-binding, billing or webhook capability.
+function createRazorpayTestPlanClient(config = {}) {
+  requireValue(object(config.planIdentity), "TASK8_PROVIDER_PLAN_IDENTITY_REQUIRED");
+  return planMethods(testRequest(config), config.planIdentity);
+}
+
+function createRazorpayTestClient(config = {}) {
+  const request = testRequest(config);
+  const {accountId, credentialVersion, webhookSecret} = config;
+  requireValue(typeof accountId === "string" && /^acc_[A-Za-z0-9]{1,80}$/.test(accountId)
+    && typeof credentialVersion === "string" && /^[A-Za-z0-9._-]{1,80}$/.test(credentialVersion)
+    && typeof webhookSecret === "string" && webhookSecret.trim().length >= 32 && webhookSecret.length <= 512,
+  "TASK8_PROVIDER_CONFIG_UNAVAILABLE");
   const fetchEntity = async (collection, id, prefix, normalize) => {
     inputIdentifier(id, prefix);
     const result = await request("GET", `/${collection}/${id}`, null, normalize);
@@ -158,19 +208,7 @@ function createRazorpayTestClient({ enabled = false, keyId, keySecret, accountId
   };
   return Object.freeze({
     provider: "razorpay", mode: "test", accountId, credentialVersion,
-    async createPlan(input) {
-      exactKeys(input, ["name", "amountMinor", "interval"]);
-      requireValue(typeof input.name === "string" && input.name.trim().length >= 2 && input.name.trim().length <= 120
-        && Number.isSafeInteger(input.amountMinor) && input.amountMinor >= MIN_PLAN_AMOUNT_MINOR && input.amountMinor <= MAX_PLAN_AMOUNT_MINOR
-        && ["month", "year"].includes(input.interval));
-      return request("POST", "/plans", { period: input.interval === "month" ? "monthly" : "yearly", interval: 1,
-        item: { name: input.name.trim(), amount: input.amountMinor, currency: "INR" }, notes: { saas_namespace: NAMESPACE } }, value => {
-        const result = plan(value);
-        requireValue(result.name === input.name.trim() && result.amountMinor === input.amountMinor && result.interval === input.interval,
-          "TASK8_PROVIDER_RESPONSE_INVALID");
-        return result;
-      });
-    },
+    ...planMethods(request),
     async createSubscription(input) {
       exactKeys(input, ["planId", "totalCount", "attemptId"]);
       inputIdentifier(input.planId, "plan");
@@ -194,7 +232,6 @@ function createRazorpayTestClient({ enabled = false, keyId, keySecret, accountId
         return result;
       });
     },
-    fetchPlan: id => fetchEntity("plans", id, "plan", plan),
     fetchSubscription: id => fetchEntity("subscriptions", id, "sub", subscription),
     fetchPayment: id => fetchEntity("payments", id, "pay", payment),
     fetchInvoice: id => fetchEntity("invoices", id, "inv", invoice),
@@ -234,4 +271,4 @@ function verifyRazorpayTestWebhook({ rawBody, signature, eventId, accountId, web
   } catch { throw failure("TASK8_PROVIDER_WEBHOOK_REJECTED"); }
 }
 
-module.exports = { createRazorpayTestClient, verifyRazorpayTestWebhook };
+module.exports = { createRazorpayTestClient, createRazorpayTestPlanClient, verifyRazorpayTestWebhook };

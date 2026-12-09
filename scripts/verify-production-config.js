@@ -2,6 +2,7 @@ require("dotenv").config({ path: ".env" });
 
 const fs = require("fs");
 const path = require("path");
+const { productionGatewayChecks } = require("../utils/production-gateway-checks");
 
 const PROJECT_ROOT = path.resolve(__dirname, "../..");
 const FRONTEND_CONFIG_PATH = path.join(PROJECT_ROOT, "frontend/js/app-config.js");
@@ -277,12 +278,14 @@ function checkPaymentEnv(issues, warnings) {
     }
   });
 
-  if (keyId.startsWith("rzp_test_")) {
-    addIssue(issues, "RAZORPAY_KEY_ID is a test key. Use live keys before real production launch.");
-  }
-
-  if (!isHttpsUrl(getEnv("RAZORPAY_API_BASE_URL", "https://api.razorpay.com/v1"))) {
-    addIssue(issues, "RAZORPAY_API_BASE_URL must be HTTPS.");
+  const gatewayIssues = productionGatewayChecks({
+    razorpayKeyId: keyId,
+    razorpayKeySecret: getEnv("RAZORPAY_KEY_SECRET"),
+    razorpayWebhookSecret: getEnv("RAZORPAY_WEBHOOK_SECRET"),
+    razorpayApiBaseUrl: getEnv("RAZORPAY_API_BASE_URL", "https://api.razorpay.com/v1")
+  });
+  for (const issue of Object.values(gatewayIssues)) {
+    if (issue) addIssue(issues, issue);
   }
 
   if (routeTransfersEnabled && isPlaceholder(routeTestHotelSlug)) {

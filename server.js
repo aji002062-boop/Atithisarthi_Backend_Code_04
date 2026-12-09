@@ -7,6 +7,7 @@ const rateLimit = require("express-rate-limit");
 const crypto = require("crypto");
 const { safeParserError } = require("./utils/http-security");
 const { env } = require("./config/env");
+const { productionGatewayChecks } = require("./utils/production-gateway-checks");
 const logger = require("./utils/logger");
 logger.installSafeConsole();
 const { metrics } = require("./utils/operational-metrics");
@@ -116,11 +117,7 @@ function getReadinessChecks() {
     hasText(env.razorpayKeyId) &&
     hasText(env.razorpayKeySecret)
   );
-  const paymentWebhookReady = !env.isProduction || !paymentEnabled || hasText(env.razorpayWebhookSecret);
-  const paymentLiveKeyReady =
-    !env.isProduction ||
-    !paymentEnabled ||
-    !String(env.razorpayKeyId || "").startsWith("rzp_test_");
+  const gatewayIssues = env.isProduction && paymentEnabled ? productionGatewayChecks(env) : {};
   const emailNotificationReady =
     !env.notificationDeliveryEnabled ||
     String(env.notificationDeliveryChannel || "").trim().toLowerCase() !== "email" ||
@@ -239,13 +236,18 @@ function getReadinessChecks() {
     ),
     buildReadinessCheck(
       "payment_webhook",
-      paymentWebhookReady,
-      "missing_payment_webhook_secret"
+      !gatewayIssues.webhook,
+      gatewayIssues.webhook
     ),
     buildReadinessCheck(
       "payment_live_key",
-      paymentLiveKeyReady,
-      "test_payment_key_in_production"
+      !gatewayIssues.key,
+      gatewayIssues.key
+    ),
+    buildReadinessCheck(
+      "payment_api_endpoint",
+      !gatewayIssues.endpoint,
+      gatewayIssues.endpoint
     ),
     buildReadinessCheck(
       "per_hotel_payment_gateway",
