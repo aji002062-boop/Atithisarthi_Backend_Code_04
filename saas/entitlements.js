@@ -81,16 +81,82 @@ async function canUse(capability, canonicalContext, { permission, operation = "c
   return evaluate(capability, operation);
 }
 
+// A shared permission can represent different modules (e.g. table reservations
+// and room bookings). Resolve the actual protected route before consulting SQL.
+function requirements(req, permission) {
+  const path = String(req.originalUrl || req.url).split("?")[0].replace(/\/+$/, "");
+  if (path === "/api/staff/room-service-orders") return ["pos", "pms"];
+  if (/^\/api\/staff\/(?:reservations|ordering-settings|table-master)(?:\/|$)/.test(path)) return ["pos"];
+  if (/^\/api\/staff\/(?:room-management|room-booking)\//.test(path) && permission.startsWith("settings.")) return ["pms"];
+  if (/^\/api\/staff\/qr-orders(?:\/|$)/.test(path) || permission.startsWith("qr.")) return ["qr_ordering", "pos"];
+  if (permission === "reports.read") {
+    if (path.endsWith("/reports/business")) {
+      const type = String(req.query?.type || "").trim().toLowerCase();
+      if (type === "combined") return ["reporting","pms","pos"];
+      if (type === "rooms") return ["reporting","pms"];
+      return type === "food" ? ["reporting","pos"] : ["reporting"];
+    }
+    return ["reporting", path.includes("/room-management/") ? "pms" : "pos"];
+  }
+  if (path.includes("/format")) return [path.includes("/food-order-bill/") ? "pos" : "pms"];
+  return [capabilityForPermission(permission)];
+}
+
+function projectFeatures(features, decision) {
+  if (!decision?.managed) return features;
+  const caps = decision.capabilities;
+  const active = decision.commercialActive === true;
+  const { normalizeHotelFeatureConfig } = require("../utils/hotel-feature-settings");
+  const result = normalizeHotelFeatureConfig({
+    ...features,
+    enableRoomModule: features.enableRoomModule && caps.pms === true,
+    enableFoodModule: features.enableFoodModule && caps.pos === true,
+    enableRoomBooking: features.enableRoomBooking && active,
+    enableFoodOrdering: features.enableFoodOrdering && active,
+    enableRoomReports: features.enableRoomReports && caps.reporting === true,
+    enableFoodReports: features.enableFoodReports && caps.reporting === true,
+    enableCombinedReports: features.enableCombinedReports && caps.reporting === true
+  });
+  return {...result, commercialActive: active, canUseWebsite: caps.website === true,
+    canUseQr: caps.qr_ordering === true && result.canUseFood};
+}
+
+function validDecision(decision) {
+  return decision?.allowed === true && (decision.managed === false ||
+    (decision.managed === true && !!decision.capabilities && typeof decision.commercialActive === "boolean"));
+}
+
+async function loginAccess(principal) {
+  if (!readSaasConfig().entitlementEnforcementEnabled) return {allowed:true, managed:false};
+  const decision = await createSaasStore().canUse({authSession:principal,
+    tenant:{id:principal.tenant_id}, property:{id:principal.property_id}}, "continuity", "read");
+  return validDecision(decision) ? decision : {allowed:false};
+}
+
 function createStaffEntitlementGuard({ config = readSaasConfig, store = createSaasStore() } = {}) {
   return async function guard(req, res, next) {
     if (!config().entitlementEnforcementEnabled) return next();
     try {
       const permission = resolveRoutePermission(req.method, req.originalUrl || req.url);
-      const capability = capabilityForPermission(permission);
+      const [capability, ...alsoRequired] = requirements(req, permission);
+      const operation = operationForRequest(req);
       const decision = await canUse(capability, { principal: req.authPrincipal, session: req.authSession,
-        tenant: req.tenant, property: req.property }, { permission, operation: operationForRequest(req),
-        evaluate: (feature, operation) => store.canUse(req, feature, operation) });
-      if (decision?.allowed === true) return next();
+        tenant: req.tenant, property: req.property }, { permission, operation,
+        evaluate: (feature, operation) => {
+          if (process.env.SERVEHOTELS_CONNECTED_LOCAL === "true") {
+            const local = require("./private-owner");
+            if (local.current(req.staffHotelSlug)) return local.decision(permission,feature,operation,req);
+          }
+          return store.canUse(req, feature, operation);
+        } });
+      if (operation === "security" && decision?.allowed === true) return next();
+      if (validDecision(decision) && (!decision.managed || alsoRequired.every(key => decision.capabilities[key] === true))) {
+        req.staffPlan = decision;
+        return next();
+      }
+      if (decision?.reason === "tenant_restricted") {
+        return res.status(403).json({success:false, code:"TASK8_TENANT_RESTRICTED", message:"Business access is suspended or awaiting approval."});
+      }
       return res.status(403).json({ success: false, code: "TASK8_ENTITLEMENT_DENIED", message: "Your current access does not include this action. Existing financial records and completion duties remain available with the appropriate role." });
     } catch (_error) {
       return res.status(503).json({ success: false, code: "TASK8_ENTITLEMENTS_UNAVAILABLE", message: "Access could not be checked. Retry shortly." });
@@ -98,4 +164,4 @@ function createStaffEntitlementGuard({ config = readSaasConfig, store = createSa
   };
 }
 
-module.exports = { canUse, createStaffEntitlementGuard, operationForRequest, capabilityForPermission, CONTINUITY_ROUTES };
+module.exports = { loginAccess, projectFeatures, requirements, canUse, createStaffEntitlementGuard, operationForRequest, capabilityForPermission, CONTINUITY_ROUTES };

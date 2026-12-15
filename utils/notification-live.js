@@ -43,7 +43,16 @@ function subscribeToNotificationEvents({ request, response, context }) {
 }
 
 function publishNotificationEvent(notificationEvent = {}) {
-  const event = buildPublicEvent(notificationEvent);
+  return deliver(buildPublicEvent(notificationEvent));
+}
+
+// Invalidation only. Every client re-reads the data with its own permissions.
+function publishOrderChange(hotelScope) {
+  return deliver({ eventId: require("node:crypto").randomUUID(), hotelScope,
+    cardKey: "staff-orders", eventType: "order_changed" });
+}
+
+function deliver(event) {
   if (!event.eventId || !event.hotelScope || !event.cardKey) return 0;
   let delivered = 0;
   subscribers.forEach((subscriber) => {
@@ -53,7 +62,17 @@ function publishNotificationEvent(notificationEvent = {}) {
     ) {
       return;
     }
-    writeEvent(subscriber.response, "notification", event);
+    if (subscriber.context.stillAuthorized) {
+      const close = () => {
+        if (subscribers.has(subscriber)) subscriber.response.end();
+      };
+      subscriber.context.stillAuthorized().then(current => {
+        if (!current) return close();
+        if (subscribers.has(subscriber)) writeEvent(subscriber.response, "notification", event);
+      }).catch(close);
+    } else {
+      writeEvent(subscriber.response, "notification", event);
+    }
     delivered += 1;
   });
   return delivered;
@@ -61,6 +80,7 @@ function publishNotificationEvent(notificationEvent = {}) {
 
 module.exports = {
   buildPublicEvent,
+  publishOrderChange,
   publishNotificationEvent,
   subscribeToNotificationEvents
 };

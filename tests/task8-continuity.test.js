@@ -30,3 +30,35 @@ test("operational completion still cannot bypass scoped RBAC", async () => {
     { permission: "payments.refund", operation: "refund", evaluate: async () => { evaluated = true; return { allowed: true }; } });
   assert.equal(decision.allowed, false); assert.equal(evaluated, false);
 });
+
+test("live kitchen events stop on a revoked managed subscription", async t => {
+  const { EventEmitter } = require("node:events");
+  const { subscribeToNotificationEvents, publishOrderChange } = require("../utils/notification-live");
+  const request = new EventEmitter(), notices = [];
+  const response = {
+    write(chunk) { if (chunk.includes("order_changed")) notices.push(chunk); },
+    end() { this.writableEnded=true; request.emit("close"); }
+  };
+  let active = true;
+  t.after(subscribeToNotificationEvents({request,response,context:{
+    hotelSlug:"scoped",canUseFood:true,stillAuthorized:async()=>active
+  }}));
+  publishOrderChange("scoped");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(notices.length,1);
+  active=false;
+  publishOrderChange("scoped");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(response.writableEnded,true);
+  assert.equal(notices.length,1);
+});
+
+test("private read and cross-module access follow current capabilities", () => {
+  const { allowed } = require("../saas/private-owner");
+  const { requirements } = require("../saas/entitlements");
+  const sub={contract:{capabilities:{pos:true,pms:false}}};
+  assert.equal(allowed(sub,"pms","read"),false);
+  assert.equal(allowed(sub,"pos","read"),true);
+  assert.deepEqual(requirements({url:"/api/staff/room-service-orders"},"orders.manage"),["pos","pms"]);
+  assert.deepEqual(requirements({url:"/api/staff/reports/business",query:{type:"combined"}},"reports.read"),["reporting","pms","pos"]);
+});

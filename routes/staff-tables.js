@@ -65,6 +65,7 @@ function liveStatus(table, order) {
   const financiallyFinal = payment === "paid" && billing === "billed";
 
   if (serviceComplete && financiallyFinal) return "available";
+  if (order.pendingRoundStage) return order.pendingRoundStage === "delayed" ? "preparing" : order.pendingRoundStage;
   if (serviceComplete && !financiallyFinal) return "billing_pending";
   if (kitchen === "ready") return "ready";
   if (["preparing", "delayed"].includes(kitchen) || status === "preparing") return "preparing";
@@ -136,7 +137,21 @@ async function orderMaps(hotelSlug) {
   const byId = new Map();
   const byCode = new Map();
 
-  (data || []).filter(blocksTable).forEach((order) => {
+  const active = (data || []).filter(blocksTable);
+  const dineIn = active.filter(row => row.status === "completed" || row.kitchen_status === "served");
+  if (dineIn.length) {
+    const { data: rounds, error: roundError } = await supabase.from("order_rounds")
+      .select("order_id,status,sequence_number").eq("hotel_slug", hotelSlug)
+      .in("order_id", dineIn.map(row => String(row.id)))
+      .in("status", ["new","accepted","preparing","delayed","ready"])
+      .order("sequence_number", { ascending: true });
+    if (roundError) throw roundError;
+    for (const round of rounds || []) {
+      const parent = dineIn.find(row => String(row.id) === String(round.order_id));
+      if (parent) parent.pendingRoundStage = round.status === "accepted" ? "confirmed" : round.status;
+    }
+  }
+  active.forEach((order) => {
     const id = String(order.restaurant_table_id || "");
     const code = tableKey(order.table_number);
     if (id && !byId.has(id)) byId.set(id, order);

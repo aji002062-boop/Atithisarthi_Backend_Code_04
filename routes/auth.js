@@ -1,6 +1,7 @@
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const { supabase } = require("../utils/supabase");
+const { readSaasConfig } = require("../saas/config");
 const { signAdminToken } = require("../utils/auth");
 const { env } = require("../config/env");
 const {
@@ -115,6 +116,7 @@ router.post(
         success: true,
         token,
         ...(accessExpiresAt ? { accessExpiresAt } : {}),
+        ...(readSaasConfig().controlPlaneEnabled ? { controlPlaneEnabled: true } : {}),
         adminUser: {
           id: adminUser.id,
           email: adminUser.email,
@@ -141,6 +143,7 @@ router.post(
 router.get("/me", requireAdminAuth, async (req, res) => {
   res.json({
     success: true,
+    ...(readSaasConfig().controlPlaneEnabled ? { controlPlaneEnabled: true } : {}),
     adminUser: req.adminUser
   });
 });

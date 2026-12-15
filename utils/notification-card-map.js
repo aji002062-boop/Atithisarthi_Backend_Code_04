@@ -122,6 +122,8 @@ function isNotificationCardAllowed(cardKey = "", context = {}) {
     return false;
   }
 
+  if (cardKey === "qr-orders" && context.canUseQr === false) return false;
+  if ((!definition.feature || cardKey.startsWith("website-")) && context.canUseWebsite === false) return false;
   if (definition.managerOnly && context.isManager !== true) {
     return false;
   }

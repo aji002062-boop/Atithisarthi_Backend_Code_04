@@ -30,6 +30,8 @@ const {
   PRINCIPAL_HOTEL_STAFF,
   createSession,
   getStaffLoginCandidates,
+  revokeSession,
+  verifyAccessToken,
   recordSecurityEvent,
   setRefreshCookie
 } = require("../utils/auth-session");
@@ -71,7 +73,7 @@ const {
   buildOrderItemSnapshots,
   buildComboSummaryLine
 } = require("../utils/order-item-snapshots");
-const { buildExactOrderFinancialSnapshot } = require("../utils/exact-money");
+const { buildExactOrderFinancialSnapshot, decimalToScaledInteger, scaledIntegerToNumber, MONEY_SCALE } = require("../utils/exact-money");
 const {
   fetchMenuComboPresentationMap,
   isMissingMenuComboSchemaError,
@@ -148,6 +150,18 @@ const {
 } = require("../utils/staff-order-trend");
 
 const router = express.Router();
+router.use((req, res, next) => {
+  if (["POST","PUT","PATCH","DELETE"].includes(req.method) &&
+      /^\/(?:kds\/orders|orders|room-service-orders|tables|table-orders)(?:\/|$)/.test(req.path)) {
+    res.once("finish", () => {
+      if (req.staffHotelSlug && res.statusCode >= 200 && res.statusCode < 300) {
+        try { require("../utils/notification-live").publishOrderChange(req.staffHotelSlug); }
+        catch { logger.warn("Order change broadcast failed"); }
+      }
+    });
+  }
+  next();
+});
 router.use(staffQrManagementRouter);
 router.use(staffQrCorrectionsRouter);
 router.use(staffTablesRouter);
@@ -851,6 +865,8 @@ function buildStaffRouteTransferResponse(order = {}) {
   };
 }
 
+const { loginAccess, projectFeatures } = require("../saas/entitlements");
+
 function buildStaffUserResponse(staffAccess, features = null) {
   const role = normalizeStaffRole(staffAccess.role);
   const kdsRole = normalizeStaffKdsRole(staffAccess.kds_role, role);
@@ -917,7 +933,7 @@ async function fetchStaffRoomServiceFeatureSettings(hotelSlug = "") {
   if (error) throw error;
 
   return {
-    roomServiceEnabled: data?.enable_room_service === true
+    roomServiceEnabled: data?.enable_room_service === true || (data && process.env.SERVEHOTELS_CONNECTED_LOCAL === "true" && require("../saas/private-owner").current(hotelSlug))
   };
 }
 
@@ -1030,6 +1046,8 @@ function getStaffMoneyValue(value, fallback = 0) {
 }
 
 function mergeStaffOrderAdditionTotals(existingTotals = {}, deltaTotals = {}) {
+  const minor = (value) => decimalToScaledInteger(getStaffMoneyValue(value), MONEY_SCALE);
+  const add = (a, b) => scaledIntegerToNumber(minor(a) + minor(b), MONEY_SCALE);
   const current = existingTotals && typeof existingTotals === "object" && !Array.isArray(existingTotals)
     ? existingTotals
     : {};
@@ -1042,16 +1060,16 @@ function mergeStaffOrderAdditionTotals(existingTotals = {}, deltaTotals = {}) {
 
   additiveKeys.forEach((key) => {
     if (current[key] !== undefined || delta[key] !== undefined) {
-      merged[key] = getStaffMoneyValue(current[key]) + getStaffMoneyValue(delta[key]);
+      merged[key] = add(current[key], delta[key]);
     }
   });
   ["final", "gpayFinalTotal"].forEach((key) => {
     if (current[key] !== undefined) {
-      merged[key] = getStaffMoneyValue(current[key]) + deltaGrandTotal;
+      merged[key] = add(current[key], deltaGrandTotal);
     }
   });
   if (merged.normalTotal === undefined) {
-    merged.normalTotal = getStaffMoneyValue(current.normalTotal) + getStaffMoneyValue(delta.normalTotal);
+    merged.normalTotal = add(current.normalTotal, delta.normalTotal);
   }
   if (merged.total === undefined) merged.total = merged.normalTotal;
   merged.gstPercent = current.gstPercent ?? delta.gstPercent;
@@ -2576,7 +2594,10 @@ function getStaffOrderAdditionPolicy(order = {}) {
   if (normalizeStatusValue(order.order_type || order.orderType) !== "dine-in" || order.parent_order_id || order.parentOrderId) {
     return { allowed: false, code: "ORDER_NOT_DINE_IN_ROOT", reason: "Only the active root dine-in order can receive more items." };
   }
-  if (!STAFF_ACTIVE_TABLE_ORDER_STATUSES.includes(orderStatus)) {
+  const afterService = orderStatus === "completed" && order.kitchen_status === "served" &&
+    process.env.SERVEHOTELS_CONNECTED_LOCAL === "true" && !env.task7StaffRoundNotificationOutboxEnabled &&
+    require("../saas/private-owner").checkoutEnabled();
+  if (!STAFF_ACTIVE_TABLE_ORDER_STATUSES.includes(orderStatus) && !afterService) {
     return { allowed: false, code: "ORDER_CLOSED", reason: "This order is no longer open for additional items." };
   }
   if (paymentStatus && paymentStatus !== "unpaid") {
@@ -2589,7 +2610,7 @@ function getStaffOrderAdditionPolicy(order = {}) {
     return { allowed: false, code: "TABLE_MISSING", reason: "This order is not assigned to a restaurant table." };
   }
 
-  return { allowed: true, code: "", reason: "" };
+  return { allowed: true, code: "", reason: "", afterService };
 }
 
 function mapStaffOrderRound(round = {}, { includeFinancials = true } = {}) {
@@ -3049,6 +3070,18 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
     const { hotelSlug, pin } = req.validatedBody;
     const normalizedHotelSlug = String(hotelSlug || "").trim();
 
+    if (process.env.SERVEHOTELS_CONNECTED_LOCAL === "true") {
+      const local = require("../saas/private-owner");
+      if (local.forSlug(normalizedHotelSlug)) {
+        try {
+          return await local.login(req, res, async staff => buildStaffUserResponse(staff,
+            await fetchTenantStaffSessionFeatures(local.scope, staff.hotel_slug)));
+        } catch (error) {
+          logger.warn("Local owner test unavailable", {code:error.code || "LOCAL_OWNER_CHECK_FAILED"});
+          return res.status(403).json({success:false,message:"Start private owner access again in SaaS → Onboarding → Authorized private test."});
+        }
+      }
+    }
     let staffAccessRows;
     if (env.authSessionIssuanceEnabled) {
       const candidates = await getStaffLoginCandidates(normalizedHotelSlug);
@@ -3130,7 +3163,7 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
     }
 
     let token;
-    let accessExpiresAt;
+    let accessExpiresAt, plan;
     if (env.authSessionIssuanceEnabled) {
       const session = await createSession({
         principalType: PRINCIPAL_HOTEL_STAFF,
@@ -3138,6 +3171,12 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
         userAgent: req.headers["user-agent"] || "",
         requestId: req.requestId || null
       });
+      plan = await loginAccess(session.principal);
+      if (!plan.allowed) {
+        await revokeSession(verifyAccessToken(session.accessToken));
+        return res.status(403).json({success:false, code:"TASK8_TENANT_RESTRICTED",
+          message:"Business access is suspended or awaiting approval."});
+      }
       token = session.accessToken;
       accessExpiresAt = session.accessExpiresAt.toISOString();
       setRefreshCookie(res, PRINCIPAL_HOTEL_STAFF, session.refreshCredential);
@@ -3160,7 +3199,7 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
       message: "Staff login successful",
       token,
       ...(accessExpiresAt ? { accessExpiresAt } : {}),
-      staffUser: buildStaffUserResponse(matchedStaffAccess, featureConfig)
+      staffUser: {...buildStaffUserResponse(matchedStaffAccess, featureConfig), features:projectFeatures(featureConfig,plan)}
     });
   } catch (error) {
     console.error("Staff login error:", error);
@@ -3414,6 +3453,27 @@ router.patch(
   }
 );
 
+// A paid ticket can still need preparation. Retire unresolved room tickets
+// only after a matching checkout, without changing the recorded kitchen history.
+async function excludeCheckedOutRoomTickets(orders, hotelSlug) {
+  const candidates = orders.filter(order =>
+    order.order_type === "room_service" && order.room_booking_id &&
+    order.payment_status === "paid" && order.billing_status === "billed" &&
+    !["served", "cancelled"].includes(getEffectiveKitchenStatus(order))
+  );
+  if (!candidates.length) return orders;
+  const ids = [...new Set(candidates.map(order => order.room_booking_id))];
+  const { data, error } = await supabase.from("room_bookings")
+    .select("id").eq("hotel_slug", hotelSlug).eq("booking_status", "checked_out").in("id", ids);
+  if (error) {
+    logger.warn("Kitchen checkout lookup failed", { code: error.code });
+    return orders;
+  }
+  const closed = new Set((data || []).map(row => String(row.id)));
+  const retired = new Set(candidates.filter(order => closed.has(String(order.room_booking_id))));
+  return orders.filter(order => !retired.has(order));
+}
+
 router.get("/kds/orders", requireStaffAuth, requireStaffFoodModule, async (req, res) => {
   try {
     const hotelSlug = String(req.staffHotelSlug || "").trim();
@@ -3433,14 +3493,14 @@ router.get("/kds/orders", requireStaffAuth, requireStaffFoodModule, async (req, 
 
     const { data, error } = await supabase
       .from("orders")
-      .select(STAFF_KDS_ORDER_FIELDS)
+      .select(STAFF_KDS_ORDER_FIELDS + ",payment_status,billing_status")
       .eq("hotel_slug", hotelSlug)
       .order("created_at", { ascending: false })
       .limit(limit);
 
     if (error) throw error;
 
-    const rawOrders = Array.isArray(data) ? data : [];
+    const rawOrders = await excludeCheckedOutRoomTickets(Array.isArray(data) ? data : [], hotelSlug);
     const roundsByOrderId = await fetchStaffOrderRoundsByOrderIds({
       hotelSlug,
       orderIds: rawOrders.map((order) => order.id)
@@ -3898,7 +3958,11 @@ router.get("/orders", requireStaffAuth, requireStaffFoodModule, async (req, res)
       res,
       () => getOrderCreatedByStaffMap(supabase, safeOrders)
     );
-    const orders = safeOrders.map((order) =>
+    const rounds = await fetchStaffOrderRoundsByOrderIds({
+      hotelSlug, orderIds: safeOrders.filter(order => order.order_type === "dine-in" &&
+        order.items?.some?.(item => item.orderRoundSequence)).map(order => order.id)
+    });
+    const orders = attachStaffOrderRounds(safeOrders, rounds).map((order) =>
       buildStaffOrderResponse(order, staffById, { includeFinancials })
     );
 
@@ -4231,7 +4295,10 @@ router.post(
       });
       const createdByStaffId = normalizeOrderCreatedByStaffId(req.staffUser?.sub || req.staffUser?.id);
       const databaseClient = await getStaffTenantMutationClient(req, supabase);
-      const { data: rpcData, error: rpcError, intentPersisted } = await addStaffRoundWithNotificationIntent({
+      const addRound = additionPolicy.afterService
+        ? require("../saas/private-table-round").appendServedTableRound
+        : addStaffRoundWithNotificationIntent;
+      const { data: rpcData, error: rpcError, intentPersisted } = await addRound({
         databaseClient,
         request: {
           p_hotel_slug: hotelSlug,
@@ -4671,7 +4738,7 @@ router.get("/reports/business", requireStaffAuth, requireStaffManagerAccess, asy
       });
     }
 
-    const featureConfig = await fetchHotelFeatureConfig(supabase, hotelSlug);
+    const featureConfig = projectFeatures(await fetchHotelFeatureConfig(supabase, hotelSlug), req.staffPlan);
     const requestedType = String(req.query.type || "").trim().toLowerCase();
     const defaultType = featureConfig.canUseFoodReports
       ? "food"
@@ -5785,10 +5852,15 @@ router.get(
         )
       : await fetchHotelFeatureConfig(supabase, req.staffHotelSlug);
 
-    res.json(buildStaffSessionPayload({
+    const payload = buildStaffSessionPayload({
       staffUser: req.staffUser,
       features: featureConfig
-    }));
+    });
+    payload.features = payload.staffUser.features = projectFeatures(payload.features, req.staffPlan);
+    if (process.env.SERVEHOTELS_CONNECTED_LOCAL === "true" && require("../saas/private-owner").checkoutEnabled()) {
+      payload.staffUser.privateCheckout = true;
+    }
+    res.json(payload);
   } catch (error) {
     console.error("Staff session feature resolution error:", error);
     res.status(503).json({

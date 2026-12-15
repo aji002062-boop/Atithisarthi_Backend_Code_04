@@ -1,4 +1,5 @@
-require("dotenv").config();
+const connectedLocal = process.env.SERVEHOTELS_CONNECTED_LOCAL === "true" && process.env.NODE_ENV === "development";
+if (!connectedLocal) require("dotenv").config();
 
 const express = require("express");
 const cors = require("cors");
@@ -68,7 +69,20 @@ const {
   getConfiguredTenantAliasOrigins
 } = require("./utils/public-hotel-access");
 
+const saas = require("./saas/config").readSaasConfig();
+if (saas.controlPlaneEnabled && !saas.entitlementEnforcementEnabled) {
+  throw new Error("Enable TASK8_ENTITLEMENT_ENFORCEMENT_ENABLED with the SaaS control plane.");
+}
+if (saas.entitlementEnforcementEnabled &&
+    (!env.authSessionIssuanceEnabled || !env.authRbacEnforcementEnabled || env.authLegacyTokenAccepted ||
+      !env.tenantRuntimeEnabled || !env.tenantRuntimeStaffSessionEnabled)) {
+  throw new Error("SaaS enforcement requires scoped staff sessions, RBAC and legacy tokens disabled.");
+}
+
 const app = express();
+if (connectedLocal) {
+  app.use((req, res, next) => req.headers.host === "localhost:" + process.env.PORT ? next() : res.sendStatus(400));
+}
 //const PORT = 5000;
 const PORT = env.port;
 app.set("trust proxy", env.trustProxyHops);
@@ -588,13 +602,14 @@ logger.error("Unhandled server error", {
 // });
 
 try {
-  const server = app.listen(PORT, () => {
+  const server = app.listen(PORT, (connectedLocal || (env.nodeEnv === "test" && process.env.TASK8_LOCAL_FIXTURE === "true")) ? "127.0.0.1" : undefined, () => {
     metrics.start();
     logger.info("Server started", {
       port: PORT,
       nodeEnv: env.nodeEnv
     });
-    startQrOutboxWorker();
+    if (connectedLocal) return; // Leave shared background queues to the hosted workers.
+    if (env.nodeEnv !== "test" || process.env.TASK8_LOCAL_FIXTURE !== "true") startQrOutboxWorker();
     startPaymentWebhookWorker();
     startPublicNotificationIntentWorker();
     startSupportNotificationIntentWorker();

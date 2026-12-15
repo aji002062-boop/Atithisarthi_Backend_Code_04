@@ -84,9 +84,11 @@ const ORDER_ROOM_SERVICE_COLUMNS = [
   "room_service_guest_name",
   "room_service_charge_to_room"
 ];
+const localOwner = process.env.SERVEHOTELS_CONNECTED_LOCAL === "true"
+  ? require("../saas/private-owner") : null;
 const requireRoomCombinedCheckoutEnabled =
   createRoomCombinedCheckoutFeatureGate({
-    isEnabled: () => env.roomCombinedCheckoutEnabled
+    isEnabled: () => env.roomCombinedCheckoutEnabled || localOwner?.checkoutEnabled() === true
   });
 const requireStaffRoomModule = requireHotelFeature("rooms", {
   resolveHotelSlug: resolveStaffHotelSlug
@@ -97,7 +99,9 @@ const requireStaffCombinedBilling = requireHotelFeature("combined_billing", {
 const staffRoomCombinedCheckoutHandler =
   createRoomCombinedCheckoutHandler({
     supabaseClient: supabase,
-    useAtomicFinalizer: () => env.task6RoomCheckoutFinalizerEnabled,
+    // Never fall back to legacy settlement if private access expires during a request.
+    useAtomicFinalizer: () => env.task6RoomCheckoutFinalizerEnabled ||
+      localOwner?.current(localOwner.scope.propertySlug) === true,
     resolveDatabaseClient: (req) => (
       req.tenantMutationDatabase ||
       getStaffTenantMutationClient(req, supabase)
@@ -477,7 +481,7 @@ async function fetchFeatureSettings(hotelSlug = "") {
 
   return {
     schemaReady: true,
-    roomBookingEnabled: data?.enable_room_booking === true
+    roomBookingEnabled: data?.enable_room_booking === true || (data && process.env.SERVEHOTELS_CONNECTED_LOCAL === "true" && require("../saas/private-owner").current(hotelSlug))
   };
 }
 

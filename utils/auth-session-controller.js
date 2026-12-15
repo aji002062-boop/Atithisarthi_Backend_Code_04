@@ -64,7 +64,8 @@ function logoutHandler(expectedPrincipalType) {
           req.requestId || null
         );
       }
-      clearRefreshCookie(res, expectedPrincipalType);
+      if (process.env.SERVEHOTELS_CONNECTED_LOCAL !== "true" ||
+          !require("../saas/private-owner").current(req.staffHotelSlug)) clearRefreshCookie(res, expectedPrincipalType);
       return res.json({ success: true, message: "Logged out" });
     } catch (error) {
       clearRefreshCookie(res, expectedPrincipalType);

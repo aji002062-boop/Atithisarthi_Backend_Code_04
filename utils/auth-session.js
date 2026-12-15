@@ -326,6 +326,13 @@ async function rotateRefreshCredential(value, requestId = null) {
 }
 
 async function revokeSession(decoded, reason = "logout", requestId = null) {
+  if (process.env.SERVEHOTELS_CONNECTED_LOCAL === "true") {
+    const local = require("../saas/private-owner");
+    if (local.isSession(decoded.sid)) {
+      local.logout(decoded.sid);
+      return {status:"revoked"};
+    }
+  }
   return queryJsonFunction(
     "SELECT public.task4_revoke_auth_session($1,$2,$3,$4,$5) AS result",
     [decoded.sid, decoded.principal_type, decoded.sub, reason, requestId]
@@ -380,7 +387,8 @@ function setRefreshCookie(res, principalType, credential) {
 }
 
 function clearRefreshCookie(res, principalType) {
-  res.clearCookie(refreshCookieName(principalType), refreshCookieOptions(principalType));
+  const { maxAge, ...options } = refreshCookieOptions(principalType);
+  res.clearCookie(refreshCookieName(principalType), options);
 }
 
 function normalizedOrigin(value) {

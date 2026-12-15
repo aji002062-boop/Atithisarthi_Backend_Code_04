@@ -45,6 +45,9 @@ function getHotelBusinessType({ enableFoodModule, enableRoomModule } = {}) {
 }
 
 function normalizeHotelFeatureConfig(row = {}, hotelSlug = "") {
+  if (process.env.SERVEHOTELS_CONNECTED_LOCAL === "true") {
+    row = require("../saas/private-owner").features(row, hotelSlug);
+  }
   const enableFoodModule = readBoolean(
     row,
     ["enable_food_module", "enableFoodModule"],

@@ -136,12 +136,14 @@ function getStaffId(req = {}) {
 
 async function getNotificationPermissionContext(req = {}) {
   const hotelSlug = String(req.staffHotelSlug || "").trim();
-  const featureConfig = await fetchHotelFeatureConfig(supabase, hotelSlug);
+  const featureConfig = require("../saas/entitlements").projectFeatures(await fetchHotelFeatureConfig(supabase, hotelSlug), req.staffPlan);
 
   return {
     hotelSlug,
     staffId: getStaffId(req),
     isManager: req.staffCanViewManagerData === true || req.staffUser?.isManager === true,
+    canUseWebsite: featureConfig.canUseWebsite,
+    canUseQr: featureConfig.canUseQr,
     canUseFood: isHotelFeatureEnabled(featureConfig, "food"),
     canUseRooms: isHotelFeatureEnabled(featureConfig, "rooms")
   };
@@ -229,6 +231,20 @@ router.get("/stream", requireStaffAuth, async (req, res, next) => {
       "X-Accel-Buffering": "no"
     });
     res.flushHeaders?.();
+    // Long-running streams outlive individual API requests. Recheck the
+    // session and the current contract before delivering managed events.
+    if (req.staffPlan?.managed) {
+      const {verifyAccessToken}=require("../utils/auth-session");
+      const local=process.env.SERVEHOTELS_CONNECTED_LOCAL==="true" ? require("../saas/private-owner") : null;
+      const supervised=local?.isSession(req.authSession.session_id);
+      context.stillAuthorized=async () => {
+        const claims=verifyAccessToken(req.headers.authorization.slice(7).trim());
+        const current=supervised
+          ? (await local.validate(req,claims)).sub.contract.capabilities
+          : (await require("../saas/entitlements").loginAccess(req.authPrincipal)).capabilities;
+        return !!current && ["pos","pms","website","qr_ordering"].every(key=>current[key]===req.staffPlan.capabilities[key]);
+      };
+    }
     subscribeToNotificationEvents({ request: req, response: res, context });
   } catch (error) {
     next(error);

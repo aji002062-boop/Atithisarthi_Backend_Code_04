@@ -6,7 +6,7 @@ const bcrypt = require("bcryptjs");
 const rateLimit = require("express-rate-limit");
 const { readSaasConfig } = require("./config");
 const { createSaasStore } = require("./store");
-const { parseCommand, ownerSchema } = require("./protocol");
+const { parseCommand, ownerSchema, READ_OPERATIONS } = require("./protocol");
 const { createMockBillingAdapter } = require("./mock-billing-adapter");
 
 function task8Error(code, status = 403) { return Object.assign(new Error(code), { code, status }); }
@@ -15,10 +15,14 @@ function safeFailure(error) {
   // Only exact application error identifiers can influence the public response.
   const sqlApplicationCode = error?.code === "P0001" && /^TASK8_[A-Z_]+$/.test(String(error?.message || "")) ? error.message : "";
   const code = sqlApplicationCode || String(error?.code || "");
-  if (error?.name === "ZodError" || ["22023", "22P02", "23514", "23503"].includes(code) || code === "TASK8_INPUT_INVALID") return { status: 400, code: "TASK8_INPUT_INVALID", message: "Check the configuration fields and try again." };
+  if (["TASK8_SIGNED_EVIDENCE_REQUIRED","TASK8_MOCK_SIGNATURE_INVALID"].includes(code)) return {status:403,code,message:"Signed test payment evidence is required."};
+  if (error?.name === "ZodError" || ["22023", "22P02", "23514", "23503"].includes(code) || ["TASK8_INPUT_INVALID", "TASK8_INVALID_FIELDS"].includes(code)) return { status: 400, code: "TASK8_INPUT_INVALID", message: "Check the configuration fields and try again." };
   if (["23505", "40001", "40P01"].includes(code) || /CONFLICT|REVISION|IDEMPOTENCY/.test(code)) return { status: 409, code: "TASK8_CONFLICT", message: "This request conflicts with saved data. Reload the latest configuration before retrying." };
   if (/^TASK8_(?:INVALID|.*_INVALID|.*_REQUIRED|.*_NOT_APPLICABLE)$/.test(code) && !/STEPUP|GRANT|SESSION|AUTH/.test(code)) return { status: 400, code: "TASK8_INPUT_INVALID", message: "Check the configuration fields and try again." };
   if (["42P01", "42883", "3F000"].includes(code)) return { status: 503, code: "TASK8_SCHEMA_UNAVAILABLE", message: "The control-plane database package has not been installed in this environment." };
+  if (code === "TASK8_PLAN_CHANGE_DEFER_UNTIL_PERIOD_END") return {status:409,code,message:"Change or renew this plan after the accepted period ends."};
+  if (code === "TASK8_PLAN_BELOW_USAGE") return {status:409,code,message:"This plan cannot cover the existing rooms, staff, properties or outlets."};
+  if (code === "TASK8_TRIAL_ALREADY_USED_OR_UNAVAILABLE") return {status:409,code,message:"This trial is unavailable or has already been used."};
   if (["42501", "P0001"].includes(code)) return { status: 403, code: "TASK8_ACTION_REJECTED", message: "This action was rejected. Check your scope, recent authentication and readiness requirements." };
   if (/^TASK8_[A-Z_]+$/.test(code)) return { status: code === "TASK8_DISABLED" ? 503 : (error.status || 403), code, message: code === "TASK8_DISABLED" ? "The SaaS control plane is disabled in this environment." : "This request is not authorized or its requirements are incomplete." };
   return { status: 500, code: "TASK8_UNAVAILABLE", message: "The control plane could not complete the request. Retry using the same request identity." };
@@ -26,7 +30,11 @@ function safeFailure(error) {
 
 function createSaasRouter({ sessions = require("../utils/auth-session"), store = createSaasStore(), config = readSaasConfig,
   compare = bcrypt.compare, hash = bcrypt.hash, credentialSecret = () => require("../config/env").env.refreshTokenHmacSecret,
-  limiter = rateLimit({ windowMs: 15 * 60000, limit: 60, standardHeaders: true, legacyHeaders: false }),
+  // Count all failed attempts and writes against the original budget. A full
+  // onboarding also needs many successful reads of the newly saved draft.
+  limiter = rateLimit({ windowMs: 15 * 60000, limit: 60, standardHeaders: true, legacyHeaders: false,
+    skipSuccessfulRequests: true, requestWasSuccessful: (req, res) => res.locals.saasRead === true && res.statusCode === 200 }),
+  readLimiter = rateLimit({ windowMs: 15 * 60000, limit: 60, standardHeaders: true, legacyHeaders: false }),
   stepupLimiter = rateLimit({ windowMs: 15 * 60000, limit: 8, standardHeaders: true, legacyHeaders: false }) } = {}) {
   const router = express.Router();
   const guarded = handler => async (req, res) => {
@@ -54,23 +62,56 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
     } catch (error) { return res.status(error.status || 401).json({ success: false, code: "TASK8_SESSION_REQUIRED", message: "A current platform administrator session is required." }); }
   });
 
+  router.use((req, res, next) => {
+    if ((req.method === "GET" && req.path === "/overview") ||
+        (req.method === "POST" && req.path === "/command" && READ_OPERATIONS.has(req.body?.operation))) {
+      res.locals.saasRead = true;
+      return readLimiter(req, res, next);
+    }
+    return next();
+  });
+
   async function reauthenticate(req, password) {
     const candidate = await sessions.getAdminLoginPrincipal(req.authPrincipal.email);
     if (!candidate || String(candidate.principal_id) !== String(req.authPrincipal.principal_id) ||
       !(await compare(password, candidate.password_hash))) throw task8Error("TASK8_REAUTHENTICATION_FAILED", 401);
   }
 
+  if (process.env.SERVEHOTELS_CONNECTED_LOCAL === "true") {
+    const local = require("./private-owner");
+    router.post("/private-owner", stepupLimiter, guarded(async (req,res) => {
+      if (!local.localRequest(req) || !local.forSlug(req.body?.slug)) throw task8Error("TASK8_PRIVATE_SCOPE_DENIED");
+      if (req.body.action === "stop") {
+        local.stop();
+        return res.json({success:true,data:{active:false}});
+      }
+      if (req.body.action !== "start" || typeof req.body.password !== "string" ||
+          req.body.password.length > 256) throw task8Error("TASK8_INPUT_INVALID",400);
+      await reauthenticate(req, req.body.password);
+      const claims = sessions.verifyAccessToken(req.headers.authorization.slice(7).trim());
+      const data = await local.activate(req, claims.exp * 1000);
+      res.json({success:true,data});
+    }));
+  }
+
   router.get("/overview", guarded(async (req, res) => res.json({ success: true, data: await store.execute(req, { operation: "overview", payload: {} }),
     safety: { productionActivationEnabled: false, providerBillingEnabled: false, notificationDeliveryEnabled: false } })));
   router.post("/command", guarded(async (req, res) => {
     const command = parseCommand(req.body);
+    // Payment evidence must pass the signed test-only adapter below.
+    if (command.operation === "payments.record") throw task8Error("TASK8_SIGNED_EVIDENCE_REQUIRED");
     return res.json({ success: true, data: await store.execute(req, command) });
   }));
   router.post("/test-billing-evidence", guarded(async (req, res) => {
     const input = req.body;
     if (!input || typeof input !== "object" || Object.keys(input).sort().join(",") !== "event,idempotencyKey,signature,stepupToken") throw task8Error("TASK8_INPUT_INVALID", 400);
     const adapter = createMockBillingAdapter(process.env.TASK8_MOCK_BILLING_SIGNING_SECRET);
-    const payload = adapter.verifyEvidence(input.event, input.signature);
+    let payload;
+    try { payload = adapter.verifyEvidence(input.event, input.signature); }
+    catch (error) {
+      if (error.message === "TASK8_MOCK_SIGNATURE_INVALID") throw task8Error("TASK8_MOCK_SIGNATURE_INVALID");
+      throw error;
+    }
     const command = parseCommand({ operation: "payments.record", payload, idempotencyKey: input.idempotencyKey, stepupToken: input.stepupToken });
     return res.json({ success: true, data: await store.execute(req, command), providerVerified: false, customerCharged: false });
   }));

@@ -20,3 +20,12 @@ temp/
 .cache/
 .DS_Store
 Thumbs.db
+.env.*
+!.env.example
+!.env.*.example
+.dev.vars
+.dev.vars.*
+.wrangler/
+.railway/
+*.zip
+coverage/

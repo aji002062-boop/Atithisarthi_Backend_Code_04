@@ -140,3 +140,33 @@ test("independent mock billing evidence rejects tampered amount merchant mode an
   assert.throws(() => adapter.verifyEvidence(event, ""));
   assert.equal(adapter.providerVerified, false);
 });
+
+test("malformed onboarding fields are validation errors, not permission errors", () => {
+  assert.equal(safeFailure({ code: "P0001", message: "TASK8_INVALID_FIELDS" }).status, 400);
+  assert.equal(safeFailure({ code: "P0001", message: "TASK8_GRANT_REQUIRED" }).status, 403);
+});
+
+test("successful overview reads have a separate ceiling and failed requests still count", async t => {
+  const express = require("express");
+  const app = express();
+  app.use(express.json());
+  app.use(createSaasRouter(dependencies({ limiter: undefined })));
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await require("node:events").once(server, "listening");
+  const url = "http://127.0.0.1:" + server.address().port;
+  const headers = { Authorization: "Bearer fixture", "Content-Type": "application/json" };
+  const read = async () => {
+    const res = await fetch(url + "/overview", { headers });
+    await res.text();
+    return res.status;
+  };
+  for (let i = 0; i < 60; i++) assert.equal(await read(), 200);
+  assert.equal(await read(), 429);
+  // The denied request counts against the shared failure and write budget.
+  for (let i = 0; i < 60; i++) {
+    const res = await fetch(url + "/command", { method: "POST", headers, body: "{}" });
+    await res.text();
+    assert.equal(res.status, i < 59 ? 400 : 429);
+  }
+});

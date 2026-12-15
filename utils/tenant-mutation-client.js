@@ -418,7 +418,9 @@ class TenantMutationBuilder {
     }
     const assignments = columns.map((column) => {
       quoteIdentifier(column, "payload column");
-      values.push(payload[column]);
+      const value = payload[column];
+      values.push(this.table === "order_rounds" && column === "items" && Array.isArray(value)
+        ? JSON.stringify(value) : value);
       return `${quoteIdentifier(column)} = $${values.length}`;
     });
     return `UPDATE public.${quoteIdentifier(this.table, "table")} SET ${assignments.join(", ")}${this.buildFilters(values)}`;
@@ -572,19 +574,67 @@ class TenantRpcBuilder {
   async executeOnce() {
     try {
       const entries = Object.entries(this.args);
-      const values = entries.map(([, value]) => value);
+      const bookingAdvance = this.name === "create_room_booking_with_advance";
+      const staffRound = this.name === "add_staff_items_to_active_order";
+      const values = entries.map(([name, value]) => {
+        // pg otherwise sends these JSONB parameters as PostgreSQL arrays.
+        if (Array.isArray(value) && ((bookingAdvance && name === "p_payments") ||
+            (staffRound && name === "p_items"))) {
+          return JSON.stringify(value);
+        }
+        return value;
+      });
       const namedArgs = entries.map(([name], index) =>
         `${quoteIdentifier(name, "function argument")} => $${index + 1}`
       );
       const result = await this.transactionRunner(
         { tenantId: this.scope.tenantId, propertyId: this.scope.propertyId },
-        (client) => client.query(
-          `SELECT * FROM public.${quoteIdentifier(this.name, "function")}(${namedArgs.join(", ")})`,
-          values
-        ),
+        async (client) => {
+          const response = await client.query(
+            `SELECT * FROM public.${quoteIdentifier(this.name, "function")}(${namedArgs.join(", ")})`,
+            values
+          );
+          if (!bookingAdvance && !staffRound) return response;
+          // SELECT * wraps scalar JSONB in a column named after the function.
+          // Validate before commit so a malformed receipt cannot look like success.
+          const payload = response.rows?.[0]?.[this.name];
+          if (staffRound) {
+            const matchesOrder = (id) => id != null && String(id) === String(this.args.p_order_id);
+            if (response.rows?.length !== 1 || typeof payload?.ok !== "boolean" ||
+                (payload.ok && (!matchesOrder(payload.order?.id) || !matchesOrder(payload.round?.order_id) ||
+                  payload.order.hotel_slug !== this.scope.propertySlug ||
+                  payload.round.hotel_slug !== this.scope.propertySlug ||
+                  !Array.isArray(payload.round.items) || !payload.round.items.length))) {
+              throw createTenantMutationError("STAFF_ROUND_RESULT_INVALID", "Unexpected staff round result");
+            }
+            return payload;
+          }
+          if (response.rows?.length !== 1 || !payload?.booking?.id ||
+              payload.booking.hotel_slug !== this.scope.propertySlug ||
+              !Array.isArray(payload.payments) || !payload.payments.length ||
+              payload.payments.some(payment =>
+                String(payment?.booking_id) !== String(payload.booking.id) ||
+                payment?.hotel_slug !== this.scope.propertySlug)) {
+            throw createTenantMutationError("ROOM_ADVANCE_RESULT_INVALID", "Unexpected booking advance result");
+          }
+          return payload;
+        },
         { readOnly: false }
       );
+      if (bookingAdvance || staffRound) return { data: result, error: null, count: 1 };
       const rows = Array.isArray(result?.rows) ? result.rows : [];
+      if (this.name === "get_staff_active_table_order") {
+        // A free table returns one row containing SQL NULL. The row itself
+        // is truthy, so return the scalar JSONB just like the Data API does.
+        const order = rows[0]?.[this.name];
+        if (rows.length !== 1 || (order !== null && (
+          !order?.id || typeof order.tableNumber !== "string" ||
+          order.tableNumber.trim().toLowerCase() !== String(this.args.p_table_number).trim().toLowerCase()
+        ))) {
+          throw createTenantMutationError("ACTIVE_TABLE_RESULT_INVALID", "Unexpected active table order result");
+        }
+        return { data: order, error: null, count: order === null ? 0 : 1 };
+      }
       let data = rows;
       if (this.singleMode === "single") {
         if (rows.length !== 1) {

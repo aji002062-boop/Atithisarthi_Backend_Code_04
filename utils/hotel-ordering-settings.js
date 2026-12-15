@@ -185,7 +185,13 @@ function invalidateHotelOrderingSettings(hotelSlug = "") {
   orderingSettingsCache.delete(normalizeOrderingText(hotelSlug, 120));
 }
 
-async function fetchHotelOrderingSettings(hotelSlug = "", { supabaseClient } = {}) {
+async function fetchHotelOrderingSettings(hotelSlug = "", options = {}) {
+  const settings = await readHotelOrderingSettings(hotelSlug,options);
+  if (process.env.SERVEHOTELS_CONNECTED_LOCAL === "true") return require("../saas/private-owner").ordering(settings);
+  return settings;
+}
+
+async function readHotelOrderingSettings(hotelSlug = "", { supabaseClient } = {}) {
   const normalizedHotelSlug = normalizeOrderingText(hotelSlug, 120);
 
   if (!normalizedHotelSlug) {

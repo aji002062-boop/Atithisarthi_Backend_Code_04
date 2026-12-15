@@ -151,6 +151,51 @@ test("upsert excludes ownership columns from conflict updates", async () => {
   assert.doesNotMatch(fake.calls[1].sql, /SET[^]*"property_id" = EXCLUDED/);
 });
 
+test("active table lookup returns null for a free table and the actual order for a busy table", async () => {
+  const name = "get_staff_active_table_order";
+  for (const order of [null, { id: 14, tableNumber: "T01", status: "preparing" }]) {
+    const fake = createRunner([{ [name]: order }]);
+    const client = createTenantMutationClient(SCOPE, { transactionRunner: fake.runner });
+    const result = await client.rpc(name, { p_hotel_slug: SCOPE.propertySlug, p_table_number: " t01 " });
+    assert.equal(result.error, null);
+    assert.deepEqual(result.data, order);
+    assert.equal(result.count, order ? 1 : 0);
+    assert.deepEqual(fake.calls[0].context, { tenantId: SCOPE.tenantId, propertyId: SCOPE.propertyId });
+  }
+});
+
+test("malformed or mismatched table lookup results cannot authorize a new order", async () => {
+  const name = "get_staff_active_table_order";
+  for (const rows of [[], [{}], [{ [name]: {} }], [{ [name]: { id: 14, tableNumber: "T02" } }],
+    [{ [name]: null }, { [name]: null }]]) {
+    const client = createTenantMutationClient(SCOPE, { transactionRunner: createRunner(rows).runner });
+    const result = await client.rpc(name, { p_hotel_slug: SCOPE.propertySlug, p_table_number: "T01" });
+    assert.equal(result.error.code, "ACTIVE_TABLE_RESULT_INVALID");
+    assert.equal(result.data, null);
+  }
+});
+
+test("add-items sends JSONB, unwraps round responses and rejects cross-order receipts", async () => {
+  const name = "add_staff_items_to_active_order";
+  const items = [{ name: "Coffee", qty: 1, price: 50 }];
+  const order = { id: 80, hotel_slug: SCOPE.propertySlug };
+  const round = { order_id: "80", hotel_slug: SCOPE.propertySlug, items };
+  const args = { p_order_id: "80", p_hotel_slug: SCOPE.propertySlug, p_items: items };
+  for (const payload of [{ ok: true, order, round }, { ok: false, code: "ORDER_VERSION_CONFLICT" },
+    { ok: true, order, round: { ...round, order_id: "81" } }]) {
+    const fake = createRunner([{ [name]: payload }]);
+    const client = createTenantMutationClient(SCOPE, { transactionRunner: fake.runner });
+    const result = await client.rpc(name, args);
+    assert.equal(fake.calls[1].params[2], JSON.stringify(items));
+    if (payload.round?.order_id === "81") assert.equal(result.error.code, "STAFF_ROUND_RESULT_INVALID");
+    else assert.deepEqual(result.data, payload);
+  }
+  const fake = createRunner([round]);
+  const client = createTenantMutationClient(SCOPE, { transactionRunner: fake.runner });
+  await client.from("order_rounds").update({ items }).eq("order_id", "80").eq("row_version", 1).select("*");
+  assert.equal(fake.calls[1].params[0], JSON.stringify(items));
+});
+
 test("reviewed RPCs execute with named arguments inside the restricted transaction", async () => {
   const fake = createRunner([{ acknowledged_through_id: 42 }]);
   const client = createTenantMutationClient(SCOPE, { transactionRunner: fake.runner });
@@ -174,4 +219,53 @@ test("reviewed RPCs execute with named arguments inside the restricted transacti
     }),
     { code: "TENANT_RPC_SCOPE_CONFLICT" }
   );
+});
+
+test("room advance sends JSONB lines and returns one booking with its receipt on create and retry", async () => {
+  const { buildAdvanceSummary, buildRoomAdvanceReceipt } = require("../utils/room-advance-payment");
+  const name = "create_room_booking_with_advance";
+  for (const lines of [
+    [{ amount: 500, paymentMethod: "cash" }],
+    [{ amount: 200, paymentMethod: "cash" }, { amount: 300, paymentMethod: "upi" }]
+  ]) {
+    const booking = { id: 29, hotel_slug: SCOPE.propertySlug, total_amount: 3000, advance_paid: 500, balance_amount: 2500 };
+    const payments = lines.map((line, index) => ({
+      id: index + 1, hotel_slug: SCOPE.propertySlug, booking_id: booking.id, amount: line.amount,
+      payment_status: "paid", payment_method: line.paymentMethod, receipt_reference: "AR-" + index
+    }));
+    for (const idempotent of [false, true]) {
+      const payload = { idempotent, booking, payments };
+      const fake = createRunner([{ [name]: payload }]);
+      const client = createTenantMutationClient(SCOPE, { transactionRunner: fake.runner });
+      const { data, error } = await client.rpc(name, {
+        p_hotel_slug: SCOPE.propertySlug, p_booking: booking, p_payments: lines,
+        p_idempotency_key: "advance-test-key", p_actor_id: "test", p_actor_role: "owner"
+      });
+      assert.equal(error, null);
+      assert.deepEqual(JSON.parse(fake.calls[1].params[2]), lines);
+      assert.deepEqual(data, payload);
+      const summary = buildAdvanceSummary(data);
+      assert.equal(summary.paidAmount, 500);
+      assert.equal(summary.balance, 2500);
+      assert.equal(buildRoomAdvanceReceipt({ booking: data.booking, payment: data.payments[0] }).reference, "AR-0");
+    }
+  }
+});
+
+test("invalid advance response fails inside the transaction before commit", async () => {
+  const name = "create_room_booking_with_advance";
+  const booking = { id: 29, hotel_slug: SCOPE.propertySlug };
+  for (const result of [null, { booking, payments: [] },
+    { booking, payments: [{ booking_id: 30, hotel_slug: SCOPE.propertySlug }] },
+    { booking, payments: [{ booking_id: 29, hotel_slug: "different-hotel" }] }]) {
+    let committed = false;
+    const client = createTenantMutationClient(SCOPE, { transactionRunner: async (_, work) => {
+      const data = await work({ query: async () => ({ rows: [{ [name]: result }] }) });
+      committed = true;
+      return data;
+    } });
+    const reply = await client.rpc(name, { p_hotel_slug: SCOPE.propertySlug, p_payments: [{ amount: 500 }] });
+    assert.equal(reply.error.code, "ROOM_ADVANCE_RESULT_INVALID");
+    assert.equal(committed, false);
+  }
 });

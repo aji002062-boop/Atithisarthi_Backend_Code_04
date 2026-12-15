@@ -78,6 +78,14 @@ async function requireStaffAuth(req, res, next) {
       if (decoded.principal_type !== PRINCIPAL_HOTEL_STAFF) {
         throw new Error("Hotel staff principal required");
       }
+      if (process.env.SERVEHOTELS_CONNECTED_LOCAL === "true") {
+        const local = require("../saas/private-owner");
+        if (local.isSession(decoded.sid)) {
+          const {principal,sub} = await local.validate(req,decoded);
+          attachStaffCompatibilityFields(req,principal,decoded);
+          return local.scoped(sub, () => enforceRoutePermission(req,res,() => enforceCommercialAccess(req,res,next)), decoded.sid);
+        }
+      }
       const principal = await validateSession(decoded);
       attachStaffCompatibilityFields(req, principal, decoded);
       return enforceRoutePermission(req, res, () => enforceCommercialAccess(req, res, next));
