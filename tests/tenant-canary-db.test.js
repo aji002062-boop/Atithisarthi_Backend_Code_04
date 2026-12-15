@@ -29,7 +29,7 @@ test("explicit timeout uses a role-checked read-only auth transaction without lo
     async query(sql, params) {
       calls.push([sql, params]);
       if (sql.includes("FROM pg_roles")) {
-        return { rows: [{ rolname: "app_tenant_runtime", rolcanlogin: true, rolsuper: false, rolbypassrls: false }] };
+        return [{}, {}, { rows: [{ rolname: "app_tenant_runtime", rolcanlogin: true, rolsuper: false, rolbypassrls: false }] }];
       }
     },
     release() { calls.push(["released", undefined]); }
@@ -40,10 +40,7 @@ test("explicit timeout uses a role-checked read-only auth transaction without lo
   });
   assert.equal(result, "fixture");
   assert.deepEqual(calls, [
-    ["BEGIN", undefined],
-    ["SET TRANSACTION READ ONLY", undefined],
-    ["SELECT rolname, rolcanlogin, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user", undefined],
-    ["SELECT set_config('statement_timeout', $1, true)", ["1500ms"]],
+    ["BEGIN READ ONLY; SET LOCAL statement_timeout = '1500ms'; SELECT rolname, rolcanlogin, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user", undefined],
     ["COMMIT", undefined],
     ["released", undefined]
   ]);

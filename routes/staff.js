@@ -1560,6 +1560,7 @@ async function fetchStaffOrdersForReports({ hotelSlug, startDate }) {
       .select("id, status, order_type, table_number, order_source, payment_status, billing_status, items, totals, created_at")
       .eq("hotel_slug", hotelSlug)
       .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
       .range(from, from + STAFF_REPORT_BATCH_SIZE - 1);
 
     if (startDate) {
@@ -1593,6 +1594,7 @@ async function fetchStaffOrdersForBusinessReport({ hotelSlug, period }) {
       .select("id,hotel_slug,hotel_name,order_type,table_number,order_source,status,payment_method,payment_status,billing_status,items,totals,note,created_at,customer_name,customer_phone,created_by_staff_id")
       .eq("hotel_slug", hotelSlug)
       .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
       .range(from, from + STAFF_REPORT_BATCH_SIZE - 1);
 
     if (period?.fromDate) {
@@ -2292,52 +2294,12 @@ function getStaffRoomReportRange(period = {}, bookings = []) {
   };
 }
 
+const { roomReportData } = require("../utils/room-report-data");
+
 async function fetchStaffRoomReportData({ hotelSlug, period }) {
-  let bookingsQuery = supabase
-    .from("room_bookings")
-    .select("*")
-    .eq("hotel_slug", hotelSlug)
-    .order("check_in_date", { ascending: true })
-    .limit(STAFF_BUSINESS_REPORT_MAX_ROOM_BOOKINGS);
-  const fromDate = getStaffReportDateKey(period?.from);
-  const toDate = getStaffReportDateKey(period?.to);
-
-  if (fromDate) bookingsQuery = bookingsQuery.gt("check_out_date", fromDate);
-  if (toDate) bookingsQuery = bookingsQuery.lt("check_in_date", toDate);
-
-  const [bookingsResult, roomsResult, roomTypesResult] = await Promise.all([
-    bookingsQuery,
-    supabase.from("rooms").select("*").eq("hotel_slug", hotelSlug),
-    supabase.from("room_types").select("*").eq("hotel_slug", hotelSlug)
-  ]);
-
-  if (bookingsResult.error) throw bookingsResult.error;
-  if (roomsResult.error) throw roomsResult.error;
-  if (roomTypesResult.error) throw roomTypesResult.error;
-
-  const bookings = bookingsResult.data || [];
-  const bookingIds = bookings.map((booking) => booking.id).filter(Boolean);
-  const payments = [];
-
-  for (let index = 0; index < bookingIds.length; index += 400) {
-    const bookingIdBatch = bookingIds.slice(index, index + 400);
-    const paymentResult = await supabase
-      .from("room_booking_payments")
-      .select("*")
-      .eq("hotel_slug", hotelSlug)
-      .in("booking_id", bookingIdBatch);
-
-    if (paymentResult.error) throw paymentResult.error;
-    payments.push(...(paymentResult.data || []));
-  }
-
-  return {
-    bookings,
-    rooms: roomsResult.data || [],
-    roomTypes: roomTypesResult.data || [],
-    payments,
-    truncated: bookings.length >= STAFF_BUSINESS_REPORT_MAX_ROOM_BOOKINGS
-  };
+  return roomReportData(supabase, hotelSlug,
+    getStaffReportDateKey(period?.from), getStaffReportDateKey(period?.to),
+    STAFF_BUSINESS_REPORT_MAX_ROOM_BOOKINGS);
 }
 
 function buildStaffRoomBusinessReport({ hotelSlug, period, data = {} }) {
@@ -3500,14 +3462,14 @@ router.get("/kds/orders", requireStaffAuth, requireStaffFoodModule, async (req, 
 
     if (error) throw error;
 
-    const rawOrders = await excludeCheckedOutRoomTickets(Array.isArray(data) ? data : [], hotelSlug);
-    const roundsByOrderId = await fetchStaffOrderRoundsByOrderIds({
-      hotelSlug,
-      orderIds: rawOrders.map((order) => order.id)
-    });
+    const scoped = Array.isArray(data) ? data : [];
+    const [rawOrders, roundsByOrderId, createdByStaffMap] = await Promise.all([
+      excludeCheckedOutRoomTickets(scoped, hotelSlug),
+      fetchStaffOrderRoundsByOrderIds({ hotelSlug, orderIds: scoped.map(order => order.id) }),
+      getOrderCreatedByStaffMap(supabase, scoped)
+    ]);
     const orders = attachStaffOrderRounds(rawOrders, roundsByOrderId);
     const includeFinancials = canStaffViewOrderFinancials(req);
-    const createdByStaffMap = await getOrderCreatedByStaffMap(supabase, orders);
     const kdsOrders = orders
       .flatMap((order) => buildStaffKdsRoundTickets(order, createdByStaffMap, { includeFinancials }))
       .filter((order) => {
@@ -3851,8 +3813,10 @@ router.get("/orders/table-activity/:id", requireStaffAuth, requireStaffFoodModul
     }
 
     const includeFinancials = canStaffViewOrderFinancials(req);
-    const staffById = await getOrderCreatedByStaffMap(supabase, [data]);
-    const roundsByOrderId = await fetchStaffOrderRoundsByOrderIds({ hotelSlug, orderIds: [data.id] });
+    const [staffById, roundsByOrderId] = await Promise.all([
+      getOrderCreatedByStaffMap(supabase, [data]),
+      fetchStaffOrderRoundsByOrderIds({ hotelSlug, orderIds: [data.id] })
+    ]);
     const orderWithRounds = attachStaffOrderRounds([data], roundsByOrderId)[0];
 
     return res.json({
@@ -3954,14 +3918,13 @@ router.get("/orders", requireStaffAuth, requireStaffFoodModule, async (req, res)
 
     const safeOrders = data || [];
     const includeFinancials = canStaffViewOrderFinancials(req);
-    const staffById = await timeDatabaseCall(
-      res,
-      () => getOrderCreatedByStaffMap(supabase, safeOrders)
-    );
-    const rounds = await fetchStaffOrderRoundsByOrderIds({
-      hotelSlug, orderIds: safeOrders.filter(order => order.order_type === "dine-in" &&
-        order.items?.some?.(item => item.orderRoundSequence)).map(order => order.id)
-    });
+    const [staffById, rounds] = await timeDatabaseCall(res, () => Promise.all([
+      getOrderCreatedByStaffMap(supabase, safeOrders),
+      fetchStaffOrderRoundsByOrderIds({
+        hotelSlug, orderIds: safeOrders.filter(order => order.order_type === "dine-in" &&
+          order.items?.some?.(item => item.orderRoundSequence)).map(order => order.id)
+      })
+    ]));
     const orders = attachStaffOrderRounds(safeOrders, rounds).map((order) =>
       buildStaffOrderResponse(order, staffById, { includeFinancials })
     );

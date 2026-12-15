@@ -34,7 +34,7 @@ function createFakePool({
         throw new Error("synthetic query failure");
       }
       if (sql.includes("FROM pg_roles WHERE rolname = current_user")) {
-        return { rows: identity ? [identity] : [] };
+        return [{}, {}, { rows: identity ? [identity] : [] }];
       }
       return { rows: [] };
     },
@@ -96,15 +96,12 @@ test("sets transaction-local scope before work and commits once", async () => {
 
   assert.equal(result, "done");
   assert.deepEqual(fake.calls.map((entry) => entry.sql), [
-    "BEGIN",
-    "SELECT rolname, rolcanlogin, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user",
-    "SELECT set_config('statement_timeout', $1, true)",
+    "BEGIN; SET LOCAL statement_timeout = '3210ms'; SELECT rolname, rolcanlogin, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user",
     "SELECT set_config('app.tenant_id', $1, true), set_config('app.property_id', $2, true)",
     "SELECT id FROM public.orders",
     "COMMIT"
   ]);
-  assert.deepEqual(fake.calls[2].params, ["3210ms"]);
-  assert.deepEqual(fake.calls[3].params, [TENANT_ID, "7"]);
+  assert.deepEqual(fake.calls[1].params, [TENANT_ID, "7"]);
   assert.equal(fake.released(), 1);
 });
 
@@ -117,10 +114,7 @@ test("read-only mode is set before tenant-scoped work", async () => {
     { readOnly: true }
   );
 
-  assert.deepEqual(fake.calls.slice(0, 2).map((entry) => entry.sql), [
-    "BEGIN",
-    "SET TRANSACTION READ ONLY"
-  ]);
+  assert.match(fake.calls[0].sql, /^BEGIN READ ONLY; SET LOCAL statement_timeout = '\d+ms'; SELECT rolname/);
 });
 
 test("rejects a superuser, BYPASSRLS role, or misconfigured connection", async () => {

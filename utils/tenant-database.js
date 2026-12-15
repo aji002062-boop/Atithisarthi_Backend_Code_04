@@ -166,41 +166,11 @@ async function runTenantTransaction(
     throw error;
   }
   let transactionStarted = false;
+  let discard = false;
 
   try {
-    await client.query("BEGIN");
     transactionStarted = true;
-
-    if (options.readOnly === true) {
-      await client.query("SET TRANSACTION READ ONLY");
-    }
-
-    const identityResult = await client.query(
-      "SELECT rolname, rolcanlogin, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user"
-    );
-
-    const identity =
-      identityResult.rows &&
-      identityResult.rows[0];
-
-    if (
-      !identity ||
-      identity.rolname !== "app_tenant_runtime" ||
-      identity.rolcanlogin !== true ||
-      identity.rolsuper !== false ||
-      identity.rolbypassrls !== false
-    ) {
-      throw createConfigError(
-        "TENANT_DATABASE_ROLE_UNSAFE",
-        "Tenant database connection is not using the restricted runtime role"
-      );
-    }
-
-    await client.query(
-      "SELECT set_config('statement_timeout', $1, true)",
-      [`${statementTimeoutMs}ms`]
-    );
-
+    await beginRestrictedTransaction(client, options.readOnly, statementTimeoutMs);
     await client.query(
       "SELECT set_config('app.tenant_id', $1, true), set_config('app.property_id', $2, true)",
       [
@@ -227,6 +197,7 @@ async function runTenantTransaction(
       try {
         await client.query("ROLLBACK");
       } catch (rollbackError) {
+        discard = true;
         logger.error(
           "Tenant database rollback failed",
           {
@@ -247,15 +218,23 @@ async function runTenantTransaction(
 
     throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 
-async function verifyRestrictedRuntimeRole(client) {
-  const identityResult = await client.query(
+// pg's simple-query protocol returns one Result per statement. Group only the
+// fixed setup commands. Tenant IDs and application input remain bound parameters.
+// Check current_user for every transaction, even on a reused pool connection.
+async function beginRestrictedTransaction(client, readOnly, timeout) {
+  if (!Number.isSafeInteger(timeout) || timeout < 1) {
+    throw createConfigError("TENANT_DATABASE_TIMEOUT_INVALID", "Invalid database deadline");
+  }
+  const begin = readOnly === true ? "BEGIN READ ONLY" : "BEGIN";
+  const results = await client.query(
+    `${begin}; SET LOCAL statement_timeout = '${timeout}ms'; ` +
     "SELECT rolname, rolcanlogin, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user"
   );
-  const identity = identityResult.rows && identityResult.rows[0];
+  const identity = results[2]?.rows?.[0];
 
   if (
     !identity ||
@@ -294,16 +273,11 @@ async function runAuthTransaction(pool, work, options = {}) {
     throw error;
   }
   let transactionStarted = false;
+  let discard = false;
 
   try {
-    await client.query("BEGIN");
     transactionStarted = true;
-    if (options.readOnly === true) await client.query("SET TRANSACTION READ ONLY");
-    await verifyRestrictedRuntimeRole(client);
-    await client.query(
-      "SELECT set_config('statement_timeout', $1, true)",
-      [`${statementTimeoutMs}ms`]
-    );
+    await beginRestrictedTransaction(client, options.readOnly, statementTimeoutMs);
     const result = await work(client);
     await client.query("COMMIT");
     metrics.database({ durationMs: Number(process.hrtime.bigint() - startedAt) / 1e6 });
@@ -314,6 +288,7 @@ async function runAuthTransaction(pool, work, options = {}) {
       try {
         await client.query("ROLLBACK");
       } catch (rollbackError) {
+        discard = true;
         logger.error("Authentication database rollback failed", {
           code: rollbackError?.code || "UNKNOWN",
           message: rollbackError?.message || "Unknown rollback error"
@@ -322,7 +297,7 @@ async function runAuthTransaction(pool, work, options = {}) {
     }
     throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 

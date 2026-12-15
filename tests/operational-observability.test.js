@@ -224,14 +224,14 @@ test("restricted DB telemetry preserves transaction SQL, rollback, thrown error 
   const failure = Object.assign(new Error("private query diagnostic"), { code: "40P01" });
   const pool = { async connect() { return { async query(sql) {
     calls.push(sql);
-    if (sql.includes("FROM pg_roles")) return { rows: [{ rolname: "app_tenant_runtime", rolcanlogin: true, rolsuper: false, rolbypassrls: false }] };
+    if (sql.includes("FROM pg_roles")) return [{}, {}, { rows: [{ rolname: "app_tenant_runtime", rolcanlogin: true, rolsuper: false, rolbypassrls: false }] }];
     return { rows: [] };
   }, release() { released += 1; } }; } };
   await assert.rejects(runTenantTransaction(pool, { tenantId: "123e4567-e89b-42d3-a456-426614174000", propertyId: 7 }, async () => { throw failure; }), (error) => error === failure);
-  assert.equal(calls[0], "BEGIN"); assert.equal(calls.at(-1), "ROLLBACK"); assert.equal(released, 1);
+  assert.match(calls[0], /^BEGIN; SET LOCAL statement_timeout/); assert.equal(calls.at(-1), "ROLLBACK"); assert.equal(released, 1);
   calls.length = 0;
   await runAuthTransaction(pool, (client) => client.query("SELECT 1"), { readOnly: true, statementTimeoutMs: 2000 });
-  assert.ok(calls.includes("SET TRANSACTION READ ONLY")); assert.equal(calls.at(-1), "COMMIT"); assert.equal(released, 2);
+  assert.match(calls[0], /^BEGIN READ ONLY; SET LOCAL statement_timeout/); assert.equal(calls.at(-1), "COMMIT"); assert.equal(released, 2);
 });
 
 test("DB connection failures preserve their error and do not attempt rollback/release", async () => {

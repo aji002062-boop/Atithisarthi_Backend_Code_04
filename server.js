@@ -443,6 +443,10 @@ const staffMutationLimiter = rateLimit({
 // Security & parsing middleware (added here)
 app.disable("x-powered-by");
 app.use(helmet());
+app.use("/api", (_req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  next();
+});
 app.use(
   "/api/payments/webhook",
   express.raw({ type: "application/json", limit: "1mb" }),
