@@ -96,6 +96,10 @@ const requireStaffRoomModule = requireHotelFeature("rooms", {
 const requireStaffCombinedBilling = requireHotelFeature("combined_billing", {
   resolveHotelSlug: resolveStaffHotelSlug
 });
+const requireStaffCheckout = require("../saas/room-only-checkout").createCheckoutGuard(
+  requireStaffCombinedBilling,
+  () => env.task6RoomCheckoutFinalizerEnabled && env.tenantRuntimeWritesEnabled
+);
 const staffRoomCombinedCheckoutHandler =
   createRoomCombinedCheckoutHandler({
     supabaseClient: supabase,
@@ -1948,7 +1952,7 @@ router.get(
 router.post(
   "/bookings/:id/combined-checkout",
   requireStaffManagerAccess,
-  requireStaffCombinedBilling,
+  requireStaffCheckout,
   requireRoomCombinedCheckoutEnabled,
   validateBody(roomCombinedCheckoutSchema),
   staffRoomCombinedCheckoutHandler

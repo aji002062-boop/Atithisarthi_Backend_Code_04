@@ -4,6 +4,7 @@ const { hasPermission } = require("../utils/permissions");
 const { resolveRoutePermission } = require("../middleware/enforce-route-permission");
 const { readSaasConfig } = require("./config");
 const { createSaasStore } = require("./store");
+const { roomOnlyEligible } = require("./room-only-checkout");
 const staffPolicies = require("../utils/staff-route-permissions");
 
 // Each exception names a reviewed existing route. An unrelated URL with a
@@ -118,6 +119,7 @@ function projectFeatures(features, decision) {
     enableCombinedReports: features.enableCombinedReports && caps.reporting === true
   });
   return {...result, commercialActive: active, canUseWebsite: caps.website === true,
+    canFinalizeRoomOnly: roomOnlyEligible(features, decision),
     canUseQr: caps.qr_ordering === true && result.canUseFood};
 }
 
