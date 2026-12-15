@@ -1,5 +1,5 @@
 ﻿const express = require("express");
-const bcrypt = require("bcryptjs");
+const { matchStaffPin } = require("../utils/staff-pin-match");
 const crypto = require("crypto");
 const { env } = require("../config/env");
 const logger = require("../utils/logger");
@@ -3080,16 +3080,7 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
     }
 
     const activeAccessRows = Array.isArray(staffAccessRows) ? staffAccessRows : [];
-    let matchedStaffAccess = null;
-
-    for (const staffAccess of activeAccessRows) {
-      const isMatch = await bcrypt.compare(pin, staffAccess.pin_hash || "");
-
-      if (isMatch) {
-        matchedStaffAccess = staffAccess;
-        break;
-      }
-    }
+    const matchedStaffAccess = await matchStaffPin(activeAccessRows, pin);
 
     if (!matchedStaffAccess) {
       if (env.authSessionIssuanceEnabled) {
@@ -3179,6 +3170,9 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
       staffUser: {...buildStaffUserResponse(matchedStaffAccess, featureConfig), features:projectFeatures(featureConfig,plan)}
     });
   } catch (error) {
+    if (error.code === "STAFF_LOGIN_BUSY") {
+      return res.status(503).json({success:false,message:"Login is busy. Please try again shortly."});
+    }
     console.error("Staff login error:", error);
     res.status(500).json({
       success: false,

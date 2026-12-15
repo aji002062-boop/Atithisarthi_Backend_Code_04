@@ -62,7 +62,7 @@ port: Number(getEnv("PORT", "10000")),
   tenantDatabaseUrl: getEnv("TENANT_DATABASE_URL", ""),
   tenantDatabasePoolMax: Number(getEnv("TENANT_DATABASE_POOL_MAX", "10")),
   tenantDatabaseIdleTimeoutMs: Number(
-    getEnv("TENANT_DATABASE_IDLE_TIMEOUT_MS", "30000")
+    getEnv("TENANT_DATABASE_IDLE_TIMEOUT_MS", "120000")
   ),
   tenantDatabaseConnectionTimeoutMs: Number(
     getEnv("TENANT_DATABASE_CONNECTION_TIMEOUT_MS", "10000")
