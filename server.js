@@ -559,6 +559,7 @@ app.use("/api/public/assistant", publicAssistantRoute);
 app.use("/api/auth", authRoute);
 app.use("/api/staff/login", authLimiter);
 app.use("/api/staff", staffReadLimiter, staffMutationLimiter);
+app.use("/api/staff/team", require("./routes/staff-team").buildTeamRouter());
 app.use("/api/staff/notifications", staffNotificationsRoute);
 app.use("/api/staff/room-booking", staffRoomBookingRoute);
 app.use("/api/staff/room-management", staffRoomManagementRoute);
