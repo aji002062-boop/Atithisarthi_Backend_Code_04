@@ -154,10 +154,10 @@ router.use((req, res, next) => {
   if (["POST","PUT","PATCH","DELETE"].includes(req.method) &&
       /^\/(?:kds\/orders|orders|room-service-orders|tables|table-orders)(?:\/|$)/.test(req.path)) {
     let published = false;
-    req.publishCommittedOrderChange = () => {
+    req.publishCommittedOrderChange = orderId => {
       if (published || !req.staffHotelSlug) return;
       try {
-        require("../utils/notification-live").publishOrderChange(req.staffHotelSlug);
+        require("../utils/notification-live").publishOrderChange(req.staffHotelSlug, orderId);
         published = true;
       } catch { logger.warn("Order change broadcast failed"); }
     };
@@ -3445,6 +3445,67 @@ async function excludeCheckedOutRoomTickets(orders, hotelSlug) {
   return orders.filter(order => !retired.has(order));
 }
 
+async function readKitchenTickets(req, {hotelSlug, limit, includeCancelled, includeServed, orderId}) {
+  const query = supabase
+    .from("orders")
+    .select(STAFF_KDS_ORDER_FIELDS + ",payment_status,billing_status")
+    .eq("hotel_slug", hotelSlug)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+
+  if (orderId) query.eq("id", orderId);
+  const { data, error } = await query;
+  if (error) throw error;
+
+  const scoped = Array.isArray(data) ? data : [];
+  const [rawOrders, roundsByOrderId, createdByStaffMap] = await Promise.all([
+    excludeCheckedOutRoomTickets(scoped, hotelSlug),
+    fetchStaffOrderRoundsByOrderIds({ hotelSlug, orderIds: scoped.map(order => order.id) }),
+    getOrderCreatedByStaffMap(supabase, scoped)
+  ]);
+  const orders = attachStaffOrderRounds(rawOrders, roundsByOrderId);
+  const includeFinancials = !orderId && canStaffViewOrderFinancials(req);
+  const kdsOrders = orders
+    .flatMap((order) => buildStaffKdsRoundTickets(order, createdByStaffMap, { includeFinancials }))
+    .filter((order) => {
+      if (!includeCancelled && order.effectiveKitchenStatus === "cancelled") {
+        return false;
+      }
+
+      if (!includeServed && order.effectiveKitchenStatus === "served") {
+        return false;
+      }
+
+      return true;
+    });
+
+  return kdsOrders;
+}
+
+// New tickets on a managed kitchen stream use the exact GET route guards.
+// Reconstruct only the server-owned route and the subscriber's bearer header.
+// Never project the creator's raw payload or rely on the stream's old grants.
+async function readLiveKitchenChange(stream, orderId) {
+  if (!/^[1-9][0-9]*$/.test(String(orderId))) return null;
+  const req = {
+    method:"GET", originalUrl:"/api/staff/kds/orders", url:"/api/staff/kds/orders",
+    query:{}, headers:{authorization:stream.headers.authorization}
+  };
+  const denied = {status() { return this; }, json() { return null; }};
+  let permitted = false;
+  await requireStaffAuth(req, denied, () => requireStaffFoodModule(req, denied, error => {
+    if (!error) permitted = true;
+  }));
+  if (!permitted || !req.staffPlan?.managed || req.staffKdsRole !== "kitchen" ||
+      req.authSession?.session_id !== stream.authSession.session_id ||
+      req.tenant?.id !== stream.tenant.id || req.property?.id !== stream.property.id ||
+      req.staffHotelSlug !== stream.staffHotelSlug) return null;
+  const tickets = await readKitchenTickets(req, {
+    hotelSlug:req.staffHotelSlug, limit:1, orderId, includeCancelled:false, includeServed:false
+  });
+  return tickets.length ? {orderId:String(orderId),tickets} : null;
+}
+
 router.get("/kds/orders", requireStaffAuth, requireStaffFoodModule, async (req, res) => {
   try {
     const hotelSlug = String(req.staffHotelSlug || "").trim();
@@ -3462,36 +3523,7 @@ router.get("/kds/orders", requireStaffAuth, requireStaffFoodModule, async (req, 
       ? true
       : isTruthyStaffQueryFlag(req.query.includeServed);
 
-    const { data, error } = await supabase
-      .from("orders")
-      .select(STAFF_KDS_ORDER_FIELDS + ",payment_status,billing_status")
-      .eq("hotel_slug", hotelSlug)
-      .order("created_at", { ascending: false })
-      .limit(limit);
-
-    if (error) throw error;
-
-    const scoped = Array.isArray(data) ? data : [];
-    const [rawOrders, roundsByOrderId, createdByStaffMap] = await Promise.all([
-      excludeCheckedOutRoomTickets(scoped, hotelSlug),
-      fetchStaffOrderRoundsByOrderIds({ hotelSlug, orderIds: scoped.map(order => order.id) }),
-      getOrderCreatedByStaffMap(supabase, scoped)
-    ]);
-    const orders = attachStaffOrderRounds(rawOrders, roundsByOrderId);
-    const includeFinancials = canStaffViewOrderFinancials(req);
-    const kdsOrders = orders
-      .flatMap((order) => buildStaffKdsRoundTickets(order, createdByStaffMap, { includeFinancials }))
-      .filter((order) => {
-        if (!includeCancelled && order.effectiveKitchenStatus === "cancelled") {
-          return false;
-        }
-
-        if (!includeServed && order.effectiveKitchenStatus === "served") {
-          return false;
-        }
-
-        return true;
-      });
+    const kdsOrders = await readKitchenTickets(req, {hotelSlug, limit, includeCancelled, includeServed});
 
     res.json({
       success: true,
@@ -4129,7 +4161,7 @@ router.post("/orders", requireStaffAuth, requireStaffFoodModule, validateBody(st
       throw new Error("TASK6_ORDER_ATOMIC_RESULT_INVALID");
     }
 
-    if (atomicResult.created === true) req.publishCommittedOrderChange();
+    if (atomicResult.created === true) req.publishCommittedOrderChange(data.id);
     if (atomicResult.created === true) void createNotificationEventSafely({
       hotelSlug: data.hotel_slug || hotelSlug,
       sourceType: "order",
@@ -4328,6 +4360,7 @@ router.post(
       }
 
       const updatedOrder = result.order || null;
+      if (updatedOrder && !result.duplicate) req.publishCommittedOrderChange(updatedOrder.id);
       const roundsByOrderId = await fetchStaffOrderRoundsByOrderIds({ hotelSlug, orderIds: [orderId] });
       const orderWithRounds = attachStaffOrderRounds([updatedOrder], roundsByOrderId)[0];
       const createdByStaffMap = await getOrderCreatedByStaffMap(supabase, [updatedOrder]);
@@ -4552,6 +4585,7 @@ router.post("/room-service-orders", requireStaffAuth, requireStaffRoomService, v
       throw new Error("TASK6_ORDER_ATOMIC_RESULT_INVALID");
     }
 
+    if (atomicResult.created === true) req.publishCommittedOrderChange(data.id);
     if (atomicResult.created === true) void createNotificationEventSafely({
       hotelSlug: data.hotel_slug || hotelSlug,
       sourceType: "order",
@@ -5850,5 +5884,6 @@ router.get(
 );
 
 module.exports = router;
+module.exports.readLiveKitchenChange = readLiveKitchenChange;
 
 

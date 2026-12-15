@@ -46,13 +46,14 @@ function publishNotificationEvent(notificationEvent = {}) {
   return deliver(buildPublicEvent(notificationEvent));
 }
 
-// Invalidation only. Every client re-reads the data with its own permissions.
-function publishOrderChange(hotelScope) {
+// Normal subscribers receive invalidations only. The order ID is internal
+// until a kitchen subscriber completes a fresh, scoped KDS read.
+function publishOrderChange(hotelScope, orderId) {
   return deliver({ eventId: require("node:crypto").randomUUID(), hotelScope,
-    cardKey: "staff-orders", eventType: "order_changed" });
+    cardKey: "staff-orders", eventType: "order_changed" }, orderId);
 }
 
-function deliver(event) {
+function deliver(event, orderId) {
   if (!event.eventId || !event.hotelScope || !event.cardKey) return 0;
   let delivered = 0;
   subscribers.forEach((subscriber) => {
@@ -66,9 +67,13 @@ function deliver(event) {
       const close = () => {
         if (subscribers.has(subscriber)) subscriber.response.end();
       };
-      subscriber.context.stillAuthorized().then(current => {
+      const read = subscriber.context.readKitchenChange;
+      const change = orderId && read ? Promise.resolve().then(() => read(orderId)).catch(() => null) : null;
+      Promise.all([subscriber.context.stillAuthorized(),change]).then(([current,kitchen]) => {
         if (!current) return close();
-        if (subscribers.has(subscriber)) writeEvent(subscriber.response, "notification", event);
+        if (!subscribers.has(subscriber)) return;
+        const payload = kitchen && kitchen.orderId === String(orderId) ? {...event,kitchen} : event;
+        writeEvent(subscriber.response, "notification", payload);
       }).catch(close);
     } else {
       writeEvent(subscriber.response, "notification", event);
