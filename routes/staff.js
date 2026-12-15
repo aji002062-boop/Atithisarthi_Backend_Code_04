@@ -153,11 +153,16 @@ const router = express.Router();
 router.use((req, res, next) => {
   if (["POST","PUT","PATCH","DELETE"].includes(req.method) &&
       /^\/(?:kds\/orders|orders|room-service-orders|tables|table-orders)(?:\/|$)/.test(req.path)) {
+    let published = false;
+    req.publishCommittedOrderChange = () => {
+      if (published || !req.staffHotelSlug) return;
+      try {
+        require("../utils/notification-live").publishOrderChange(req.staffHotelSlug);
+        published = true;
+      } catch { logger.warn("Order change broadcast failed"); }
+    };
     res.once("finish", () => {
-      if (req.staffHotelSlug && res.statusCode >= 200 && res.statusCode < 300) {
-        try { require("../utils/notification-live").publishOrderChange(req.staffHotelSlug); }
-        catch { logger.warn("Order change broadcast failed"); }
-      }
+      if (res.statusCode >= 200 && res.statusCode < 300) req.publishCommittedOrderChange();
     });
   }
   next();
@@ -865,6 +870,7 @@ function buildStaffRouteTransferResponse(order = {}) {
   };
 }
 
+const { withAuthTransaction } = require("../utils/tenant-database");
 const { loginAccess, projectFeatures } = require("../saas/entitlements");
 
 function buildStaffUserResponse(staffAccess, features = null) {
@@ -992,15 +998,13 @@ async function fetchCheckedInRoomServiceBooking({ hotelSlug = "", roomBookingId 
 }
 
 async function calculateStaffTableOrderPricing({ hotelSlug, items }) {
-  const hotelContext = await getStaffOrderHotelContext(hotelSlug);
-
-  if (hotelContext.error) {
-    return hotelContext;
-  }
-
-  const hotel = hotelContext.hotel;
   const uniqueItemIds = [...new Set((items || []).map((item) => String(item.id || "")))].filter(Boolean);
-  const menuItemsById = await getStaffAvailableMenuItemsById(hotel.hotel_slug, uniqueItemIds);
+  const [hotelContext, menuItemsById] = await Promise.all([
+    getStaffOrderHotelContext(hotelSlug),
+    getStaffAvailableMenuItemsById(hotelSlug, uniqueItemIds)
+  ]);
+  if (hotelContext.error) return hotelContext;
+  const hotel = hotelContext.hotel;
   const missingItems = uniqueItemIds.filter((itemId) => !menuItemsById.has(itemId));
 
   if (missingItems.length) {
@@ -3102,59 +3106,70 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
       });
     }
 
-    const loginAuditDatabase = env.tenantRuntimeWritesEnabled
-      ? createTenantMutationClient({
-          tenantId: matchedStaffAccess.tenant_id,
-          propertyId: matchedStaffAccess.property_id,
-          propertySlug: matchedStaffAccess.hotel_slug
-        })
-      : env.authSessionIssuanceEnabled ? null : supabase;
-    if (loginAuditDatabase) {
-      const loginAuditResult = await loginAuditDatabase
-        .from("hotel_staff_access")
-        .update({ last_login_at: new Date().toISOString() })
-        .eq("id", matchedStaffAccess.id)
-        .eq("hotel_slug", matchedStaffAccess.hotel_slug);
-      if (loginAuditResult.error) {
-        logger.warn("Staff last-login audit update failed", {
-          hotelSlug: matchedStaffAccess.hotel_slug,
-          staffUserId: String(matchedStaffAccess.id || ""),
-          code: String(loginAuditResult.error.code || "STAFF_LOGIN_AUDIT_FAILED")
-        });
+    async function updateLastLogin() {
+      const loginAuditDatabase = env.tenantRuntimeWritesEnabled
+        ? createTenantMutationClient({
+            tenantId: matchedStaffAccess.tenant_id,
+            propertyId: matchedStaffAccess.property_id,
+            propertySlug: matchedStaffAccess.hotel_slug
+          })
+        : env.authSessionIssuanceEnabled ? null : supabase;
+      if (loginAuditDatabase) {
+        const loginAuditResult = await loginAuditDatabase
+          .from("hotel_staff_access")
+          .update({ last_login_at: new Date().toISOString() })
+          .eq("id", matchedStaffAccess.id)
+          .eq("hotel_slug", matchedStaffAccess.hotel_slug);
+        if (loginAuditResult.error) {
+          logger.warn("Staff last-login audit update failed", {
+            hotelSlug: matchedStaffAccess.hotel_slug,
+            staffUserId: String(matchedStaffAccess.id || ""),
+            code: String(loginAuditResult.error.code || "STAFF_LOGIN_AUDIT_FAILED")
+          });
+        }
       }
     }
 
     let token;
-    let accessExpiresAt, plan;
+    let accessExpiresAt, plan, featureConfig;
     if (env.authSessionIssuanceEnabled) {
-      const session = await createSession({
-        principalType: PRINCIPAL_HOTEL_STAFF,
-        principalId: matchedStaffAccess.id,
-        userAgent: req.headers["user-agent"] || "",
-        requestId: req.requestId || null
-      });
-      plan = await loginAccess(session.principal);
+      // PIN proof is complete. The audit and scoped feature projection are
+      // independent of issuance. Never release a token before authorization.
+      const [issued, features] = await Promise.all([
+        withAuthTransaction(async client => {
+          const transaction = work => work(client);
+          const session = await createSession({
+            principalType: PRINCIPAL_HOTEL_STAFF,
+            principalId: matchedStaffAccess.id,
+            userAgent: req.headers["user-agent"] || "",
+            requestId: req.requestId || null
+          }, {transaction});
+          const decision = await loginAccess(session.principal, transaction);
+          return {session, decision};
+        }),
+        fetchTenantStaffSessionFeatures({
+          tenantId: matchedStaffAccess.tenant_id,
+          propertyId: matchedStaffAccess.property_id,
+          propertySlug: matchedStaffAccess.hotel_slug
+        }, matchedStaffAccess.hotel_slug),
+        updateLastLogin()
+      ]);
+      const {session} = issued;
+      plan = issued.decision;
       if (!plan.allowed) {
         await revokeSession(verifyAccessToken(session.accessToken));
         return res.status(403).json({success:false, code:"TASK8_TENANT_RESTRICTED",
           message:"Business access is suspended or awaiting approval."});
       }
+      featureConfig = features;
       token = session.accessToken;
       accessExpiresAt = session.accessExpiresAt.toISOString();
       setRefreshCookie(res, PRINCIPAL_HOTEL_STAFF, session.refreshCredential);
     } else {
+      await updateLastLogin();
       token = signStaffToken(matchedStaffAccess);
+      featureConfig = await fetchHotelFeatureConfig(supabase, matchedStaffAccess.hotel_slug);
     }
-    const featureConfig = env.authSessionIssuanceEnabled
-      ? await fetchTenantStaffSessionFeatures(
-          {
-            tenantId: matchedStaffAccess.tenant_id,
-            propertyId: matchedStaffAccess.property_id,
-            propertySlug: matchedStaffAccess.hotel_slug
-          },
-          matchedStaffAccess.hotel_slug
-        )
-      : await fetchHotelFeatureConfig(supabase, matchedStaffAccess.hotel_slug);
 
     res.json({
       success: true,
@@ -3962,12 +3977,16 @@ router.post("/orders", requireStaffAuth, requireStaffFoodModule, validateBody(st
       return res.status(403).json(buildStaffOrderingDisabledPayload(orderingSettings));
     }
 
-    const tableResolution = await resolveTableForOrder({
-      hotelSlug,
-      restaurantTableId: req.validatedBody.restaurantTableId,
-      tableNumber: normalizeStaffText(req.validatedBody.tableNumber, 80),
-      enforceTableMaster: orderingSettings.enforceTableMaster
-    });
+    const items = req.validatedBody.items || [];
+    const [tableResolution, priceResult] = await Promise.all([
+      resolveTableForOrder({
+        hotelSlug,
+        restaurantTableId: req.validatedBody.restaurantTableId,
+        tableNumber: normalizeStaffText(req.validatedBody.tableNumber, 80),
+        enforceTableMaster: orderingSettings.enforceTableMaster
+      }),
+      calculateStaffTableOrderPricing({hotelSlug, items}).then(pricing => ({pricing}), error => ({error}))
+    ]);
 
     if (!tableResolution.ok) {
       return res.status(tableResolution.status || 400).json({
@@ -3981,7 +4000,6 @@ router.post("/orders", requireStaffAuth, requireStaffFoodModule, validateBody(st
     const customerName = normalizeStaffText(req.validatedBody.customerName, 100) || "Table Guest";
     const customerPhone = normalizeStaffText(req.validatedBody.customerPhone, 20);
     const note = normalizeStaffText(req.validatedBody.note, 1000);
-    const items = req.validatedBody.items || [];
     const idempotency = getOrderIdempotencyKey(req, req.validatedBody.clientRequestId);
     if (idempotency.error) {
       return res.status(400).json({
@@ -3992,7 +4010,8 @@ router.post("/orders", requireStaffAuth, requireStaffFoodModule, validateBody(st
         message: idempotency.error
       });
     }
-    const pricing = await calculateStaffTableOrderPricing({ hotelSlug, items });
+    if (priceResult.error) throw priceResult.error;
+    const {pricing} = priceResult;
 
     if (pricing.error) {
       return res.status(400).json({
@@ -4116,6 +4135,7 @@ router.post("/orders", requireStaffAuth, requireStaffFoodModule, validateBody(st
       throw new Error("TASK6_ORDER_ATOMIC_RESULT_INVALID");
     }
 
+    if (atomicResult.created === true) req.publishCommittedOrderChange();
     if (atomicResult.created === true) void createNotificationEventSafely({
       hotelSlug: data.hotel_slug || hotelSlug,
       sourceType: "order",

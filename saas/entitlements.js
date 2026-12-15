@@ -128,9 +128,9 @@ function validDecision(decision) {
     (decision.managed === true && !!decision.capabilities && typeof decision.commercialActive === "boolean"));
 }
 
-async function loginAccess(principal) {
+async function loginAccess(principal, transaction) {
   if (!readSaasConfig().entitlementEnforcementEnabled) return {allowed:true, managed:false};
-  const decision = await createSaasStore().canUse({authSession:principal,
+  const decision = await createSaasStore(transaction).canUse({authSession:principal,
     tenant:{id:principal.tenant_id}, property:{id:principal.property_id}}, "continuity", "read");
   return validDecision(decision) ? decision : {allowed:false};
 }

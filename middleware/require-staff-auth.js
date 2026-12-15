@@ -19,6 +19,23 @@ const { getEffectivePermissions } = require("../utils/permissions");
 const { enforceRoutePermission } = require("./enforce-route-permission");
 const { createStaffEntitlementGuard } = require("../saas/entitlements");
 const enforceCommercialAccess = createStaffEntitlementGuard();
+const { readSaasConfig } = require("../saas/config");
+const { createSaasStore } = require("../saas/store");
+const { withAuthTransaction } = require("../utils/tenant-database");
+
+// Run both authoritative checks on the same restricted connection. Keep
+// downstream business work outside the transaction and only start on COMMIT.
+async function checkCurrentAccess(req, res, decoded) {
+  return withAuthTransaction(async client => {
+    const transaction = work => work(client);
+    const principal = await validateSession(decoded, {transaction});
+    attachStaffCompatibilityFields(req, principal, decoded);
+    const guard = createStaffEntitlementGuard({store:createSaasStore(transaction)});
+    let granted = false;
+    await enforceRoutePermission(req, res, () => guard(req, res, () => { granted = true; }));
+    return granted;
+  });
+}
 
 function bearerToken(req) {
   const header = String(req.headers.authorization || "");
@@ -86,6 +103,11 @@ async function requireStaffAuth(req, res, next) {
           return local.scoped(sub, () => enforceRoutePermission(req,res,() => enforceCommercialAccess(req,res,next)), decoded.sid);
         }
       }
+      if (readSaasConfig().entitlementEnforcementEnabled && process.env.SERVEHOTELS_CONNECTED_LOCAL !== "true") {
+        const granted = await checkCurrentAccess(req, res, decoded);
+        if (granted) return next();
+        return;
+      }
       const principal = await validateSession(decoded);
       attachStaffCompatibilityFields(req, principal, decoded);
       return enforceRoutePermission(req, res, () => enforceCommercialAccess(req, res, next));
@@ -109,6 +131,7 @@ async function requireStaffAuth(req, res, next) {
     req.staffCanViewManagerData = isStaffManagerRole(normalizedRole);
     return enforceRoutePermission(req, res, () => enforceCommercialAccess(req, res, next));
   } catch (error) {
+    if (res.headersSent) return;
     return res.status(401).json({
       success: false,
       code: error?.code || "staff_auth_invalid",

@@ -94,7 +94,7 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
     }));
   }
 
-  router.get("/overview", guarded(async (req, res) => res.json({ success: true, data: await store.execute(req, { operation: "overview", payload: {} }),
+  router.get("/overview", guarded(async (req, res) => res.json({ success: true, data: store.workspace ? await store.workspace(req) : await store.execute(req, { operation: "overview", payload: {} }),
     safety: { productionActivationEnabled: false, providerBillingEnabled: false, notificationDeliveryEnabled: false } })));
   router.post("/command", guarded(async (req, res) => {
     const command = parseCommand(req.body);

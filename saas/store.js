@@ -10,6 +10,16 @@ function createSaasStore(transaction = require("../utils/tenant-database").withA
   }
   const identity = req => [req.authSession.session_id, req.authSession.version];
   return Object.freeze({
+    // Both operations must pass their original SQL session and grant checks.
+    // A denied list fails the whole read. Never reuse a prior tenant projection.
+    workspace: req => transaction(async client => {
+      const sameTransaction = work => work(client);
+      const scoped = createSaasStore(sameTransaction);
+      const overview = await scoped.execute(req, {operation:"overview", payload:{}});
+      const list = await scoped.execute(req, {operation:"tenants.list", payload:{}});
+      if (!overview || !Array.isArray(list?.tenants)) throw new Error("TASK8_WORKSPACE_UNAVAILABLE");
+      return {...overview, tenants:list.tenants};
+    }),
     execute: (req, command) => {
       const parameters = [...identity(req), command.operation, JSON.stringify(command.payload), command.idempotencyKey || null, command.stepupToken || null];
       const sql = "SELECT saas_control.execute($1::uuid,$2::bigint,$3::text,$4::jsonb,$5::text,$6::text) AS result";

@@ -246,7 +246,7 @@ async function recordSecurityEvent({
   );
 }
 
-async function createSession({ principalType, principalId, userAgent = "", requestId = null }) {
+async function createSession({ principalType, principalId, userAgent = "", requestId = null }, {transaction = withAuthTransaction} = {}) {
   assertSessionConfig();
   const type = normalizePrincipalType(principalType);
   const id = normalizePrincipalId(principalId);
@@ -263,7 +263,7 @@ async function createSession({ principalType, principalId, userAgent = "", reque
       sessionId, type, id, refreshFamilyId,
       hashRefreshCredential(refreshCredential), accessExpiresAt,
       refreshExpiresAt, hashUserAgent(userAgent), requestId
-    ]
+    ], {transaction}
   );
   if (principal?.status !== "created") {
     throw securityError("AUTH_SESSION_CREATE_FAILED", "Authentication session could not be created");
