@@ -17,6 +17,7 @@ function safeFailure(error) {
   const code = sqlApplicationCode || String(error?.code || "");
   if (["TASK8_SIGNED_EVIDENCE_REQUIRED","TASK8_MOCK_SIGNATURE_INVALID"].includes(code)) return {status:403,code,message:"Signed test payment evidence is required."};
   if (error?.name === "ZodError" || ["22023", "22P02", "23514", "23503"].includes(code) || ["TASK8_INPUT_INVALID", "TASK8_INVALID_FIELDS"].includes(code)) return { status: 400, code: "TASK8_INPUT_INVALID", message: "Check the configuration fields and try again." };
+  if (code === "TASK8_OPEN_STAYS_CONFLICT") return {status:409,code,message:"Resolve open bookings before turning off room booking."};
   if (["23505", "40001", "40P01"].includes(code) || /CONFLICT|REVISION|IDEMPOTENCY/.test(code)) return { status: 409, code: "TASK8_CONFLICT", message: "This request conflicts with saved data. Reload the latest configuration before retrying." };
   if (/^TASK8_(?:INVALID|.*_INVALID|.*_REQUIRED|.*_NOT_APPLICABLE)$/.test(code) && !/STEPUP|GRANT|SESSION|AUTH/.test(code)) return { status: 400, code: "TASK8_INPUT_INVALID", message: "Check the configuration fields and try again." };
   if (["42P01", "42883", "3F000"].includes(code)) return { status: 503, code: "TASK8_SCHEMA_UNAVAILABLE", message: "The control-plane database package has not been installed in this environment." };
@@ -100,7 +101,11 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
     const command = parseCommand(req.body);
     // Payment evidence must pass the signed test-only adapter below.
     if (command.operation === "payments.record") throw task8Error("TASK8_SIGNED_EVIDENCE_REQUIRED");
-    return res.json({ success: true, data: await store.execute(req, command) });
+    const data = await store.execute(req, command);
+    if (command.operation === "lifecycle.transition" && command.payload.operations && data?.settingsSlug) {
+      require("../utils/hotel-ordering-settings").invalidateHotelOrderingSettings(data.settingsSlug);
+    }
+    return res.json({ success: true, data });
   }));
   router.post("/test-billing-evidence", guarded(async (req, res) => {
     const input = req.body;

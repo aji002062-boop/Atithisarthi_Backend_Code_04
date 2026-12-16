@@ -8,6 +8,14 @@ const reason = z.string().trim().min(8).max(500);
 const word = z.string().trim().min(1).max(160);
 const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const tenant = z.object({ tenantId: uuid }).strict();
+const privateOperations = z.object({
+  propertyId: id, etag: z.string().regex(/^[a-f0-9]{64}$/),
+  settings: z.object({
+    roomBooking: z.boolean(), staffOrdering: z.boolean(), roomService: z.boolean(),
+    combinedBilling: z.boolean(), foodReports: z.boolean(), roomReports: z.boolean(),
+    combinedReports: z.boolean()
+  }).strict()
+}).strict();
 const operations = Object.freeze({
   overview: z.object({}).strict(),
   "tenants.list": z.object({ search: z.string().max(160).optional(), state: z.string().max(40).optional() }).strict(),
@@ -18,7 +26,9 @@ const operations = Object.freeze({
   "onboarding.save": z.object({ tenantId: uuid, step: z.string().min(1).max(40), revision,
     values: z.record(z.string().max(80), z.json()) }).strict(),
   "readiness.get": tenant,
-  "lifecycle.transition": z.object({ tenantId: uuid, revision, state: z.enum(["draft", "configuring", "ready_for_review", "approved_for_test", "blocked", "suspended", "archived"]), reason }).strict(),
+  "lifecycle.transition": z.object({ tenantId: uuid, revision, state: z.enum(["draft", "configuring", "ready_for_review", "approved_for_test", "blocked", "suspended", "archived"]), reason,
+    operations: privateOperations.optional() }).strict().refine(input =>
+      input.operations === undefined || input.state === "approved_for_test"),
   "owner.assign": z.object({ tenantId: uuid, propertyId: id, ownerId: id, reason }).strict(),
   "plans.list": z.object({}).strict(),
   "plans.create": z.object({ code: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,49}$/), name: z.string().trim().min(2).max(120), amountMinor: z.number().int().min(0).max(1000000000000),

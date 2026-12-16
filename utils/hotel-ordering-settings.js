@@ -126,12 +126,9 @@ function buildStaffOrderingDisabledPayload(settings = {}) {
       ? settings
       : {};
 
-  const title =
-    normalizeOrderingText(normalizedSettings.disabledTitle, 160) ||
-    "Staff Ordering is Currently Unavailable";
-  const message =
-    normalizeOrderingText(normalizedSettings.disabledMessage, 1000) ||
-    "This hotel is not accepting staff-assisted orders right now. Please check with the manager and try again later.";
+  // The configured title and message belong to guest checkout.
+  const title = "Staff ordering paused";
+  const message = "Ask the platform administrator to enable Staff Ordering for this property. Then select Refresh Menu.";
 
   return {
     success: false,

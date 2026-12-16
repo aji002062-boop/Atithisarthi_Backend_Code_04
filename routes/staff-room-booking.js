@@ -1684,6 +1684,10 @@ router.patch(
       }
 
       if (bookingStatus === "checked_in") {
+        const issue = require("../saas/room-only-checkout").checkInIssue(req.hotelFeatureConfig, req.staffPlan,
+          (env.roomCombinedCheckoutEnabled || localOwner?.checkoutEnabled() === true) &&
+          env.task6RoomCheckoutFinalizerEnabled && env.tenantRuntimeWritesEnabled);
+        if (issue) return res.status(409).json({ success: false, code: "ROOM_CHECKOUT_NOT_READY", message: issue });
         const { data: room, error: roomError } = await supabase
           .from("rooms")
           .select("id,hotel_slug,status,is_active")

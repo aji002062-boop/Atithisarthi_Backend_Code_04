@@ -10,6 +10,17 @@ function roomOnlyEligible(features, plan) {
     features.enableRoomService === false && features.enableCombinedBilling === false;
 }
 
+function checkInIssue(features, plan, settlementEnabled) {
+  if (!plan?.managed) return null;
+  if (!features?.enableRoomBooking) return "Enable Room Booking in Private operations before check-in.";
+  if (!settlementEnabled) return "Room checkout is unavailable. Contact the platform administrator before check-in.";
+  if (roomOnlyEligible(features, plan)) return null;
+  if (plan.capabilities?.pos !== true || !features.enableRoomService || !features.enableCombinedBilling) {
+    return "Review the plan and enable Room Service and Combined Billing in Private operations before check-in.";
+  }
+  return null;
+}
+
 function createCheckoutGuard(combinedGuard, atomicEnabled) {
   return async function requireCheckoutAccess(req, res, next) {
     const delegated = req.staffTask === "roomCheckout" && hasDeskRight(req, "roomCheckout");
@@ -42,4 +53,4 @@ function createCheckoutGuard(combinedGuard, atomicEnabled) {
   };
 }
 
-module.exports = { roomOnlyEligible, createCheckoutGuard };
+module.exports = { roomOnlyEligible, createCheckoutGuard, checkInIssue };
