@@ -51,7 +51,8 @@ function responseCapture() {
 test("ordinary staff retains operational access but cannot gain owner financial or management rights", () => {
   const principal = hotelPrincipal("staff", "general");
   for (const permission of STAFF_BASE) {
-    assert.equal(hasPermission(principal, permission), true, permission);
+    const desk = ["session.read","bookings.read","bookings.create","rooms.read","settings.read","notifications.read","notifications.manage"];
+    assert.equal(hasPermission(principal, permission), desk.includes(permission), permission);
   }
   for (const permission of OWNER_ONLY) {
     assert.equal(hasPermission(principal, permission), false, permission);
@@ -91,8 +92,8 @@ test("KDS sub-roles cannot vertically escalate", () => {
   assert.equal(hasPermission(kitchen, PERMISSIONS.KDS_SERVE), false);
   assert.equal(hasPermission(expo, PERMISSIONS.KDS_PREPARE), false);
   assert.equal(hasPermission(expo, PERMISSIONS.KDS_SERVE), true);
-  assert.equal(hasPermission(general, PERMISSIONS.KDS_PREPARE), true);
-  assert.equal(hasPermission(general, PERMISSIONS.KDS_SERVE), true);
+  assert.equal(hasPermission(general, PERMISSIONS.KDS_PREPARE), false);
+  assert.equal(hasPermission(general, PERMISSIONS.KDS_SERVE), false);
   assert.equal(hasPermission(manager, PERMISSIONS.KDS_PREPARE), true);
   assert.equal(hasPermission(manager, PERMISSIONS.KDS_SERVE), true);
   assert.equal(hasPermission(manager, PERMISSIONS.KDS_OVERRIDE), false);
@@ -160,7 +161,7 @@ test("route policy manifest has no duplicate method/path definitions", () => {
 test("permission middleware allows expected principal and denies anonymous access", () => {
   let allowed = false;
   requirePermission(PERMISSIONS.ORDERS_MANAGE)(
-    { authPrincipal: hotelPrincipal(), authSession: { session_id: "session" } },
+    { authPrincipal: hotelPrincipal("staff","expo"), authSession: { session_id: "session" } },
     responseCapture(),
     () => { allowed = true; }
   );

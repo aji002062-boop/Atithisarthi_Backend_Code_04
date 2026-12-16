@@ -38,6 +38,19 @@ function resolveRoutePermission(method, path) {
 }
 
 function enforceRoutePermission(req, res, next) {
+  if (req.authPrincipal?.principal_type === "hotel_staff" && req.authPrincipal.role !== "owner") {
+    const jobs = require("../utils/staff-jobs");
+    const method = req.method.toUpperCase();
+    const path = normalizePath(req.originalUrl || req.url);
+    const route = ROUTE_POLICIES.find(p => p.method === method && p.pattern.test(path))?.route;
+    const task = route && jobs.taskFor(method,route);
+    const access = jobs.profile(req.authPrincipal);
+    if (!access || !jobs.allows(access.rights,task) ||
+        (task==="cancel" && req.body?.status !== "cancelled")) {
+      return res.status(403).json({success:false,code:"permission_denied",message:"Your staff access does not include this action."});
+    }
+    req.staffTask = task;
+  }
   if (!env.authRbacEnforcementEnabled) return next();
   const permission = resolveRoutePermission(req.method, req.originalUrl || req.url);
   if (!permission) {

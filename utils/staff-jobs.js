@@ -1,0 +1,102 @@
+"use strict";
+
+// Staff job labels are presets. Only explicit grants authorize work. Owner is
+// an account type, never a selectable preset or an assignable permission.
+const tasks = {
+  rooms: ["View rooms & bookings"],
+  book: ["Create bookings", "rooms"],
+  advance: ["Record an advance at booking (if hotel policy allows)", "book"],
+  stays: ["Confirm, check in & cancel stays", "rooms"],
+  service: ["Create room service orders", "rooms"],
+  orders: ["View food orders"],
+  take: ["Take table orders & add items", "orders"],
+  prepare: ["Kitchen · accept, prepare & mark ready"],
+  serve: ["Waiter · pick up & serve"],
+  cancel: ["Cancel open food orders", "orders"],
+  bill: ["View food totals & issue bills", "orders"],
+  collect: ["Mark food payments received", "bill"],
+  support: ["Handle support requests"],
+  reservations: ["Manage restaurant reservations"],
+  reports: ["View sales reports"]
+};
+const presets = {
+  receptionist: ["rooms","book","stays"],
+  cashier: ["orders","bill","collect"],
+  waiter: ["orders","take","serve","support"],
+  kitchen: ["prepare"],
+  manager: ["rooms","book","stays","service","orders","take","prepare","serve","cancel",
+    "support","reservations","reports"]
+};
+function valid(job, rights) {
+  return Object.hasOwn(presets,job) && Array.isArray(rights) && rights.length > 0 &&
+    new Set(rights).size === rights.length && rights.every(key => typeof key === "string" &&
+      Object.hasOwn(tasks,key) && (!tasks[key][1] || rights.includes(tasks[key][1])));
+}
+function profile(row) {
+  if (row.role !== "staff") return null;
+  const saved = row.access_profile;
+  if (saved != null) {
+    if (!valid(saved.job,saved.rights)) throw new Error("Invalid staff access configuration");
+    return {job:saved.job,rights:saved.rights};
+  }
+  // No financial, reporting, cancellation or manager privileges on migration.
+  const old = row.kds_role || row.kitchenRole;
+  if (old === "kitchen") return {job:"kitchen",rights:presets.kitchen};
+  if (old === "expo") return {job:"waiter",rights:presets.waiter};
+  if (old === "manager") return {job:"manager",rights:["orders","take","prepare","serve","support"]};
+  if (row.department === "restaurant") return {job:"waiter",rights:presets.waiter};
+  if (row.department === "kitchen") return {job:"kitchen",rights:presets.kitchen};
+  return {job:"receptionist",rights:["rooms","book"]};
+}
+function legacyRole(rights) {
+  if (rights.includes("prepare")) return rights.includes("serve") ? "general" : "kitchen";
+  return rights.includes("serve") ? "expo" : "general";
+}
+
+// Canonical route templates only. Several operations used to share a coarse
+// permission. Matching that permission alone must never unlock another route.
+const routes = new Map();
+function allow(task, ...entries) {
+  for (const entry of entries) routes.set(entry,task);
+}
+allow("session","GET /me","POST /logout","GET /notifications/stream","GET /notifications/summary",
+  "POST /notifications/cards/:cardKey/acknowledge");
+allow("rooms","GET /room-booking/rooms","GET /room-booking/operations","GET /room-booking/availability",
+  "GET /room-booking/bookings","GET /room-booking/bookings/:id","GET /room-management/daily","GET /room-booking/advance-policy");
+allow("book","POST /room-booking/bookings");
+allow("stays","PATCH /room-booking/bookings/:id/status");
+allow("service","POST /room-service-orders");
+allow("orders","GET /orders","GET /orders/table-activity","GET /orders/table-activity/:id","GET /orders/active-table");
+allow("take","POST /orders","POST /orders/:id/items","GET /tables/floor","GET /tables/:id/availability");
+allow("menu","GET /menu","GET /ordering-settings");
+allow("board","GET /kds/orders","PATCH /kds/orders/:id/kitchen-status",
+  "PATCH /kds/orders/:id/rounds/:sequence/kitchen-status");
+allow("cancel","PATCH /orders/:id/status");
+allow("bill","PATCH /orders/:id/mark-billed","PATCH /orders/:id/mark-family-billed",
+  "GET /food-order-bill/format","GET /food-order-bill/orders/:id",
+  "POST /food-order-bill/orders/:id/reprint","POST /food-order-bill/orders/:id/audit");
+allow("collect","PATCH /orders/:id/mark-paid","PATCH /orders/:id/mark-family-paid");
+allow("support","GET /support-requests","PATCH /support-requests/:id/status");
+allow("reservations","GET /reservations","PATCH /reservations/:id/status");
+allow("reports","GET /orders-reports","GET /orders-item-sales-reports","GET /reports/business","GET /room-management/reports/summary");
+function taskFor(method, route) {
+  return routes.get(method+" "+route.slice("/api/staff".length));
+}
+function allows(rights, task) {
+  if (task==="session") return true;
+  if (task==="board") return rights.includes("prepare") || rights.includes("serve");
+  if (task==="menu") return rights.includes("take") || rights.includes("service");
+  return !!task && rights.includes(task);
+}
+const policies = require("./staff-route-permissions").map(entry=>entry.split(" "));
+function grants(principal) {
+  const {rights} = profile(principal);
+  const result = new Set();
+  for (const [method,route,permission] of policies) {
+    if (allows(rights,taskFor(method,route))) result.add(permission);
+  }
+  if (rights.includes("prepare")) result.add("kds.prepare");
+  if (rights.includes("serve")) result.add("kds.serve");
+  return result;
+}
+module.exports={tasks,presets,valid,profile,legacyRole,taskFor,allows,grants};

@@ -141,6 +141,7 @@ async function getNotificationPermissionContext(req = {}) {
   return {
     hotelSlug,
     staffId: getStaffId(req),
+    rights: req.staffUser?.access?.rights,
     isManager: req.staffCanViewManagerData === true || req.staffUser?.isManager === true,
     canUseWebsite: featureConfig.canUseWebsite,
     canUseQr: featureConfig.canUseQr,

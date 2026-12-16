@@ -50,7 +50,7 @@ test("owner directory: deny staff, cross-property edits, privilege escalation an
     assert.match(res.headers.get("cache-control"),/no-store/);
     return res.json();
   }
-  const input={displayName:"Test Person",kitchenRole:"expo",department:"restaurant",ownerPin};
+  const input={displayName:"Test Person",access:{job:"waiter",rights:["orders","take","serve"]},department:"restaurant",ownerPin};
   const reset={action:"reset",ownerPin};
   for(const [method,suffix] of [["GET",""],["POST",""],["PATCH","/2"]]){
     const perm=resolveRoutePermission(method,"/api/staff/team"+suffix);
@@ -66,6 +66,10 @@ test("owner directory: deny staff, cross-property edits, privilege escalation an
   await send(403,input);
   commercialActive=true;
   await send(400,{...input,role:"owner"});
+  for(const access of [{job:"owner",rights:["orders"]},{job:"manager",rights:["settings.manage"]},
+    {job:"cashier",rights:["collect"]},{job:"kitchen",rights:[]}]){
+    await send(400,{action:"edit",displayName:input.displayName,department:input.department,access},"2");
+  }
   await send(400,{...input,tenant_id:tenantId});
   await send(403,{...reset,ownerPin:"0000"},"2");
   await send(404,reset,"3");

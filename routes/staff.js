@@ -900,6 +900,7 @@ function buildStaffUserResponse(staffAccess, features = null) {
     displayName: staffAccess.display_name || "Staff",
     role,
     isManager: isStaffManagerRole(role),
+    ...(staffAccess.access ? {access:staffAccess.access} : {}),
     kdsRole,
     features: normalizeHotelFeatureConfig(features || {}, staffAccess.hotel_slug)
   };
@@ -2568,7 +2569,7 @@ function buildStaffCombinedBusinessReport({ hotelSlug, period, foodReport, roomR
 }
 
 function canStaffViewOrderFinancials(req = {}) {
-  return Boolean(req.staffCanViewManagerData || req.staffUser?.isManager);
+  return Boolean(req.staffCanViewManagerData || req.staffUser?.isManager || req.staffUser?.access?.rights.includes("bill"));
 }
 
 function getStaffOrderAdditionPolicy(order = {}) {
@@ -2798,6 +2799,12 @@ function isValidStaffKdsOrderId(orderId = "") {
 }
 
 function canStaffPerformKdsTransition(req, nextStatus = "") {
+  if (req.staffUser?.access) {
+    const target = String(nextStatus).trim().toLowerCase();
+    const right = STAFF_KDS_KITCHEN_TARGETS.includes(target) ? "prepare" :
+      STAFF_KDS_EXPO_TARGETS.includes(target) ? "serve" : null;
+    return !!right && req.staffUser.access.rights.includes(right);
+  }
   const target = normalizeStatusValue(nextStatus);
   if (env.authRbacEnforcementEnabled) {
     if (STAFF_KDS_KITCHEN_TARGETS.includes(target)) {
@@ -3172,6 +3179,7 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
           message:"Business access is suspended or awaiting approval."});
       }
       featureConfig = features;
+      matchedStaffAccess.access = require("../utils/staff-jobs").profile(session.principal);
       token = session.accessToken;
       accessExpiresAt = session.accessExpiresAt.toISOString();
       setRefreshCookie(res, PRINCIPAL_HOTEL_STAFF, session.refreshCredential);
@@ -3556,8 +3564,8 @@ router.get("/kds/orders", requireStaffAuth, requireStaffFoodModule, async (req, 
       refreshAfterMs: STAFF_KDS_REFRESH_AFTER_MS,
       capabilities: {
         role: req.staffKdsRole || "general",
-        canPrepare: isStaffKdsRoleAllowed(req.staffKdsRole, ["kitchen"]),
-        canServe: isStaffKdsRoleAllowed(req.staffKdsRole, ["expo"]),
+        canPrepare: canStaffPerformKdsTransition(req, "preparing"),
+        canServe: canStaffPerformKdsTransition(req, "served"),
         canManage: req.staffCanViewManagerData === true
       },
       count: kdsOrders.length,
@@ -5368,7 +5376,22 @@ router.patch("/orders/:id/status", requireStaffAuth, requireStaffFoodModule, asy
   }
 });
 
-router.patch("/orders/:id/mark-billed", requireStaffAuth, requireStaffManagerAccess, requireStaffFoodModule, async (req, res) => {
+// A delegated restaurant cashier may not settle a room folio from POS.
+async function requireStandaloneFoodCharge(req,res,next) {
+  if (req.staffRole === "owner") return next();
+  try {
+    const {data,error}=await supabase.from("orders")
+      .select("room_service_charge_to_room").eq("hotel_slug",req.staffHotelSlug)
+      .eq("id",req.params.id).maybeSingle();
+    if(error) throw error;
+    if(!data) return res.status(404).json({success:false,message:"Order not found."});
+    if(data.room_service_charge_to_room) return res.status(403).json({success:false,message:"Settle this order at room checkout."});
+    return next();
+  } catch {
+    return res.status(503).json({success:false,message:"Unable to verify food billing scope."});
+  }
+}
+router.patch("/orders/:id/mark-billed", requireStaffAuth, requireStaffManagerAccess, requireStaffFoodModule, requireStandaloneFoodCharge, async (req, res) => {
   try {
     const hotelSlug = String(req.staffHotelSlug || "").trim();
     const orderId = String(req.params.id || "").trim();
@@ -5544,7 +5567,7 @@ router.patch("/orders/:id/mark-billed", requireStaffAuth, requireStaffManagerAcc
   }
 });
 
-router.patch("/orders/:id/mark-paid", requireStaffAuth, requireStaffManagerAccess, requireStaffFoodModule, async (req, res) => {
+router.patch("/orders/:id/mark-paid", requireStaffAuth, requireStaffManagerAccess, requireStaffFoodModule, requireStandaloneFoodCharge, async (req, res) => {
   try {
     const hotelSlug = String(req.staffHotelSlug || "").trim();
     const orderId = String(req.params.id || "").trim();
@@ -5683,7 +5706,7 @@ router.patch("/orders/:id/mark-paid", requireStaffAuth, requireStaffManagerAcces
   }
 });
 
-router.patch("/orders/:id/mark-family-billed", requireStaffAuth, requireStaffManagerAccess, requireStaffFoodModule, async (req, res) => {
+router.patch("/orders/:id/mark-family-billed", requireStaffAuth, requireStaffManagerAccess, requireStaffFoodModule, requireStandaloneFoodCharge, async (req, res) => {
   try {
     const hotelSlug = String(req.staffHotelSlug || "").trim();
     const orderId = String(req.params.id || "").trim();
@@ -5798,7 +5821,7 @@ router.patch("/orders/:id/mark-family-billed", requireStaffAuth, requireStaffMan
   }
 });
 
-router.patch("/orders/:id/mark-family-paid", requireStaffAuth, requireStaffManagerAccess, requireStaffFoodModule, async (req, res) => {
+router.patch("/orders/:id/mark-family-paid", requireStaffAuth, requireStaffManagerAccess, requireStaffFoodModule, requireStandaloneFoodCharge, async (req, res) => {
   try {
     const hotelSlug = String(req.staffHotelSlug || "").trim();
     const orderId = String(req.params.id || "").trim();

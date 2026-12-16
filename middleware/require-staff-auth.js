@@ -73,6 +73,7 @@ function attachStaffCompatibilityFields(req, principal, decoded) {
     displayName: principal.display_name || "Staff",
     role,
     isManager,
+    access: require("../utils/staff-jobs").profile(principal),
     kdsRole
   });
   req.staffHotelSlug = hotelSlug;
@@ -127,6 +128,7 @@ async function requireStaffAuth(req, res, next) {
     }
     const decoded = verifyStaffToken(token);
     const normalizedRole = normalizeStaffRole(decoded.role);
+    if (normalizedRole !== "owner") throw new Error("A current staff session is required");
     const normalizedKdsRole = normalizeStaffKdsRole(decoded.kdsRole, normalizedRole);
     req.staffUser = {
       ...decoded,
@@ -150,7 +152,8 @@ async function requireStaffAuth(req, res, next) {
 }
 
 function requireStaffManagerAccess(req, res, next) {
-  if (req.staffCanViewManagerData || req.staffUser?.isManager) {
+  if (req.staffCanViewManagerData || req.staffUser?.isManager ||
+      ["bill","collect","reports","stays","reservations"].includes(req.staffTask)) {
     return next();
   }
   return res.status(403).json({

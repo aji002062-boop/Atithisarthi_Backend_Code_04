@@ -9,10 +9,15 @@ const { requireStaffAuth, requireStaffManagerAccess } = require("../middleware/r
 const { withTenantTransaction } = require("../utils/tenant-database");
 const { getTenantRequestScope } = require("../utils/tenant-request-context");
 
+const jobs = require("../utils/staff-jobs");
+const access = z.object({
+  job:z.enum(Object.keys(jobs.presets)),
+  rights:z.array(z.enum(Object.keys(jobs.tasks))).min(1).max(Object.keys(jobs.tasks).length)
+}).strict().refine(value=>jobs.valid(value.job,value.rights));
 const fields = {
   displayName: z.string().trim().min(2).max(80).regex(/^[^\u0000-\u001f\u007f<>]+$/),
   department: z.enum(["general","front_desk","restaurant","kitchen","housekeeping"]),
-  kitchenRole: z.enum(["general","kitchen","expo","manager"])
+  access
 };
 const proof = z.string().regex(/^[0-9]{4,80}$/);
 const create = z.object({...fields, ownerPin:proof}).strict();
@@ -23,18 +28,22 @@ const update = z.discriminatedUnion("action", [
   // Reactivation also rotates the PIN. Never reinstate a departed employee's credential.
   z.object({action:z.literal("activate"), ownerPin:proof}).strict()
 ]);
-const columns = `id::text, display_name as "displayName", role, kds_role as "kitchenRole",
+const columns = `access_profile,id::text, display_name as "displayName", role, kds_role as "kitchenRole",
   coalesce(department,'general') as department, is_active as active, last_login_at as "lastLogin"`;
 const scope = "tenant_id=$1 and property_id=$2 and hotel_slug=$3";
 const deny = (status,message) => ({status,body:{success:false,message}});
 const ok = (data,status=200) => ({status,body:{success:true,...data}});
 
+function present(row) {
+  const {access_profile,...member}=row;
+  return {...member,access:jobs.profile(row)};
+}
 async function manage(client, identity, input, id) {
   const keys=[identity.tenantId,identity.propertyId,identity.slug];
   if (!input) {
     const {rows}=await client.query(`select ${columns} from public.hotel_staff_access where ${scope}
       order by role='owner' desc,is_active desc,display_name,id`, keys);
-    return ok({members:rows,limit:identity.limit});
+    return ok({members:rows.map(present),limit:identity.limit,presets:jobs.presets,tasks:jobs.tasks});
   }
 
   // Serialize team changes for this owner and recheck the manager in the scoped transaction.
@@ -58,23 +67,24 @@ async function manage(client, identity, input, id) {
   const issue = !id || ["reset","activate"].includes(input.action);
   const pin = issue ? String(randomInt(100000000000,1000000000000)) : null;
   const digest = pin ? await bcrypt.hash(pin,12) : null;
+  const assignment=input.access && [input.displayName,input.department,jobs.legacyRole(input.access.rights),JSON.stringify(input.access)];
   let result;
   if (!id) {
     result=await client.query(`insert into public.hotel_staff_access
-      (tenant_id,property_id,hotel_slug,role,display_name,department,kds_role,pin_hash,is_active)
-      values ($1,$2,$3,'staff',$4,$5,$6,$7,true) returning ${columns}`,
-      [...keys,input.displayName,input.department,input.kitchenRole,digest]);
+      (tenant_id,property_id,hotel_slug,role,display_name,department,kds_role,access_profile,pin_hash,is_active)
+      values ($1,$2,$3,'staff',$4,$5,$6,$7::jsonb,$8,true) returning ${columns}`,
+      [...keys,...assignment,digest]);
   } else {
-    const statement = input.action==="edit" ? "display_name=$5,department=$6,kds_role=$7"
+    const statement = input.action==="edit" ? "display_name=$5,department=$6,kds_role=$7,access_profile=$8::jsonb"
       : input.action==="deactivate" ? "is_active=false"
       : input.action==="activate" ? "pin_hash=$5,is_active=true" : "pin_hash=$5";
-    const args = input.action==="edit" ? [input.displayName,input.department,input.kitchenRole]
+    const args = input.action==="edit" ? assignment
       : input.action==="deactivate" ? [] : [digest];
     result=await client.query(`update public.hotel_staff_access set ${statement},updated_at=clock_timestamp()
       where ${scope} and id=$4 and role='staff' returning ${columns}`,[...keys,id,...args]);
   }
   if (result.rowCount!==1) throw new Error("Account write was not confirmed");
-  return ok({member:result.rows[0],...(pin?{issuedPin:pin}:{})},id?200:201);
+  return ok({member:present(result.rows[0]),...(pin?{issuedPin:pin}:{})},id?200:201);
 }
 
 function buildTeamRouter({auth=requireStaffAuth,transaction=withTenantTransaction}={}) {
@@ -98,7 +108,7 @@ function buildTeamRouter({auth=requireStaffAuth,transaction=withTenantTransactio
     const id=req.params.id;
     if (id && (!/^[1-9][0-9]{0,18}$/.test(id)||BigInt(id)>9223372036854775807n)) return res.sendStatus(404);
     const parsed=req.method==="GET" ? null : (id?update:create).safeParse(req.body);
-    if (parsed && !parsed.success) return res.status(400).json(deny(400,"Check the name, department, role and PIN confirmation.").body);
+    if (parsed && !parsed.success) return res.status(400).json(deny(400,"Check the name, department, permissions and PIN. Refresh this page if you still see Kitchen role.").body);
     try {
       const context=getTenantRequestScope(req);
       const p=req.authPrincipal;

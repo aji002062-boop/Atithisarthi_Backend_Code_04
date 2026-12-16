@@ -26,6 +26,7 @@ function buildStaffSessionUser(staffUser = {}, features = null) {
     role,
     isManager: isStaffManagerRole(role),
     kdsRole,
+    ...(staffUser.access ? {access:staffUser.access} : {}),
     features: normalizeHotelFeatureConfig(
       features || staffUser.features || {},
       hotelSlug

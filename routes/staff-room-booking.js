@@ -1392,10 +1392,13 @@ router.post("/bookings", validateBody(staffRoomBookingCreateSchema), async (req,
       });
     }
 
-    const advancePolicy = await fetchRoomAdvancePolicy({
+    const advancePolicy = {...await fetchRoomAdvancePolicy({
       supabaseClient: supabase,
       hotelSlug
-    });
+    })};
+    if (req.staffUser?.access && !req.staffUser.access.rights.includes("advance")) {
+      advancePolicy.allowStaffAdvance = false;
+    }
     const advancePlan = buildRoomAdvancePlan({
       body: { advanceOption, advanceAmount, advancePayments, paymentMethod },
       totalAmount: totals.totalAmount,
@@ -1738,7 +1741,7 @@ router.patch(
       res.json({
         success: true,
         message: "Room booking status updated",
-        booking: data
+        booking: isStaffManager(req) ? data : buildStaffBookingDetailResponse(data,false)
       });
     } catch (error) {
       console.error("Staff room booking status update error:", error);
@@ -1836,7 +1839,7 @@ router.get("/bookings/:id", async (req, res) => {
       financialsVisible: canViewFinancial,
       permissions: {
         canViewFinancials: canViewFinancial,
-        canManageBooking: canViewFinancial,
+        canManageBooking: canViewFinancial || req.staffUser?.access?.rights.includes("stays") === true,
         canViewGuestContact: true,
         canViewIdentityProof: canViewFinancial
       },

@@ -124,7 +124,14 @@ function isNotificationCardAllowed(cardKey = "", context = {}) {
 
   if (cardKey === "qr-orders" && context.canUseQr === false) return false;
   if ((!definition.feature || cardKey.startsWith("website-")) && context.canUseWebsite === false) return false;
-  if (definition.managerOnly && context.isManager !== true) {
+  if (context.rights) {
+    const allowed = definition.view === "orders"
+      ? ["orders","prepare","serve"].some(key=>context.rights.includes(key))
+      : context.rights.includes(definition.view);
+    if (!allowed) return false;
+  }
+  if (definition.managerOnly && context.isManager !== true &&
+      !(definition.view==="reservations" && context.rights?.includes("reservations"))) {
     return false;
   }
 

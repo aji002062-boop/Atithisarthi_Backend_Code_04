@@ -98,22 +98,10 @@ function getEffectivePermissions(principal = {}) {
   if (principal.principal_type !== "hotel_staff") return new Set();
 
   const role = String(principal.role || "").trim().toLowerCase();
-  const kdsRole = String(principal.kds_role || "").trim().toLowerCase();
   if (!['owner', 'staff'].includes(role)) return new Set();
 
-  const grants = new Set(STAFF_BASE);
-  if (role === "owner") {
-    OWNER_ONLY.forEach((permission) => grants.add(permission));
-    grants.add(PERMISSIONS.KDS_PREPARE);
-    grants.add(PERMISSIONS.KDS_SERVE);
-    return grants;
-  }
-  if (["general", "kitchen", "manager"].includes(kdsRole)) {
-    grants.add(PERMISSIONS.KDS_PREPARE);
-  }
-  if (["general", "expo", "manager"].includes(kdsRole)) {
-    grants.add(PERMISSIONS.KDS_SERVE);
-  }
+  if (role === "staff") return require("./staff-jobs").grants(principal);
+  const grants = new Set([...STAFF_BASE, ...OWNER_ONLY, PERMISSIONS.KDS_PREPARE, PERMISSIONS.KDS_SERVE]);
   return grants;
 }
 
