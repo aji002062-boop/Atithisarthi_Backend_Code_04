@@ -1,4 +1,8 @@
 "use strict";
+process.env.NODE_ENV="test";
+process.env.SUPABASE_URL="https://staff-operations.invalid";
+process.env.SUPABASE_SERVICE_ROLE_KEY=require("node:crypto").randomBytes(32).toString("hex");
+process.env.JWT_SECRET=require("node:crypto").randomBytes(32).toString("hex");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {parseCommand} = require("../saas/protocol");

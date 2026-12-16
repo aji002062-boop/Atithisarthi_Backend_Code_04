@@ -294,7 +294,7 @@ test("database hook source covers password, PIN, disable, role, tenant, and dele
 
 test("staff middleware attaches current canonical context and rejects boundary or tenant substitution", async () => {
   const login = await loginStaff();
-  const req = { headers: { authorization: `Bearer ${login.accessToken}` } };
+  const req = { method: "GET", originalUrl: "/api/staff/me", headers: { authorization: `Bearer ${login.accessToken}` } };
   const response = {
     statusCode: 200,
     status(code) { this.statusCode = code; return this; },

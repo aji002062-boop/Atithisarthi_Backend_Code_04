@@ -4195,7 +4195,9 @@ router.post("/orders", requireStaffAuth, requireStaffFoodModule, validateBody(st
       throw new Error("TASK6_ORDER_ATOMIC_RESULT_INVALID");
     }
 
-    const staffRead = getOrderCreatedByStaffMap(supabase,[data]);
+    const creator = atomicResult.created === true && atomicResult.idempotent !== true
+      ? req.authPrincipal : null;
+    const staffRead = getOrderCreatedByStaffMap(supabase, [data], creator);
     if (atomicResult.created === true) {
       req.publishCommittedOrderChange(data.id, staffRead.then(staffById => ({order:data,staffById}), () => ({})));
     }

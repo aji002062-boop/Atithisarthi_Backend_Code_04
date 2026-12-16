@@ -56,7 +56,23 @@ function buildResolvedStaffUserResponse(staffAccess = {}) {
   };
 }
 
-async function getOrderCreatedByStaffMap(supabase, orders = []) {
+async function getOrderCreatedByStaffMap(supabase, orders = [], creator = null) {
+  // A newly committed ticket can use the creator already resolved by session
+  // validation. Never reuse this information across requests or for a list.
+  const order = orders?.length === 1 ? orders[0] : null;
+  const id = normalizeOrderCreatedByStaffId(order?.created_by_staff_id);
+  if (id && creator?.principal_type === "hotel_staff" && creator.session_id &&
+      creator.tenant_id && creator.property_id && creator.hotel_slug &&
+      creator.role && creator.display_name &&
+      String(id) === String(order.created_by_staff_id) &&
+      String(id) === String(creator.principal_id) && order.hotel_slug === creator.hotel_slug &&
+      (order.tenant_id == null || order.tenant_id === creator.tenant_id) &&
+      (order.property_id == null || String(order.property_id) === String(creator.property_id))) {
+    return new Map([[String(id), buildResolvedStaffUserResponse({
+      id, hotel_slug: creator.hotel_slug, display_name: creator.display_name, role: creator.role
+    })]]);
+  }
+
   const staffIds = [...new Set(
     (orders || [])
       .map((order) => normalizeOrderCreatedByStaffId(order?.created_by_staff_id))

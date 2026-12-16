@@ -115,3 +115,21 @@ test("checkout never reveals guest proof on a delegated bill or changes the orig
   assert.equal(result.total,100);
   assert.equal(projectCheckoutBill({staffRole:"owner"},bill).guest.maskedId,"fixture");
 });
+
+test("new ticket attribution reuses only the matched, scoped staff principal and exposes no session fields",async()=>{
+  const {getOrderCreatedByStaffMap}=require("../utils/order-staff-attribution");
+  const principal={principal_type:"hotel_staff",principal_id:"9",session_id:"session",tenant_id:"a",property_id:"4",
+    hotel_slug:"grand",role:"staff",display_name:"Test waiter"};
+  const saved={hotel_slug:"grand",tenant_id:"a",property_id:4,created_by_staff_id:9};
+  const map=await getOrderCreatedByStaffMap(null,[saved],principal);
+  assert.deepEqual(map.get("9"),{id:"9",hotelSlug:"grand",displayName:"Test waiter",role:"staff",isManager:false});
+  let reads=0;
+  const db={from(table){assert.equal(table,"hotel_staff_access");return {select:()=>({in:()=>{reads++;return {data:[]}}})}}};
+  for (const override of [{hotel_slug:"other"},{tenant_id:"b"},{property_id:5},{created_by_staff_id:10}]) {
+    assert.equal((await getOrderCreatedByStaffMap(db,[{...saved,...override}],principal)).size,0);
+  }
+  await getOrderCreatedByStaffMap(db,[saved,saved],principal);
+  await getOrderCreatedByStaffMap(db,[saved]);
+  await getOrderCreatedByStaffMap(db,[saved],{...principal,session_id:null});
+  assert.equal(reads,7);
+});
