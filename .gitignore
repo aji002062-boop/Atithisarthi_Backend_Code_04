@@ -27,5 +27,6 @@ Thumbs.db
 .dev.vars.*
 .wrangler/
 .railway/
+supabase/.temp/
 *.zip
 coverage/
