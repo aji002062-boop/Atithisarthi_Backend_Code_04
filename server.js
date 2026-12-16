@@ -387,16 +387,7 @@ const globalLimiter = rateLimit({
   skip: (req) => String(req.originalUrl || req.url || "").startsWith("/api/staff")
 });
 
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    message: "Too many login attempts. Please try again later."
-  }
-});
+const { createStaffLoginLimiter } = require("./middleware/staff-login-limit");
 
 function getStaffRateLimitKey(req) {
   const authHeader = String(req.headers.authorization || "").trim();
@@ -561,7 +552,7 @@ app.use("/api/public", publicRoute);
 app.use("/api/public/qr", publicQrRoute);
 app.use("/api/public/assistant", publicAssistantRoute);
 app.use("/api/auth", authRoute);
-app.use("/api/staff/login", authLimiter);
+app.use("/api/staff/login", createStaffLoginLimiter());
 app.use("/api/staff", staffReadLimiter, staffMutationLimiter);
 app.use("/api/staff/team", require("./routes/staff-team").buildTeamRouter());
 app.use("/api/staff/notifications", staffNotificationsRoute);
