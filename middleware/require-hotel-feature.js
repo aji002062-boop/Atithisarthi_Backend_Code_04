@@ -10,6 +10,10 @@ function getDefaultSupabaseClient() {
   return require("../utils/supabase").supabase;
 }
 
+const foodRead = require("../utils/staff-food-read").createStaffFoodRead(
+  slug => fetchHotelFeatureConfig(getDefaultSupabaseClient(), slug)
+);
+
 function resolveStaffHotelSlug(req = {}) {
   return normalizeHotelSlug(req.staffHotelSlug || req.staffUser?.hotelSlug);
 }
@@ -59,10 +63,9 @@ function requireHotelFeature(
     }
 
     try {
-      const featureConfig = await fetchHotelFeatureConfig(
-        supabaseClient || getDefaultSupabaseClient(),
-        hotelSlug
-      );
+      const featureConfig = featureKey === "food" && resolveHotelSlug === resolveStaffHotelSlug && !supabaseClient
+        ? await foodRead.read(req, hotelSlug)
+        : await fetchHotelFeatureConfig(supabaseClient || getDefaultSupabaseClient(), hotelSlug);
       req.hotelFeatureConfig = featureConfig;
 
       if (!isHotelFeatureEnabled(featureConfig, featureKey)) {
@@ -111,6 +114,7 @@ async function ensureHotelFeatureEnabled(
 }
 
 module.exports = {
+  startStaffFoodRead: foodRead.start,
   requireHotelFeature,
   ensureHotelFeatureEnabled,
   resolveStaffHotelSlug,

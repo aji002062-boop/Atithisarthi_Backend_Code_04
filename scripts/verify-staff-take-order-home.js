@@ -35,9 +35,13 @@ function main() {
   requirePattern(html, /id="staffTakeOrderTableWorkspace"[\s\S]*id="staffTakeOrderDetailPanel"[\s\S]*id="staffTakeOrderDetailCloseBtn"[\s\S]*id="staffTakeOrderDetailContent"/m, "same-page selected order detail panel");
   requirePattern(script, /async function openStaffOrderFromTableActivity[\s\S]*selectedTableOrderId = normalizedOrderId[\s\S]*loadSelectedStaffTableOrder\(\)/m, "same-page open existing order action");
   requirePattern(script, /function closeStaffTableOrderDetail[\s\S]*tableActivityScrollTop[\s\S]*data-staff-open-table-order/m, "table context restoration");
-  requirePattern(script, /async function checkStaffTableOrderAvailability[\s\S]*\/orders\/active-table\?/m, "pre-submit table availability check");
-  requirePattern(script, /Checking table availability[\s\S]*checkStaffTableOrderAvailability\(tableNumber\)[\s\S]*showStaffTableOrderConflict\(availability\.activeOrder/m, "availability conflict before create");
-  requirePattern(script, /isStaffTableOrderConflictError\(error\)[\s\S]*showStaffTableOrderConflict\(error\.responseData\?\.activeOrder/m, "atomic create conflict fallback");
+  const create = script.slice(script.indexOf("async function handleStaffTableOrderSubmit("), script.indexOf("function setStaffOrdersLoading("));
+  if (create.includes("/orders/active-table") || create.includes("checkStaffTableOrderAvailability")) {
+    throw new Error("A separate availability lookup delays order submission");
+  }
+  requirePattern(create, /setStaffTableOrderSubmitBusy\(true\)[\s\S]*staffFetchJson\([^\n]*\/orders[^\n]*\{[\s\S]*method: "POST"[\s\S]*"Idempotency-Key": idempotencyKey/m, "idempotent order submission");
+  requirePattern(staffRoute, /executeTask6OrderAtomic\([\s\S]*ORDER_CREATION_SCOPES\.STAFF_TABLE[\s\S]*status\(409\)[\s\S]*code: "TABLE_HAS_ACTIVE_ORDER"[\s\S]*activeOrder:/m, "atomic table conflict response");
+  requirePattern(create, /isStaffTableOrderConflictError\(error\)[\s\S]*showStaffTableOrderConflict\(error\.responseData\?\.activeOrder/m, "offer to open the existing order on conflict");
   requirePattern(script, /tableOrderOpenExistingButton\.addEventListener\("click"[\s\S]*openStaffOrderFromTableActivity\(orderId\)/m, "authorized open existing order control");
   requirePattern(script, /function syncStaffTakeOrderProgress\(\)[\s\S]*getStaffTableOrderCartEntries\(\)[\s\S]*currentStep[\s\S]*aria-current[\s\S]*data-staff-take-order-progress-status/m, "state-driven accessible progress");
   requirePattern(script, /tableOrderForm\.addEventListener\("input"[\s\S]*syncStaffTakeOrderProgress\(\)/m, "live progress updates");

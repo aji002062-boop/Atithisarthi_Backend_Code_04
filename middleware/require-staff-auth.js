@@ -20,6 +20,7 @@ const { enforceRoutePermission, resolveRoutePermission } = require("./enforce-ro
 const { createStaffEntitlementGuard, requirements, operationForRequest } = require("../saas/entitlements");
 const enforceCommercialAccess = createStaffEntitlementGuard();
 const { readSaasConfig } = require("../saas/config");
+const { startStaffFoodRead } = require("./require-hotel-feature");
 const { readStaffAccess } = require("../utils/tenant-database");
 
 // Bind the fresh SQL decision to exactly this request and policy. The
@@ -28,6 +29,7 @@ async function checkCurrentAccess(req, res, decoded) {
   const permission = resolveRoutePermission(req.method, req.originalUrl || req.url);
   const [capability] = requirements(req, permission);
   const operation = operationForRequest(req);
+  startStaffFoodRead(req, decoded);
   const {principal, decision} = await readStaffAccess(decoded, capability, operation);
   if (principal.status !== "active") {
     throw Object.assign(new Error("Inactive staff session"), {
