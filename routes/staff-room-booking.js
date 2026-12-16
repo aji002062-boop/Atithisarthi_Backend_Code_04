@@ -1712,7 +1712,7 @@ router.patch(
           return res.status(409).json({
             success: false,
             code: "ROOM_NOT_READY_FOR_CHECK_IN",
-            message: "This room is not operationally ready for check-in"
+            message: operationalStatus === "cleaning" ? "Complete housekeeping for this room before check-in." : "This room is not operationally ready for check-in"
           });
         }
       }
@@ -1724,6 +1724,11 @@ router.patch(
         .eq("hotel_slug", hotelSlug)
         .select()
         .maybeSingle();
+
+      if (["ROOM_CLEANING_REQUIRED","ROOM_MAINTENANCE_CONFLICT"].includes(error?.message)) {
+        return res.status(409).json({success:false,code:error.message,message:error.message === "ROOM_CLEANING_REQUIRED"
+          ? "Complete housekeeping for this room before check-in." : "This stay overlaps a maintenance block."});
+      }
 
       if (error) {
         if (isRoomBookingOverlapError(error)) {

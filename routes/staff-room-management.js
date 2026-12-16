@@ -223,6 +223,11 @@ async function ensureReferences(hotelSlug, { floorId, roomTypeId, roomId, bookin
 function handleKnown(res, error) {
   const message = String(error?.message || "");
   const conflictMessages = {
+    ROOM_MAINTENANCE_CONFLICT: "The extra nights overlap a maintenance block. Choose an earlier checkout date or a different room.",
+    ROOM_CLEANING_REQUIRED: "Complete the room cleaning task before moving a guest.",
+    TARGET_ROOM_UNAVAILABLE: "Choose a clean room that is in service.",
+    ACTIVE_STAY_REQUIRED: "Room shifts require a checked-in guest.",
+    NEW_CHECKOUT_MUST_BE_LATER: "Select a date after the current checkout.",
     ROOM_PRICE_PERIOD_CONFLICT: "This room has an active or confirmed booking affected by the price change. Schedule a non-conflicting future rate instead.",
     ROOM_TYPE_PRICE_PERIOD_CONFLICT: "This room type has an active or confirmed booking affected by the price change. Schedule a non-conflicting future rate instead.",
     ROOM_RATE_PLAN_OVERLAP: "Another active rate plan overlaps this room, room type, and effective period.",
@@ -319,12 +324,14 @@ router.get("/daily", async (req, res) => {
   try {
     const hotelSlug = scope(req);
     const today = new Date().toISOString().slice(0, 10);
+    const roomColumns = "id,room_number,title,floor,floor_id,room_type_id,status,is_active" +
+      (req.staffRole === "owner" ? ",base_price,discount_price" : "");
     const [roomsResult, arrivalsResult, departuresResult, activeResult, housekeepingResult, maintenanceResult] = await Promise.all([
-      supabase.from("rooms").select("id,room_number,title,floor,floor_id,room_type_id,status,is_active").eq("hotel_slug", hotelSlug).order("room_number"),
+      supabase.from("rooms").select(roomColumns).eq("hotel_slug", hotelSlug).order("room_number"),
       supabase.from("room_bookings").select("id,room_id,guest_name,check_in_date,check_out_date,booking_status,booking_source").eq("hotel_slug", hotelSlug).eq("check_in_date", today).in("booking_status", ["pending", "confirmed"]),
       supabase.from("room_bookings").select("id,room_id,guest_name,check_in_date,check_out_date,booking_status").eq("hotel_slug", hotelSlug).eq("check_out_date", today).eq("booking_status", "checked_in"),
       supabase.from("room_bookings").select("id,room_id,guest_name,check_in_date,check_out_date,booking_status").eq("hotel_slug", hotelSlug).eq("booking_status", "checked_in"),
-      supabase.from("room_housekeeping_tasks").select("id,room_id,status,priority,assigned_to,notes,created_at,updated_at").eq("hotel_slug", hotelSlug).in("status", ["dirty", "cleaning", "clean"]).order("created_at", { ascending: false }).limit(100),
+      supabase.from("room_housekeeping_tasks").select("id,room_id,booking_id,status,priority,assigned_to,notes,created_at,updated_at").eq("hotel_slug", hotelSlug).in("status", ["dirty", "cleaning", "clean"]).order("status", { ascending: false }).order("created_at", { ascending: false }).limit(100),
       supabase.from("room_maintenance").select("id,room_id,maintenance_type,priority,description,start_at,end_at,status,assigned_to").eq("hotel_slug", hotelSlug).in("status", ["open", "in_progress"]).order("start_at").limit(100)
     ]);
     const firstError = [roomsResult, arrivalsResult, departuresResult, activeResult, housekeepingResult, maintenanceResult].find((result) => result.error)?.error;
@@ -335,7 +342,7 @@ router.get("/daily", async (req, res) => {
       arrivals: (arrivalsResult.data || []).length, departures: (departuresResult.data || []).length,
       currentGuests: (activeResult.data || []).length,
       pendingConfirmations: (arrivalsResult.data || []).filter((booking) => booking.booking_status === "pending").length,
-      housekeeping: (housekeepingResult.data || []).length, maintenance: (maintenanceResult.data || []).length
+      housekeeping: (housekeepingResult.data || []).filter(t => t.status !== "clean").length, maintenance: (maintenanceResult.data || []).length
     }, rooms, arrivals: arrivalsResult.data || [], departures: departuresResult.data || [],
       currentStays: activeResult.data || [], housekeeping: housekeepingResult.data || [], maintenance: maintenanceResult.data || [] });
   } catch (error) {
