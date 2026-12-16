@@ -619,7 +619,9 @@ class TenantRpcBuilder {
           }
           return payload;
         },
-        { readOnly: false }
+        this.transactionRunner === withTenantTransaction &&
+        ["task6_create_order_atomic","add_staff_items_to_active_order","task7d_add_staff_round_with_intent"].includes(this.name)
+          ? {readOnly:false, orderSetup:true} : {readOnly:false}
       );
       if (bookingAdvance || staffRound) return { data: result, error: null, count: 1 };
       const rows = Array.isArray(result?.rows) ? result.rows : [];

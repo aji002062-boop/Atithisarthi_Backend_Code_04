@@ -238,13 +238,20 @@ router.get("/stream", requireStaffAuth, async (req, res, next) => {
       const local=process.env.SERVEHOTELS_CONNECTED_LOCAL==="true" ? require("../saas/private-owner") : null;
       const supervised=local?.isSession(req.authSession.session_id);
       if (!supervised && req.query?.kitchen === "1" && context.canUseFood && req.staffKdsRole === "kitchen") {
-        context.readKitchenChange = id => require("./staff").readLiveKitchenChange(req, id);
+        context.readKitchenChange = (id, projection) => require("./staff").readLiveKitchenChange(req, id, projection);
       }
       context.stillAuthorized=async () => {
         const claims=verifyAccessToken(req.headers.authorization.slice(7).trim());
-        const current=supervised
-          ? (await local.validate(req,claims)).sub.contract.capabilities
-          : (await require("../saas/entitlements").loginAccess(req.authPrincipal)).capabilities;
+        let current;
+        if (supervised) current = (await local.validate(req,claims)).sub.contract.capabilities;
+        else {
+          const {principal, decision} = await require("../utils/tenant-database")
+            .readStaffAccess(claims, "continuity", "read");
+          if (principal.status !== "active" || String(principal.version) !== String(req.authSession.version) ||
+              !decision?.allowed || !decision.managed) return false;
+          require("../utils/auth-session").assertAccessPrincipalBinding(claims, principal);
+          current = decision.capabilities;
+        }
         return !!current && ["pos","pms","website","qr_ordering"].every(key=>current[key]===req.staffPlan.capabilities[key]);
       };
     }

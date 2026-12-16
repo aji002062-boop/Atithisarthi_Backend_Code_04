@@ -48,12 +48,12 @@ function publishNotificationEvent(notificationEvent = {}) {
 
 // Normal subscribers receive invalidations only. The order ID is internal
 // until a kitchen subscriber completes a fresh, scoped KDS read.
-function publishOrderChange(hotelScope, orderId) {
+function publishOrderChange(hotelScope, orderId, projection) {
   return deliver({ eventId: require("node:crypto").randomUUID(), hotelScope,
-    cardKey: "staff-orders", eventType: "order_changed" }, orderId);
+    cardKey: "staff-orders", eventType: "order_changed" }, orderId, projection);
 }
 
-function deliver(event, orderId) {
+function deliver(event, orderId, projection) {
   if (!event.eventId || !event.hotelScope || !event.cardKey) return 0;
   let delivered = 0;
   subscribers.forEach((subscriber) => {
@@ -68,7 +68,7 @@ function deliver(event, orderId) {
         if (subscribers.has(subscriber)) subscriber.response.end();
       };
       const read = subscriber.context.readKitchenChange;
-      const change = orderId && read ? Promise.resolve().then(() => read(orderId)).catch(() => null) : null;
+      const change = orderId && read ? Promise.resolve().then(() => read(orderId, projection)).catch(() => null) : null;
       Promise.all([subscriber.context.stillAuthorized(),change]).then(([current,kitchen]) => {
         if (!current) return close();
         if (!subscribers.has(subscriber)) return;

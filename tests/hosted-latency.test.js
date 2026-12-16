@@ -58,3 +58,24 @@ test("media errors and oversized assets retain the original",async()=>{
     assert.equal(await mobileOffer(payload,"demo",origin,fetcher),payload);
   }
 });
+
+test("order scope must be verified before any application query, including on reused connections", async()=>{
+  const {runTenantTransaction}=require("../utils/tenant-database");
+  const tenantId=randomUUID(),propertyId="9007199254740993";
+  let seen=0,wrong=false;
+  const sql=[];
+  const pool={connect:async()=>({release(){},query:async text=>{
+    sql.push(text);
+    if(text.startsWith("BEGIN"))return [{},{},{rows:[{rolname:"app_tenant_runtime",rolcanlogin:true,rolsuper:false,rolbypassrls:false}]},
+      {rows:[{tenant_id:tenantId,property_id:wrong?"22":propertyId}]}];
+  }})};
+  const run=()=>runTenantTransaction(pool,{tenantId,propertyId},()=>{seen++;},{readOnly:false,orderSetup:true,statementTimeoutMs:1000});
+  await run();
+  assert.equal(sql.length,2);
+  assert(sql[0].includes(propertyId) && sql[0].includes(tenantId));
+  assert.equal(sql[1],"COMMIT");
+  wrong=true;
+  await assert.rejects(run,{code:"TENANT_CONTEXT_INVALID"});
+  assert.equal(sql.at(-1),"ROLLBACK");
+  assert.equal(seen,1);
+});

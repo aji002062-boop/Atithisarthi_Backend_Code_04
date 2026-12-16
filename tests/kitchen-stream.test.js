@@ -35,3 +35,24 @@ test("only opted-in current kitchen sessions receive the fresh projection", asyn
     assert.equal(raw[0].orderId,undefined);
   }
 });
+
+test("a committed projection stays internal and denied or unrelated streams never receive its tickets",async t=>{
+  const projection={tenantId:"internal",getTickets:()=>[{id:"79"}]};
+  const connect=(hotelSlug,stillAuthorized,readKitchenChange)=>{
+    const rows=[],request=new EventEmitter();
+    const response={write(line){if(line.includes("order_changed"))rows.push(JSON.parse(line.split("data: ")[1]));},end(){request.emit("close");}};
+    t.after(subscribeToNotificationEvents({request,response,context:{hotelSlug,canUseFood:true,stillAuthorized,readKitchenChange}}));
+    return rows;
+  };
+  const read=async(orderId,source)=>({orderId,tickets:source.getTickets()});
+  const kds=connect("one",async()=>true,read);
+  const regular=connect("one",async()=>true);
+  const denied=connect("one",async()=>false,read);
+  const other=connect("two",async()=>true,read);
+  publishOrderChange("one","79",projection);
+  await new Promise(done=>setImmediate(done));
+  assert.deepEqual(kds[0].kitchen.tickets,[{id:"79"}]);
+  assert.equal(denied.length+other.length,0);
+  assert.equal(regular[0].kitchen,undefined);
+  assert(!JSON.stringify([kds,regular]).includes("internal"));
+});

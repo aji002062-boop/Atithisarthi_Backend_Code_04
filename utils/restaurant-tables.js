@@ -41,7 +41,7 @@ function tableResponse(row = {}) {
   };
 }
 
-async function resolveTableForOrder({ hotelSlug = "", restaurantTableId = "", tableNumber = "", enforceTableMaster = false } = {}) {
+async function resolveTableForOrder({ hotelSlug = "", restaurantTableId = "", tableNumber = "", enforceTableMaster = false, orderingSettings = null } = {}) {
   const scopedHotel = normalizeTableText(hotelSlug, 120);
   const requestedCode = normalizeTableCode(tableNumber);
   const requestedId = String(restaurantTableId || "").trim();
@@ -49,17 +49,20 @@ async function resolveTableForOrder({ hotelSlug = "", restaurantTableId = "", ta
 
   let query = supabase.from("restaurant_tables").select("*").eq("hotel_slug", scopedHotel);
   if (requestedId) query = query.eq("id", requestedId);
-  const result = await query;
+  // Staff may supply the pending settings decision. The table read is
+  // independent, but its result is never interpreted before policy arrives.
+  const [result, settings] = await Promise.all([query, orderingSettings]);
+  const masterRequired = settings ? settings.enforceTableMaster : enforceTableMaster;
   const error = result.error;
   const rows = Array.isArray(result.data) ? result.data : result.data ? [result.data] : [];
   const data = requestedId
     ? rows[0] || null
     : rows.find((row) => tableKey(row.table_code) === tableKey(requestedCode)) || null;
 
-  if (error && isMissingTableMasterSchema(error) && !enforceTableMaster) return { ok: true, legacy: true, table: null, restaurantTableId: null, tableNumber: requestedCode };
+  if (error && isMissingTableMasterSchema(error) && !masterRequired) return { ok: true, legacy: true, table: null, restaurantTableId: null, tableNumber: requestedCode };
   if (error && isMissingTableMasterSchema(error)) return { ok: false, status: 503, code: "TABLE_MASTER_NOT_INITIALIZED", message: "Restaurant table setup is not initialized yet." };
   if (error) throw error;
-  if (!data && !enforceTableMaster && !requestedId) return { ok: true, legacy: true, table: null, restaurantTableId: null, tableNumber: requestedCode };
+  if (!data && !masterRequired && !requestedId) return { ok: true, legacy: true, table: null, restaurantTableId: null, tableNumber: requestedCode };
   if (!data) return { ok: false, status: 400, code: "TABLE_NOT_CONFIGURED", message: "The selected table is not configured for this hotel. Please select a valid table." };
 
   const table = tableResponse(data);

@@ -170,8 +170,9 @@ async function runTenantTransaction(
 
   try {
     transactionStarted = true;
-    await beginRestrictedTransaction(client, options.readOnly, statementTimeoutMs);
-    await client.query(
+    const orderScope = options.orderSetup === true && options.readOnly === false ? scope : null;
+    await beginRestrictedTransaction(client, options.readOnly, statementTimeoutMs, orderScope);
+    if (!orderScope) await client.query(
       "SELECT set_config('app.tenant_id', $1, true), set_config('app.property_id', $2, true)",
       [
         scope.tenantId,
@@ -222,18 +223,25 @@ async function runTenantTransaction(
   }
 }
 
-// pg's simple-query protocol returns one Result per statement. Group only the
-// fixed setup commands. Tenant IDs and application input remain bound parameters.
-// Check current_user for every transaction, even on a reused pool connection.
-async function beginRestrictedTransaction(client, readOnly, timeout) {
+// Keep order RPC arguments bound. For this setup batch the scope comes
+// exclusively from normalizeTenantContext (canonical UUID and decimal ID).
+// Check current_user on every transaction before running application work.
+async function beginRestrictedTransaction(client, readOnly, timeout, orderScope = null) {
   if (!Number.isSafeInteger(timeout) || timeout < 1) {
     throw createConfigError("TENANT_DATABASE_TIMEOUT_INVALID", "Invalid database deadline");
   }
   const begin = readOnly === true ? "BEGIN READ ONLY" : "BEGIN";
+  const context = orderScope ?
+    `; SELECT set_config('app.tenant_id','${orderScope.tenantId}',true) AS tenant_id, ` +
+    `set_config('app.property_id','${orderScope.propertyId}',true) AS property_id` : "";
   const results = await client.query(
     `${begin}; SET LOCAL statement_timeout = '${timeout}ms'; ` +
-    "SELECT rolname, rolcanlogin, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user"
+    "SELECT rolname, rolcanlogin, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user" + context
   );
+  if (orderScope && (results[3]?.rows?.[0]?.tenant_id !== orderScope.tenantId ||
+      results[3]?.rows?.[0]?.property_id !== orderScope.propertyId)) {
+    throw createConfigError("TENANT_CONTEXT_INVALID","Order scope was not established");
+  }
   const identity = results[2]?.rows?.[0];
 
   if (
