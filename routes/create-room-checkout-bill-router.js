@@ -17,6 +17,7 @@ const {
 const {
   getBillFormat,
   getCheckoutBill,
+  projectCheckoutBill,
   isMissingBillSchemaError,
   reprintCheckoutBill,
   resetBillFormat,
@@ -328,7 +329,7 @@ function createRoomCheckoutBillRouter({
       return res.json({
         success: true,
         hotelSlug,
-        bill: result.bill,
+        bill: projectCheckoutBill(req, result.bill),
         summary: result.summary,
         snapshot: result.snapshot
       });
@@ -367,7 +368,7 @@ function createRoomCheckoutBillRouter({
         return res.json({
           success: true,
           message: "Original checkout bill prepared for reprint",
-          bill
+          bill: projectCheckoutBill(req, bill)
         });
       } catch (error) {
         return handleRouteError(res, error, "Checkout bill reprint error");

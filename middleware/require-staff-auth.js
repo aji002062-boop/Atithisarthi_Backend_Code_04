@@ -1,5 +1,6 @@
 "use strict";
 
+const { hasDeskRight } = require("../utils/staff-jobs");
 const { env } = require("../config/env");
 const {
   verifyStaffToken,
@@ -153,6 +154,7 @@ async function requireStaffAuth(req, res, next) {
 
 function requireStaffManagerAccess(req, res, next) {
   if (req.staffCanViewManagerData || req.staffUser?.isManager ||
+      (["roomCheckout","roomPay"].includes(req.staffTask) && hasDeskRight(req, req.staffTask)) ||
       ["bill","collect","reports","stays","reservations"].includes(req.staffTask)) {
     return next();
   }

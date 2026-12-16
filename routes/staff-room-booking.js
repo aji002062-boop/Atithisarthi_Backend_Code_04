@@ -250,6 +250,8 @@ function getPaymentStatusFromAmounts({ advancePaid = 0, totalAmount = 0 }) {
   return "partial";
 }
 
+const { hasDeskRight } = require("../utils/staff-jobs");
+
 function isStaffManager(req = {}) {
   return !!(req.staffCanViewManagerData || req.staffUser?.isManager);
 }
@@ -310,7 +312,7 @@ const ROOM_BOOKING_SUMMARY_SELECT = [
   "rooms!room_bookings_room_id_fkey!inner(id,hotel_slug,room_number,title,room_type_id,floor)"
 ].join(",");
 
-function buildStaffBookingDetailResponse(booking = {}, canViewFinancial = false) {
+function buildStaffBookingDetailResponse(booking = {}, canViewFinancial = false, owner = canViewFinancial) {
   const response = {
     id: booking.id,
     room_id: booking.room_id,
@@ -336,24 +338,28 @@ function buildStaffBookingDetailResponse(booking = {}, canViewFinancial = false)
     version: booking.updated_at || booking.created_at || ""
   };
 
-  if (canViewFinancial) {
+  if (owner) {
     Object.assign(response, {
       guest_id_proof: booking.guest_id_proof || "",
       guest_company_name: booking.guest_company_name || "",
       guest_gstin: booking.guest_gstin || "",
       guest_place_of_supply: booking.guest_place_of_supply || "",
+      rate_plan_id: booking.rate_plan_id || null,
+      pricing_snapshot: booking.pricing_snapshot || {},
+      tax_rule_id: booking.tax_rule_id || null,
+      tax_snapshot: booking.tax_snapshot || {},
+      pricing_version: booking.pricing_version || null
+    });
+  }
+  if (canViewFinancial) {
+    Object.assign(response, {
       room_price: Number(booking.room_price || 0),
       tax_amount: Number(booking.tax_amount || 0),
       discount_amount: Number(booking.discount_amount || 0),
       total_amount: Number(booking.total_amount || 0),
       advance_paid: Number(booking.advance_paid || 0),
       balance_amount: Number(booking.balance_amount || 0),
-      payment_status: booking.payment_status,
-      rate_plan_id: booking.rate_plan_id || null,
-      pricing_snapshot: booking.pricing_snapshot || {},
-      tax_rule_id: booking.tax_rule_id || null,
-      tax_snapshot: booking.tax_snapshot || {},
-      pricing_version: booking.pricing_version || null
+      payment_status: booking.payment_status
     });
   }
 
@@ -1795,7 +1801,10 @@ router.get("/bookings/:id", async (req, res) => {
 
     if (roomError) throw roomError;
 
-    const canViewFinancial = isStaffManager(req);
+    const owner = isStaffManager(req);
+    const canCollectRoomPayment = owner || hasDeskRight(req, "roomPay");
+    const canCheckoutRoom = owner || hasDeskRight(req, "roomCheckout");
+    const canViewFinancial = canCollectRoomPayment || canCheckoutRoom;
     let payments = [];
     let refunds = [];
     let auditRows = [];
@@ -1807,13 +1816,13 @@ router.get("/bookings/:id", async (req, res) => {
           .eq("hotel_slug", hotelSlug)
           .eq("booking_id", booking.id)
           .order("created_at", { ascending: false }),
-        supabase
+        !owner ? {} : supabase
           .from("room_booking_refunds")
           .select("id,amount,payment_method,status,transaction_id,reason,created_at")
           .eq("hotel_slug", hotelSlug)
           .eq("booking_id", booking.id)
           .order("created_at", { ascending: false }),
-        supabase
+        !owner ? {} : supabase
           .from("room_operation_audit")
           .select("id,actor_role,action,reason,created_at")
           .eq("hotel_slug", hotelSlug)
@@ -1839,13 +1848,15 @@ router.get("/bookings/:id", async (req, res) => {
       financialsVisible: canViewFinancial,
       permissions: {
         canViewFinancials: canViewFinancial,
-        canManageBooking: canViewFinancial || req.staffUser?.access?.rights.includes("stays") === true,
+        canCollectRoomPayment,
+        canCheckoutRoom,
+        canManageBooking: owner || req.staffUser?.access?.rights.includes("stays") === true,
         canViewGuestContact: true,
-        canViewIdentityProof: canViewFinancial
+        canViewIdentityProof: owner
       },
       version: booking.updated_at || booking.created_at || "",
-      room: room ? buildStaffRoomDetailResponse(room, canViewFinancial) : null,
-      booking: buildStaffBookingDetailResponse(booking, canViewFinancial),
+      room: room ? buildStaffRoomDetailResponse(room, owner) : null,
+      booking: buildStaffBookingDetailResponse(booking, canViewFinancial, owner),
       payments,
       refunds,
       activity: buildRoomBookingActivity({ booking, payments, refunds, auditRows })
@@ -2069,6 +2080,15 @@ router.post(
         idempotencyKey || req.get("Idempotency-Key") || "",
         200
       );
+      const delegated = !isStaffManager(req);
+      if (delegated) {
+        if (!idempotencyKey || !["cash","upi","card","bank_transfer","other"].includes(paymentMethod)) {
+          return res.status(400).json({success:false, message:"A payment reference and valid method are required."});
+        }
+        if (["cancelled","checked_out"].includes(currentBooking.booking_status)) {
+          return res.status(409).json({success:false, message:"Cannot collect payment on a closed stay."});
+        }
+      }
       if (paymentStatus === "paid") {
         const actorId = req.staffUser?.sub || req.staffUser?.id || null;
         const { data: atomicResult, error: atomicError } = await mutationDatabase(req).rpc(
@@ -2087,6 +2107,9 @@ router.post(
         );
         const missingRpc = atomicError &&
           ["PGRST202", "42883"].includes(String(atomicError.code || "").toUpperCase());
+        if (delegated && missingRpc) {
+          return res.status(503).json({success:false, message:"Room payment service unavailable."});
+        }
         if (atomicError && !missingRpc) throw atomicError;
         if (!atomicError) {
           const refreshed = await fetchBookingForStaff({ bookingId, hotelSlug });
@@ -2097,7 +2120,7 @@ router.post(
             success: true,
             idempotent: atomicResult?.idempotent === true,
             message: atomicResult?.idempotent ? "Room booking payment already recorded" : "Room booking payment recorded",
-            booking: refreshed.booking,
+            booking: delegated ? buildStaffBookingDetailResponse(refreshed.booking, true, false) : refreshed.booking,
             payment: atomicResult?.payment || null
           });
         }

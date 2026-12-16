@@ -33,5 +33,25 @@ begin
  end;
 end
 $test$;
+begin;
+\ir ../supabase/migrations/20261216080000_receptionist_room_rights.sql
+update public.hotel_staff_access set access_profile='{"job":"receptionist","rights":["rooms","book","advance","stays","service","orders","take","prepare","serve","cancel","bill","collect","support","reservations","reports","roomPay","roomCheckout"]}' where id=2;
+do $test$
+begin
+ begin
+  update public.hotel_staff_access set access_profile='{"job":"waiter","rights":["rooms","roomCheckout"]}' where id=2;
+  raise exception 'wrong job accepted';
+ exception when check_violation then null;
+ end;
+ begin
+  update public.hotel_staff_access set access_profile='{"job":"receptionist","rights":["roomPay"]}' where id=2;
+  raise exception 'missing rooms prerequisite';
+ exception when check_violation then null;
+ end;
+end
+$test$;
+update public.hotel_staff_access set access_profile='{"job":"receptionist","rights":["rooms"]}' where id=2;
+\ir ../scripts/saas/recovery/restore-receptionist-room-rights.sql
+commit;
 \ir ../scripts/saas/recovery/restore-staff-job-permissions.sql
 select public.task4_resolve_auth_principal('hotel_staff',2);

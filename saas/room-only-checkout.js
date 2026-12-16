@@ -1,4 +1,5 @@
 "use strict";
+const { hasDeskRight } = require("../utils/staff-jobs");
 
 // Room-only properties cannot enable combined billing. Reuse the atomic finalizer
 // only when neither the property nor the current contract has a food module.
@@ -11,7 +12,12 @@ function roomOnlyEligible(features, plan) {
 
 function createCheckoutGuard(combinedGuard, atomicEnabled) {
   return async function requireCheckoutAccess(req, res, next) {
-    if (!atomicEnabled() || req.staffRole !== "owner" ||
+    const delegated = req.staffTask === "roomCheckout" && hasDeskRight(req, "roomCheckout");
+    const atomic = atomicEnabled();
+    if (delegated && !atomic) {
+      return res.status(403).json({success:false, code:"ATOMIC_ROOM_CHECKOUT_REQUIRED"});
+    }
+    if (!atomic || (req.staffRole !== "owner" && !delegated) ||
         !roomOnlyEligible(req.hotelFeatureConfig, req.staffPlan)) {
       return combinedGuard(req, res, next);
     }

@@ -29,10 +29,14 @@ test("owner guard uses the existing tenant client and rejects linked orders or f
   assert.equal(await run(),"ok");
   assert.deepEqual(filters,{hotel_slug:"demo",room_booking_id:"57"});
   assert.equal(await run({staffRole:"staff"}),"original");
+  const desk={staffRole:"staff",staffTask:"roomCheckout",
+    staffUser:{access:{job:"receptionist",rights:["rooms","roomCheckout"]}}};
+  assert.equal(await run(desk),"ok");
+  assert.equal(await run(desk,false),403);
   assert.equal(await run({},false),"original");
   assert.equal(await run({staffPlan:null}),"original");
   assert.equal(await run({staffHotelSlug:"other"}),403);
   assert.equal(await run({tenantMutationDatabase:null}),403);
-  result={data:[{id:8}]};assert.equal(await run(),409);
+  result={data:[{id:8}]};assert.equal(await run(),409);assert.equal(await run(desk),409);
   result={error:new Error("offline")};assert.equal(await run(),503);
 });

@@ -12,7 +12,7 @@ const {isNotificationCardAllowed}=require("../utils/notification-card-map");
 function access(job,route,body={},rights=presets[job],restricted=false){
   const [method,path]=route.split(" ");
   const authPrincipal={principal_type:"hotel_staff",role:"staff",access_profile:{job,rights}};
-  const req={authPrincipal,staffRole:"staff",method,originalUrl:"/api/staff/"+path,body};
+  const req={authPrincipal,staffUser:{access:authPrincipal.access_profile},staffRole:"staff",method,originalUrl:"/api/staff/"+path,body};
   const res={status(){return this},json(){return false}};
   const permission=resolveRoutePermission(method,req.originalUrl);
   assert(permission,route);
@@ -24,9 +24,10 @@ for(const [job,rights] of Object.entries(presets)){
     assert(valid(job,rights));
     for(const route of ["GET me","POST logout","GET notifications/summary"])assert(access(job,route));
     for(const route of ["GET team","POST team","PATCH team/2","PUT payment-gateway","POST tables",
-      "POST room-booking/bookings/1/combined-checkout","POST room-booking/bookings/1/refunds",
+      "PUT room-checkout-bill/format","POST room-booking/bookings/1/refunds",
       "PUT food-order-bill/format","PATCH ordering-settings/payment-methods"]) {
-      assert.equal(access(job,route,{},Object.keys(tasks)),false,route);
+      const all=Object.keys(tasks).filter(key=>!tasks[key][2] || tasks[key][2]===job);
+      assert.equal(access(job,route,{},all),false,route);
     }
     for(const [route,right] of Object.entries({"GET orders":"orders","POST orders":"take","POST orders/1/items":"take",
       "GET room-booking/rooms":"rooms","POST room-booking/bookings":"book","POST room-service-orders":"service",
@@ -65,4 +66,52 @@ test("existing employees migrate without new sensitive rights",()=>{
     assert(!p.rights.some(key=>["reports","bill","collect","stays","reservations","cancel"].includes(key)));
   }
   assert.throws(()=>profile({role:"staff",access_profile:{job:"owner",rights:["orders"]}}));
+});
+test("only explicit individual receptionist grants unlock the matching room operations",()=>{
+  for (const job of Object.keys(presets)) {
+    for (const key of ["roomPay","roomCheckout"]) {
+      assert(!presets[job].includes(key));
+      assert(!valid(job,[key]));
+      assert.equal(valid(job,["rooms",key]),job==="receptionist");
+    }
+  }
+  for (const pay of [false,true]) for (const checkout of [false,true]) {
+    const rights=["rooms",...(pay?["roomPay"]:[]),...(checkout?["roomCheckout"]:[])];
+    const permitted=route=>access("receptionist",route,{},rights,true);
+    assert.equal(permitted("POST room-booking/bookings/1/payments"),pay);
+    assert.equal(permitted("POST room-booking/bookings/1/combined-checkout"),checkout);
+    assert.equal(permitted("GET room-checkout-bill/bookings/1"),checkout);
+    assert.equal(permitted("GET room-booking/bookings/1/checkout-summary"),checkout);
+    for(const route of ["PATCH room-booking/bookings/1/status","POST room-booking/bookings/1/refunds",
+      "PATCH orders/1/mark-paid","GET team","GET reports/business","PUT room-checkout-bill/format"]) {
+      assert.equal(permitted(route),false,route);
+    }
+  }
+});
+test("checkout without collection can submit only a validated zero to the atomic finalizer",()=>{
+  const resolve=require("../utils/room-combined-checkout-handler").resolveStaffCombinedCheckoutContext;
+  const rights=["rooms","roomCheckout"];
+  const req={staffTask:"roomCheckout",staffHotelSlug:"demo",staffRole:"staff",
+    staffUser:{sub:"71",access:{job:"receptionist",rights}},validatedBody:{amount:0}};
+  assert.deepEqual(resolve(req),{ok:true,hotelSlug:"demo",actorRole:"staff",actorUserId:"71"});
+  for(const amount of [undefined,null,"0",0.01,100]) {
+    req.validatedBody.amount=amount;
+    assert.equal(resolve(req).status,403);
+  }
+  rights.push("roomPay");
+  assert(resolve(req).ok);
+  assert.equal(resolve({...req,staffPlan:{managed:true,capabilities:{pms:false}}}).status,403);
+  assert.equal(resolve({...req,staffTask:"roomPay"}).status,403);
+  rights.splice(1,1);
+  assert.equal(resolve(req).status,403);
+  assert(resolve({staffRole:"owner",staffCanViewManagerData:true,staffHotelSlug:"demo",validatedBody:{amount:100}}).ok);
+});
+
+test("checkout never reveals guest proof on a delegated bill or changes the original",()=>{
+  const {projectCheckoutBill}=require("../utils/room-checkout-bill");
+  const bill={guest:{name:"Guest",maskedId:"fixture"},total:100};
+  const result=projectCheckoutBill({staffTask:"roomCheckout"},bill);
+  assert.equal(result.guest.maskedId,"");
+  assert.equal(result.total,100);
+  assert.equal(projectCheckoutBill({staffRole:"owner"},bill).guest.maskedId,"fixture");
 });

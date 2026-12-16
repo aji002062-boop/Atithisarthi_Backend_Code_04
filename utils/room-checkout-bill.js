@@ -1125,7 +1125,15 @@ async function reprintCheckoutBill({
   return mapSnapshotBill(data, booking);
 }
 
+// An owner's print settings may include an unmasked ID. Never expose that
+// field through delegated checkout, including reprints of older snapshots.
+function projectCheckoutBill(req, bill) {
+  if (req.staffTask !== "roomCheckout" || !bill?.guest) return bill;
+  return {...bill, guest: {...bill.guest, maskedId: ""}};
+}
+
 module.exports = {
+  projectCheckoutBill,
   buildDefaultBillFormat,
   buildFinalCheckoutSnapshotCandidate,
   buildFormatRow,

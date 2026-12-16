@@ -1,8 +1,9 @@
 "use strict";
+const { hasDeskRight } = require("./staff-jobs");
 
 const { settleRoomCombinedCheckout } = require("./room-combined-checkout");
 const { settleTask6RoomCheckout } = require("./task6-room-checkout-finalizer");
-const { getCheckoutBill, isMissingBillSchemaError } = require("./room-checkout-bill");
+const { getCheckoutBill, isMissingBillSchemaError, projectCheckoutBill } = require("./room-checkout-bill");
 
 const ADMIN_SCOPE_SCHEMA_ERROR_CODES = new Set([
   "42P01",
@@ -27,7 +28,14 @@ function resolveStaffCombinedCheckoutContext(req = {}) {
     req.staffUser?.isManager
   );
 
-  if (!isManager) {
+  const delegated = req.staffTask === "roomCheckout" && hasDeskRight(req, "roomCheckout");
+  // The atomic finalizer independently compares this amount with the locked
+  // room and food balances. A stale or forged zero cannot close an unpaid stay.
+  if (delegated && !hasDeskRight(req, "roomPay") && req.validatedBody?.amount !== 0) {
+    return {ok:false, status:403, code:"room_payment_required",
+      message:"Collect the outstanding balance with room payment access before checkout."};
+  }
+  if (!isManager && !delegated) {
     return {
       ok: false,
       status: 403,
@@ -253,9 +261,8 @@ function createRoomCombinedCheckoutHandler({
           : "Combined checkout completed",
         idempotentReplay: result.idempotentReplay,
         atomicFinalizer: result.atomicFinalizer === true,
-        checkoutBill,
-        receipt: result.receipt,
-        booking: result.booking,
+        checkoutBill: projectCheckoutBill(req, checkoutBill),
+        ...(req.staffTask === "roomCheckout" ? {} : {receipt: result.receipt, booking: result.booking}),
         settledOrderCount: result.settledOrderCount
       });
     } catch (error) {

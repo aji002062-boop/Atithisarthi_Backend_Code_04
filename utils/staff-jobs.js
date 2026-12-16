@@ -7,6 +7,8 @@ const tasks = {
   book: ["Create bookings", "rooms"],
   advance: ["Record an advance at booking (if hotel policy allows)", "book"],
   stays: ["Confirm, check in & cancel stays", "rooms"],
+  roomPay: ["Collect room payments", "rooms", "receptionist"],
+  roomCheckout: ["Check out rooms", "rooms", "receptionist"],
   service: ["Create room service orders", "rooms"],
   orders: ["View food orders"],
   take: ["Take table orders & add items", "orders"],
@@ -30,7 +32,8 @@ const presets = {
 function valid(job, rights) {
   return Object.hasOwn(presets,job) && Array.isArray(rights) && rights.length > 0 &&
     new Set(rights).size === rights.length && rights.every(key => typeof key === "string" &&
-      Object.hasOwn(tasks,key) && (!tasks[key][1] || rights.includes(tasks[key][1])));
+      Object.hasOwn(tasks,key) && (!tasks[key][2] || tasks[key][2] === job) &&
+      (!tasks[key][1] || rights.includes(tasks[key][1])));
 }
 function profile(row) {
   if (row.role !== "staff") return null;
@@ -65,6 +68,10 @@ allow("rooms","GET /room-booking/rooms","GET /room-booking/operations","GET /roo
   "GET /room-booking/bookings","GET /room-booking/bookings/:id","GET /room-management/daily","GET /room-booking/advance-policy");
 allow("book","POST /room-booking/bookings");
 allow("stays","PATCH /room-booking/bookings/:id/status");
+allow("roomPay","POST /room-booking/bookings/:id/payments");
+allow("roomCheckout","GET /room-booking/bookings/:id/checkout-summary",
+  "POST /room-booking/bookings/:id/combined-checkout","GET /room-checkout-bill/bookings/:id",
+  "POST /room-checkout-bill/bookings/:id/reprint","POST /room-checkout-bill/bookings/:id/audit");
 allow("service","POST /room-service-orders");
 allow("orders","GET /orders","GET /orders/table-activity","GET /orders/table-activity/:id","GET /orders/active-table");
 allow("take","POST /orders","POST /orders/:id/items","GET /tables/floor","GET /tables/:id/availability");
@@ -99,4 +106,10 @@ function grants(principal) {
   if (rights.includes("serve")) result.add("kds.serve");
   return result;
 }
-module.exports={tasks,presets,valid,profile,legacyRole,taskFor,allows,grants};
+function hasDeskRight(req, right) {
+  const access = req.staffUser?.access;
+  return req.staffRole === "staff" && access?.job === "receptionist" &&
+    access.rights?.includes("rooms") === true && access.rights.includes(right) &&
+    (!req.staffPlan?.managed || req.staffPlan.capabilities?.pms === true);
+}
+module.exports={hasDeskRight,tasks,presets,valid,profile,legacyRole,taskFor,allows,grants};
