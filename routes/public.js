@@ -58,6 +58,7 @@ const {
 } = require("../utils/menu-categories");
 const router = express.Router();
 const { publicIdentityCacheKey, createCanonicalPublicReadClient } = require("../utils/public-identity-cache");
+const { mobileOffer } = require("../utils/public-offer-image");
 // Content may be cached internally only after fresh canonical admission. An
 // external cache keyed by slug cannot observe tenant/property reassignment.
 const PUBLIC_ROUTE_CACHE_CONTROL = "no-store";
@@ -504,10 +505,13 @@ router.get("/popup-notification/:slug", async (req, res) => {
     const publicClient = createCanonicalPublicReadClient(supabase, hotelAccess);
     const cacheKey = publicIdentityCacheKey("popup-notification", hotelAccess);
     const cachedPayload = getCachedPublicRoutePayload(cacheKey);
+    const present = payload => req.query.preview === "mobile"
+      ? mobileOffer(payload, canonicalSlug, env.supabaseUrl)
+      : payload;
 
     if (cachedPayload) {
       res.set("Cache-Control", PUBLIC_ROUTE_CACHE_CONTROL);
-      return res.json(cachedPayload);
+      return res.json(await present(cachedPayload));
     }
 
     let popupItems;
@@ -538,7 +542,7 @@ router.get("/popup-notification/:slug", async (req, res) => {
 
     setCachedPublicRoutePayload(cacheKey, payload);
     res.set("Cache-Control", PUBLIC_ROUTE_CACHE_CONTROL);
-    res.json(payload);
+    res.json(await present(payload));
   } catch (error) {
     console.error("Public popup notification fetch error:", error);
     res.status(500).json({

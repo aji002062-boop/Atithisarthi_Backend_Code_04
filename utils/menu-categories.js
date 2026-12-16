@@ -160,7 +160,7 @@ async function fetchHotelMenuCategories({ supabase, hotelSlug, consumer = "manag
   if (error) {
     if (!isMissingMenuCategoriesSchemaError(error)) throw error;
     return {
-      categories: sortMenuCategories(buildLegacyCategoriesFromItems(menuItems)).filter((category) =>
+      categories: sortMenuCategories(buildLegacyCategoriesFromItems(await menuItems)).filter((category) =>
         isCategoryEligible(category, consumer)
       ),
       source: "legacy-menu-items"
@@ -174,16 +174,15 @@ async function fetchHotelMenuCategories({ supabase, hotelSlug, consumer = "manag
 }
 
 async function filterEligibleMenuItems({ supabase, hotelSlug, consumer, menuItems = [] }) {
-  const result = await fetchHotelMenuCategories({
-    supabase,
-    hotelSlug,
-    consumer,
-    menuItems
-  });
+  // With a pending item read, start the category lookup in parallel. Only
+  // the legacy fallback needs item data to build its category set.
+  const [rows, result] = await Promise.all([
+    menuItems, fetchHotelMenuCategories({supabase, hotelSlug, consumer, menuItems})
+  ]);
   const eligibleKeys = new Set(
     result.categories.map((category) => normalizeMenuCategoryKey(category.category_key)).filter(Boolean)
   );
-  return (Array.isArray(menuItems) ? menuItems : []).filter((item) =>
+  return (Array.isArray(rows) ? rows : []).filter((item) =>
     eligibleKeys.has(normalizeMenuCategoryKey(item.category))
   );
 }

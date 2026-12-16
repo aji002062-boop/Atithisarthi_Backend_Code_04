@@ -115,7 +115,10 @@ function createCanaryApp(config, { transaction, fetchImpl = fetch, now = Date.no
   app.set("case sensitive routing", true);
 
   const sessions = canarySessions(fetchImpl, work => transaction(work, { readOnly: false }));
-  const store = createSaasStore(work => transaction(work, { readOnly: true }));
+  // This isolated canary is authorized for the overview only. Keep the
+  // main workspace's additional tenant-list read out of this restricted probe.
+  const {execute} = createSaasStore(work => transaction(work, { readOnly: true }));
+  const store = {execute};
   const limiter = rateLimit({ windowMs: 60000, limit: 30, standardHeaders: "draft-8", legacyHeaders: false,
     validate: { xForwardedForHeader: false } });
   const router = createSaasRouter({ config: () => ({ controlPlaneEnabled: now() < config.deadline }), sessions, store, limiter });

@@ -301,6 +301,51 @@ async function runAuthTransaction(pool, work, options = {}) {
   }
 }
 
+// One PostgreSQL simple-query batch for fresh managed staff access. Only
+// canonical signed identifiers and closed server enums are admitted. Body,
+// path, query, PIN and bearer data never enter this batch. pg Pool.query
+// discards the connection on error, including a failed transaction.
+function staffAccessSql(claims, capability, operation, timeout) {
+  const {sid, sub, principal_type} = claims;
+  if (principal_type !== "hotel_staff" || typeof sid !== "string" || !UUID_PATTERN.test(sid) ||
+      typeof sub !== "string" || !/^[1-9][0-9]{0,18}$/.test(sub) ||
+      !["pos","pms","qr_ordering","reporting","website","continuity"].includes(capability) ||
+      !["read","security","create","configure","complete","refund"].includes(operation) ||
+      !Number.isSafeInteger(timeout) || timeout < 1) {
+    throw createConfigError("STAFF_ACCESS_CONTEXT_INVALID","Invalid staff access context");
+  }
+  return `BEGIN; SET LOCAL statement_timeout = '${timeout}ms';
+    WITH checked AS MATERIALIZED (
+      SELECT public.task4_validate_auth_session('${sid}'::uuid,'hotel_staff'::text,${BigInt(sub)}::bigint) AS principal
+      FROM pg_catalog.pg_roles
+      WHERE rolname=current_user AND rolname='app_tenant_runtime'
+        AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
+    )
+    SELECT principal, CASE WHEN principal->>'status'='active' THEN
+      saas_control.can_use((principal->>'session_id')::uuid,(principal->>'version')::bigint,
+        (principal->>'tenant_id')::uuid,(principal->>'property_id')::bigint,
+        '${capability}'::text,'${operation}'::text)
+      END AS decision FROM checked;
+    COMMIT`;
+}
+
+async function readStaffAccess(claims, capability, operation) {
+  const sql = staffAccessSql(claims, capability, operation, getStatementTimeoutMs());
+  const started = performance.now();
+  try {
+    const results = await getTenantPool().query(sql);
+    const row = results[2]?.rows?.[0];
+    if (results[3]?.command !== "COMMIT" || !row?.principal) {
+      throw createConfigError("STAFF_ACCESS_UNVERIFIED","Access check did not complete");
+    }
+    metrics.database({durationMs:performance.now()-started});
+    return row;
+  } catch (error) {
+    metrics.database({durationMs:performance.now()-started, code:error.code || "UNKNOWN"});
+    throw error;
+  }
+}
+
 async function withAuthTransaction(work, options = {}) {
   return runAuthTransaction(getTenantPool(), work, options);
 }
@@ -336,6 +381,8 @@ function getTenantPoolDiagnostics() {
 }
 
 module.exports = {
+  staffAccessSql,
+  readStaffAccess,
   closeTenantPool,
   createRestrictedRuntimePool,
   getTenantPoolDiagnostics,

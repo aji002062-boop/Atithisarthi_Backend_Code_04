@@ -16,25 +16,32 @@ const {
 } = require("../utils/auth-session");
 const { attachTenantRequestContext } = require("../utils/tenant-request-context");
 const { getEffectivePermissions } = require("../utils/permissions");
-const { enforceRoutePermission } = require("./enforce-route-permission");
-const { createStaffEntitlementGuard } = require("../saas/entitlements");
+const { enforceRoutePermission, resolveRoutePermission } = require("./enforce-route-permission");
+const { createStaffEntitlementGuard, requirements, operationForRequest } = require("../saas/entitlements");
 const enforceCommercialAccess = createStaffEntitlementGuard();
 const { readSaasConfig } = require("../saas/config");
-const { createSaasStore } = require("../saas/store");
-const { withAuthTransaction } = require("../utils/tenant-database");
+const { readStaffAccess } = require("../utils/tenant-database");
 
-// Run both authoritative checks on the same restricted connection. Keep
-// downstream business work outside the transaction and only start on COMMIT.
+// Bind the fresh SQL decision to exactly this request and policy. The
+// application still checks token binding, permissions and all required modules.
 async function checkCurrentAccess(req, res, decoded) {
-  return withAuthTransaction(async client => {
-    const transaction = work => work(client);
-    const principal = await validateSession(decoded, {transaction});
-    attachStaffCompatibilityFields(req, principal, decoded);
-    const guard = createStaffEntitlementGuard({store:createSaasStore(transaction)});
-    let granted = false;
-    await enforceRoutePermission(req, res, () => guard(req, res, () => { granted = true; }));
-    return granted;
-  });
+  const permission = resolveRoutePermission(req.method, req.originalUrl || req.url);
+  const [capability] = requirements(req, permission);
+  const operation = operationForRequest(req);
+  const {principal, decision} = await readStaffAccess(decoded, capability, operation);
+  if (principal.status !== "active") {
+    throw Object.assign(new Error("Inactive staff session"), {
+      code: principal.status === "revoked" ? "AUTH_SESSION_REVOKED" : "AUTH_SESSION_INVALID"
+    });
+  }
+  attachStaffCompatibilityFields(req, principal, decoded);
+  const guard = createStaffEntitlementGuard({store:{
+    canUse: (request, feature, action) =>
+      request === req && feature === capability && action === operation ? decision : null
+  }});
+  let granted = false;
+  await enforceRoutePermission(req, res, () => guard(req, res, () => { granted = true; }));
+  return granted;
 }
 
 function bearerToken(req) {

@@ -915,17 +915,19 @@ async function getStaffOrderHotelContext(hotelSlug) {
 }
 
 async function getStaffAvailableMenuItemsById(hotelSlug, itemIds = []) {
-  const { data, error } = await supabase
+  const menuItems = supabase
     .from("menu_items")
     .select("hotel_slug,item_id,name,price,item_type,category")
     .eq("hotel_slug", hotelSlug)
     .eq("is_available", true)
     .eq("is_archived", false)
-    .in("item_id", itemIds);
+    .in("item_id", itemIds)
+    .then(({data,error}) => {
+      if (error) throw error;
+      return data || [];
+    });
 
-  if (error) throw error;
-
-  const eligibleItems = await filterEligibleMenuItems({ supabase, hotelSlug, consumer: "staff", menuItems: data || [] });
+  const eligibleItems = await filterEligibleMenuItems({ supabase, hotelSlug, consumer: "staff", menuItems });
   return new Map(eligibleItems.map((item) => [String(item.item_id), item]));
 }
 
@@ -3997,13 +3999,16 @@ router.post("/orders", requireStaffAuth, requireStaffFoodModule, validateBody(st
       });
     }
 
-    const orderingSettings = await fetchHotelOrderingSettings(hotelSlug);
+    const items = req.validatedBody.items || [];
+    const settings = fetchHotelOrderingSettings(hotelSlug);
+    const price = calculateStaffTableOrderPricing({hotelSlug, items})
+      .then(pricing => ({pricing}), error => ({error}));
+    const orderingSettings = await settings;
 
     if (orderingSettings.staffOrderingEnabled === false) {
       return res.status(403).json(buildStaffOrderingDisabledPayload(orderingSettings));
     }
 
-    const items = req.validatedBody.items || [];
     const [tableResolution, priceResult] = await Promise.all([
       resolveTableForOrder({
         hotelSlug,
@@ -4011,7 +4016,7 @@ router.post("/orders", requireStaffAuth, requireStaffFoodModule, validateBody(st
         tableNumber: normalizeStaffText(req.validatedBody.tableNumber, 80),
         enforceTableMaster: orderingSettings.enforceTableMaster
       }),
-      calculateStaffTableOrderPricing({hotelSlug, items}).then(pricing => ({pricing}), error => ({error}))
+      price
     ]);
 
     if (!tableResolution.ok) {
@@ -4249,18 +4254,17 @@ router.post(
         });
       }
 
-      const orderingSettings = await fetchHotelOrderingSettings(hotelSlug);
+      const requestedItems = req.validatedBody.items || [];
+      const [orderingSettings, current, price] = await Promise.all([
+        fetchHotelOrderingSettings(hotelSlug),
+        supabase.from("orders").select("*").eq("id", orderId).eq("hotel_slug", hotelSlug).maybeSingle(),
+        calculateStaffTableOrderPricing({hotelSlug, items: requestedItems})
+          .then(pricing => ({pricing}), error => ({error}))
+      ]);
       if (orderingSettings.staffOrderingEnabled === false) {
         return res.status(403).json(buildStaffOrderingDisabledPayload(orderingSettings));
       }
-
-      const { data: currentOrder, error: currentOrderError } = await supabase
-        .from("orders")
-        .select("*")
-        .eq("id", orderId)
-        .eq("hotel_slug", hotelSlug)
-        .maybeSingle();
-
+      const {data:currentOrder, error:currentOrderError} = current;
       if (currentOrderError) throw currentOrderError;
       if (!currentOrder) {
         return res.status(404).json({ success: false, code: "ORDER_NOT_FOUND", message: "Order not found for this hotel." });
@@ -4284,8 +4288,8 @@ router.post(
         });
       }
 
-      const requestedItems = req.validatedBody.items || [];
-      const pricing = await calculateStaffTableOrderPricing({ hotelSlug, items: requestedItems });
+      if (price.error) throw price.error;
+      const {pricing} = price;
       if (pricing.error) {
         return res.status(400).json({
           success: false,
@@ -4361,9 +4365,11 @@ router.post(
 
       const updatedOrder = result.order || null;
       if (updatedOrder && !result.duplicate) req.publishCommittedOrderChange(updatedOrder.id);
-      const roundsByOrderId = await fetchStaffOrderRoundsByOrderIds({ hotelSlug, orderIds: [orderId] });
+      const [roundsByOrderId, createdByStaffMap] = await Promise.all([
+        fetchStaffOrderRoundsByOrderIds({ hotelSlug, orderIds: [orderId] }),
+        getOrderCreatedByStaffMap(supabase, [updatedOrder])
+      ]);
       const orderWithRounds = attachStaffOrderRounds([updatedOrder], roundsByOrderId)[0];
-      const createdByStaffMap = await getOrderCreatedByStaffMap(supabase, [updatedOrder]);
       const round = mapStaffOrderRound(result.round || {}, {
         includeFinancials: canStaffViewOrderFinancials(req)
       });
