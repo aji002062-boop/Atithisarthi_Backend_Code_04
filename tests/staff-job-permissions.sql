@@ -15,7 +15,9 @@ create function public.task4_resolve_auth_principal(text,bigint) returns jsonb l
  from public.hotel_staff_access staff_user where id=$2
 $$;
 alter function public.task4_resolve_auth_principal(text,bigint) owner to app_auth_rpc_owner;
+begin;
 \ir ../supabase/migrations/20261216071500_staff_job_permissions.sql
+commit;
 update public.hotel_staff_access set access_profile='{"job":"waiter","rights":["orders","serve"]}' where id=2;
 update public.hotel_staff_access set access_profile='{"job":"waiter","rights":["orders"]}' where id=2;
 update public.hotel_staff_access set access_profile=access_profile where id=2;
