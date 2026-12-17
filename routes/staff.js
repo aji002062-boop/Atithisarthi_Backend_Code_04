@@ -3248,7 +3248,8 @@ router.get(
     if (env.tenantRuntimeStaffMenuEnabled) {
       const tenantResult = await fetchTenantStaffMenuBundle(
         getTenantRequestScope(req),
-        hotelSlug
+        hotelSlug,
+        { readFeatures: req.staffReadFeatures }
       );
       if (!isHotelFeatureEnabled(tenantResult.featureConfig, "food")) {
         return res
@@ -3324,7 +3325,8 @@ router.get(
       const tenantResult =
         await fetchTenantStaffOrderingSettingsBundle(
           getTenantRequestScope(req),
-          hotelSlug
+          hotelSlug,
+          { readFeatures: req.staffReadFeatures }
         );
       if (!isHotelFeatureEnabled(tenantResult.featureConfig, "food")) {
         return res

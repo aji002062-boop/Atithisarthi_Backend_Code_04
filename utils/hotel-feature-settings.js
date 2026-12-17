@@ -172,6 +172,10 @@ async function fetchHotelFeatureConfig(supabaseClient, hotelSlug = "") {
     .maybeSingle();
 
   if (error) throw error;
+  return featureConfigFromRow(data, safeHotelSlug);
+}
+
+function featureConfigFromRow(data, safeHotelSlug) {
   const config = normalizeHotelFeatureConfig(data || {}, safeHotelSlug);
   bookingFlags.set(config, data?.hotel_slug === safeHotelSlug && data.enable_room_booking === true);
   return config;
@@ -212,6 +216,7 @@ module.exports = {
   isMissingHotelFeatureSchemaError,
   fetchHotelFeatureConfig,
   bookingReadEnabled,
+  featureConfigFromRow,
   isHotelFeatureEnabled,
   buildFeatureDisabledPayload
 };

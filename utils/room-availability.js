@@ -37,21 +37,22 @@ async function fetchMaintenanceBlockedRoomIds({
   supabaseClient,
   hotelSlug,
   roomIds = [],
+  allHotelRooms = false,
   checkInDate,
   checkOutDate
 }) {
-  if (!supabaseClient || !hotelSlug || !roomIds.length || !checkInDate || !checkOutDate) {
+  if (!supabaseClient || !hotelSlug || (!allHotelRooms && !roomIds.length) || !checkInDate || !checkOutDate) {
     return new Set();
   }
 
   const startAt = `${checkInDate}T00:00:00.000Z`;
   const endAt = `${checkOutDate}T00:00:00.000Z`;
-  const { data, error } = await supabaseClient
+  let query = supabaseClient
     .from("room_maintenance")
     .select("room_id")
-    .eq("hotel_slug", hotelSlug)
-    .in("room_id", roomIds)
-    .in("status", ["open", "in_progress"])
+    .eq("hotel_slug", hotelSlug);
+  if (!allHotelRooms) query = query.in("room_id", roomIds);
+  const {data, error} = await query.in("status", ["open", "in_progress"])
     .lt("start_at", endAt)
     .or(`end_at.is.null,end_at.gt.${startAt}`);
 

@@ -90,20 +90,23 @@ async function fetchTenantStaffMenuBundle(
         scope.propertyId,
         scope.propertySlug
       ];
-      const featureResult = await client.query(
-        `SELECT to_jsonb(settings) AS payload
-           FROM public.hotel_feature_settings AS settings
-          WHERE settings.tenant_id = $1::uuid
-            AND settings.property_id = $2::bigint
-            AND settings.hotel_slug = $3
-          LIMIT 2`,
-        params
-      );
-      const featureConfig = normalizeHotelFeatureConfig(
-        getSinglePayload(featureResult, "hotel feature settings") || {},
-        scope.propertySlug
-      );
-
+      // Only reuse the current authenticated request's scoped projection.
+      let featureConfig = options.readFeatures;
+      if (!featureConfig || featureConfig.hotelSlug !== scope.propertySlug) {
+        const featureResult = await client.query(
+          `SELECT to_jsonb(settings) AS payload
+             FROM public.hotel_feature_settings AS settings
+            WHERE settings.tenant_id = $1::uuid
+              AND settings.property_id = $2::bigint
+              AND settings.hotel_slug = $3
+            LIMIT 2`,
+          params
+        );
+        featureConfig = normalizeHotelFeatureConfig(
+          getSinglePayload(featureResult, "hotel feature settings") || {},
+          scope.propertySlug
+        );
+      }
       if (featureConfig.canUseFood !== true) {
         return {
           featureConfig,
@@ -116,8 +119,10 @@ async function fetchTenantStaffMenuBundle(
         };
       }
 
-      const menuResult = await client.query(
-        `SELECT ${STAFF_MENU_ITEM_JSON_SQL} AS payload
+      // Keep item and category ordering in their own subqueries. One read
+      // gives a consistent menu snapshot, including when either list is empty.
+      const {rows:[catalog]} = await client.query(
+        `SELECT ARRAY(SELECT ${STAFF_MENU_ITEM_JSON_SQL}
            FROM public.menu_items AS item
           WHERE item.tenant_id = $1::uuid
             AND item.property_id = $2::bigint
@@ -126,24 +131,20 @@ async function fetchTenantStaffMenuBundle(
             AND item.is_archived = false
           ORDER BY item.category ASC,
                    item.sort_order ASC,
-                   item.item_id ASC`,
-        params
-      );
-      const menuItems = getPayloads(menuResult);
-      const categoriesResult = await client.query(
-        `SELECT to_jsonb(category) AS payload
+                   item.item_id ASC) AS items,
+                ARRAY(SELECT to_jsonb(category)
            FROM public.menu_categories AS category
           WHERE category.tenant_id = $1::uuid
             AND category.property_id = $2::bigint
             AND category.hotel_slug = $3
           ORDER BY category.display_order ASC,
                    category.name ASC,
-                   category.id ASC`,
+                   category.id ASC) AS categories`,
         params
       );
-      const categories = sortMenuCategories(
-        getPayloads(categoriesResult)
-      ).filter((category) => isCategoryEligible(category, "staff"));
+      const menuItems = catalog.items;
+      const categories = sortMenuCategories(catalog.categories)
+        .filter(category => isCategoryEligible(category, "staff"));
       const comboItemIds = menuItems
         .filter(
           (item) =>

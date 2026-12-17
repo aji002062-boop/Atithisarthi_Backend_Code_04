@@ -71,19 +71,23 @@ async function fetchTenantStaffOrderingSettingsBundle(
         scope.propertyId,
         scope.propertySlug
       ];
-      const featureResult = await client.query(
-        `SELECT to_jsonb(feature) AS payload
-           FROM public.hotel_feature_settings AS feature
-          WHERE feature.tenant_id = $1::uuid
-            AND feature.property_id = $2::bigint
-            AND feature.hotel_slug = $3
-          LIMIT 2`,
-        params
-      );
-      const featureConfig = normalizeHotelFeatureConfig(
-        getSinglePayload(featureResult, "hotel feature settings") || {},
-        scope.propertySlug
-      );
+      // Only reuse the current authenticated request's scoped projection.
+      let featureConfig = options.readFeatures;
+      if (!featureConfig || featureConfig.hotelSlug !== scope.propertySlug) {
+        const featureResult = await client.query(
+          `SELECT to_jsonb(feature) AS payload
+             FROM public.hotel_feature_settings AS feature
+            WHERE feature.tenant_id = $1::uuid
+              AND feature.property_id = $2::bigint
+              AND feature.hotel_slug = $3
+            LIMIT 2`,
+          params
+        );
+        featureConfig = normalizeHotelFeatureConfig(
+          getSinglePayload(featureResult, "hotel feature settings") || {},
+          scope.propertySlug
+        );
+      }
       if (featureConfig.canUseFood !== true) {
         return {
           featureConfig,

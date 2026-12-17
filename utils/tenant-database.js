@@ -91,6 +91,8 @@ function createRestrictedRuntimePool(connectionString, options = {}) {
     connectionString: databaseUrl.toString(),
     ssl: { ca: getTenantDbCa(), rejectUnauthorized: true },
     max: normalizePositiveInteger(options.max, 10),
+    min: Math.min(options.min || 0, normalizePositiveInteger(options.max, 10)),
+    keepAlive: true,
     idleTimeoutMillis: normalizePositiveInteger(options.idleTimeoutMillis, 30000),
     connectionTimeoutMillis: normalizePositiveInteger(options.connectionTimeoutMillis, 10000),
     allowExitOnIdle: options.allowExitOnIdle === true
@@ -125,6 +127,7 @@ function getTenantPool() {
   if (!tenantPool) {
     tenantPool = createRestrictedRuntimePool(env.tenantDatabaseUrl, {
       max: env.tenantDatabasePoolMax,
+      min: env.authSessionIssuanceEnabled ? 4 : 0,
       idleTimeoutMillis: env.tenantDatabaseIdleTimeoutMs,
       connectionTimeoutMillis: env.tenantDatabaseConnectionTimeoutMs,
       allowExitOnIdle: env.isDevelopment
@@ -132,6 +135,14 @@ function getTenantPool() {
   }
 
   return tenantPool;
+}
+
+// Keep the initial login and dashboard burst within the existing pool limit.
+// The warmup touches no application tables and stores no session data.
+async function prepareStaffPool() {
+  const pool = getTenantPool();
+  await Promise.all(Array.from({length: Math.max(0, pool.options.min - pool.totalCount)},
+    () => pool.query("SELECT 1")));
 }
 
 async function runTenantTransaction(
@@ -313,7 +324,7 @@ async function runAuthTransaction(pool, work, options = {}) {
 // canonical signed identifiers and closed server enums are admitted. Body,
 // path, query, PIN and bearer data never enter this batch. pg Pool.query
 // discards the connection on error, including a failed transaction.
-function staffAccessSql(claims, capability, operation, timeout) {
+function staffAccessSql(claims, capability, operation, timeout, includeFeatures = false) {
   const {sid, sub, principal_type} = claims;
   if (principal_type !== "hotel_staff" || typeof sid !== "string" || !UUID_PATTERN.test(sid) ||
       typeof sub !== "string" || !/^[1-9][0-9]{0,18}$/.test(sub) ||
@@ -322,18 +333,31 @@ function staffAccessSql(claims, capability, operation, timeout) {
       !Number.isSafeInteger(timeout) || timeout < 1) {
     throw createConfigError("STAFF_ACCESS_CONTEXT_INVALID","Invalid staff access context");
   }
+  // Resolve feature flags from this same verified principal only. The CTE
+  // establishes transaction-local RLS context before reading the scoped row.
+  const scope = includeFeatures ? `, scoped AS MATERIALIZED (
+      SELECT principal,
+        CASE WHEN principal->>'status'='active' THEN set_config('app.tenant_id',principal->>'tenant_id',true) END AS tid,
+        CASE WHEN principal->>'status'='active' THEN set_config('app.property_id',principal->>'property_id',true) END AS pid
+      FROM checked
+    )` : "";
+  const projection = includeFeatures ? `, (
+      SELECT to_jsonb(f) FROM public.hotel_feature_settings f
+      WHERE f.tenant_id = scoped.tid::uuid AND f.property_id = scoped.pid::bigint
+        AND f.hotel_slug = scoped.principal->>'hotel_slug'
+    ) AS features FROM scoped` : " FROM checked";
   return `BEGIN; SET LOCAL statement_timeout = '${timeout}ms';
     WITH checked AS MATERIALIZED (
       SELECT public.task4_validate_auth_session('${sid}'::uuid,'hotel_staff'::text,${BigInt(sub)}::bigint) AS principal
       FROM pg_catalog.pg_roles
       WHERE rolname=current_user AND rolname='app_tenant_runtime'
         AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
-    )
+    )${scope}
     SELECT principal, CASE WHEN principal->>'status'='active' THEN
       saas_control.can_use((principal->>'session_id')::uuid,(principal->>'version')::bigint,
         (principal->>'tenant_id')::uuid,(principal->>'property_id')::bigint,
         '${capability}'::text,'${operation}'::text)
-      END AS decision FROM checked;
+      END AS decision${projection};
     COMMIT`;
 }
 
@@ -363,6 +387,54 @@ function authLookupSql(input, timeout) {
     COMMIT`;
 }
 
+// One round trip for the small fixed dashboard reads. Keep filtered searches,
+// proofs and every mutation on the parameterized transaction path.
+function workspaceReadSql(session, command, timeout) {
+  const { session_id: sid, version } = session;
+  if (typeof sid !== "string" || !UUID_PATTERN.test(sid) ||
+      !/^[1-9][0-9]{0,18}$/.test(String(version)) ||
+      !Number.isSafeInteger(timeout) || timeout < 1) {
+    throw createConfigError("WORKSPACE_SESSION_INVALID", "Invalid workspace context");
+  }
+  const args = `'${sid}'::uuid,${BigInt(version)}::bigint`;
+  const runtime = "FROM pg_catalog.pg_roles WHERE rolname=current_user AND rolname='app_tenant_runtime' AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls";
+  const start = `BEGIN; SET LOCAL statement_timeout = '${timeout}ms';`;
+  if (!command) {
+    return `${start}
+      WITH summary AS MATERIALIZED (
+        SELECT saas_control.execute(${args},'overview'::text,'{}'::jsonb,NULL::text,NULL::text) AS value ${runtime}
+      )
+      SELECT value AS overview,
+        saas_control.execute(${args},'tenants.list'::text,'{}'::jsonb,NULL::text,NULL::text) AS list
+      FROM summary; COMMIT`;
+  }
+  const { operation, payload, idempotencyKey: key, stepupToken } = command;
+  if (stepupToken || typeof key !== "string" || !UUID_PATTERN.test(key)) return null;
+  const scoped = ["tenants.get", "usage.get", "readiness.get", "audit.list"].includes(operation);
+  if (scoped) {
+    if (Object.keys(payload).length !== 1 || typeof payload.tenantId !== "string" || !UUID_PATTERN.test(payload.tenantId)) return null;
+  } else if (!["tenants.list","plans.list"].includes(operation) || Object.keys(payload).length) return null;
+  const data = scoped ? `{"tenantId":"${payload.tenantId}"}` : "{}";
+  return `${start} SELECT saas_control.execute(${args},'${operation}'::text,'${data}'::jsonb,'${key}'::text,NULL::text) AS result ${runtime}; COMMIT`;
+}
+
+async function readWorkspace(session, command) {
+  const sql = workspaceReadSql(session, command, getStatementTimeoutMs());
+  if (!sql) return null;
+  const started = performance.now();
+  try {
+    const results = await getTenantPool().query(sql);
+    if (results[3]?.command !== "COMMIT" || results[2]?.rows?.length !== 1) {
+      throw createConfigError("WORKSPACE_UNVERIFIED", "Workspace lookup did not complete");
+    }
+    metrics.database({durationMs:performance.now()-started});
+    return results[2].rows[0];
+  } catch (error) {
+    metrics.database({durationMs:performance.now()-started, code:error.code || "UNKNOWN"});
+    throw error;
+  }
+}
+
 async function readAuthLookup(input) {
   const sql = authLookupSql(input, getStatementTimeoutMs());
   const started = performance.now();
@@ -379,8 +451,8 @@ async function readAuthLookup(input) {
   }
 }
 
-async function readStaffAccess(claims, capability, operation) {
-  const sql = staffAccessSql(claims, capability, operation, getStatementTimeoutMs());
+async function readStaffAccess(claims, capability, operation, includeFeatures = false) {
+  const sql = staffAccessSql(claims, capability, operation, getStatementTimeoutMs(), includeFeatures);
   const started = performance.now();
   try {
     const results = await getTenantPool().query(sql);
@@ -431,6 +503,9 @@ function getTenantPoolDiagnostics() {
 }
 
 module.exports = {
+  readWorkspace,
+  workspaceReadSql,
+  prepareStaffPool,
   authLookupSql,
   readAuthLookup,
   staffAccessSql,

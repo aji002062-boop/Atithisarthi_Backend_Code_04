@@ -9,10 +9,16 @@ function createSaasStore(transaction = require("../utils/tenant-database").withA
     }, { readOnly });
   }
   const identity = req => [req.authSession.session_id, req.authSession.version];
+  const runtime = require("../utils/tenant-database");
+  const direct = transaction === runtime.withAuthTransaction;
+  function workspaceData({overview, list} = {}) {
+    if (!overview || !Array.isArray(list?.tenants)) throw new Error("TASK8_WORKSPACE_UNAVAILABLE");
+    return {...overview, tenants:list.tenants};
+  }
   return Object.freeze({
     // Both operations must pass their original SQL session and grant checks.
     // A denied list fails the whole read. Never reuse a prior tenant projection.
-    workspace: req => transaction(async client => {
+    workspace: req => direct ? runtime.readWorkspace(req.authSession).then(workspaceData) : transaction(async client => {
       const result = await client.query(`
         WITH summary AS MATERIALIZED (
           SELECT saas_control.execute($1::uuid,$2::bigint,'overview'::text,'{}'::jsonb,NULL::text,NULL::text) AS value
@@ -20,11 +26,13 @@ function createSaasStore(transaction = require("../utils/tenant-database").withA
         SELECT value AS overview,
           saas_control.execute($1::uuid,$2::bigint,'tenants.list'::text,'{}'::jsonb,NULL::text,NULL::text) AS list
         FROM summary`, identity(req));
-      const {overview, list} = result.rows?.[0] || {};
-      if (!overview || !Array.isArray(list?.tenants)) throw new Error("TASK8_WORKSPACE_UNAVAILABLE");
-      return {...overview, tenants:list.tenants};
+      return workspaceData(result.rows?.[0]);
     }),
-    execute: (req, command) => {
+    execute: async (req, command) => {
+      if (direct && require("./protocol").READ_OPERATIONS.has(command.operation)) {
+        const row = await runtime.readWorkspace(req.authSession, command);
+        if (row) return row.result ?? null;
+      }
       const parameters = [...identity(req), command.operation, JSON.stringify(command.payload), command.idempotencyKey || null, command.stepupToken || null];
       const sql = "SELECT saas_control.execute($1::uuid,$2::bigint,$3::text,$4::jsonb,$5::text,$6::text) AS result";
       if (!providerContractGuardEnabled || !["subscriptions.assign", "subscriptions.change", "subscriptions.cancel"].includes(command.operation)) return call(sql, parameters);

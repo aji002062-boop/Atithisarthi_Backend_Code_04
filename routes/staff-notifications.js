@@ -136,7 +136,7 @@ function getStaffId(req = {}) {
 
 async function getNotificationPermissionContext(req = {}) {
   const hotelSlug = String(req.staffHotelSlug || "").trim();
-  const featureConfig = require("../saas/entitlements").projectFeatures(await fetchHotelFeatureConfig(supabase, hotelSlug), req.staffPlan);
+  const featureConfig = require("../saas/entitlements").projectFeatures(req.staffReadFeatures || await fetchHotelFeatureConfig(supabase, hotelSlug), req.staffPlan);
 
   return {
     hotelSlug,

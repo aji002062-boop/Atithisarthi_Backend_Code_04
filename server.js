@@ -484,6 +484,9 @@ app.use(
 
       return callback(new Error("Not allowed by CORS"));
     },
+    // Cache only the browser's preflight permission. Each API request still
+    // checks the allowed origin, session and permissions.
+    maxAge: 600,
     credentials: true
   })
 );
@@ -605,6 +608,11 @@ try {
       nodeEnv: env.nodeEnv
     });
     if (connectedLocal) return; // Leave shared background queues to the hosted workers.
+    if (env.tenantRuntimeEnabled && env.authSessionIssuanceEnabled && env.nodeEnv !== "test") {
+      void require("./utils/tenant-database").prepareStaffPool().catch(() =>
+        logger.warn("Staff connection warmup unavailable")
+      );
+    }
     if (env.nodeEnv !== "test" || process.env.TASK8_LOCAL_FIXTURE !== "true") startQrOutboxWorker();
     startPaymentWebhookWorker();
     startPublicNotificationIntentWorker();

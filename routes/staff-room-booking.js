@@ -837,26 +837,20 @@ router.get("/operations", async (req, res) => {
     }
 
     const { checkInDate, checkOutDate } = parsedQuery.values;
-    const { data: rooms, error: roomsError } = await supabase
-      .from("rooms")
-      .select("*")
-      .eq("hotel_slug", hotelSlug)
-      .order("room_number", { ascending: true });
-
-    if (roomsError) throw roomsError;
-
-    const roomIds = (rooms || []).map((room) => room.id);
-    const [bookingResult, maintenanceBlockedRoomIds] = await Promise.all([
-      roomIds.length ? applyActiveBookingOverlapFilter(
-        supabase
-          .from("room_bookings")
+    // Each read is restricted to the same authenticated hotel. Only rows
+    // for a room in this inventory can be included in the board below.
+    const [{data: rooms, error: roomsError}, bookingResult, maintenanceBlockedRoomIds] = await Promise.all([
+      supabase.from("rooms").select("*").eq("hotel_slug", hotelSlug)
+        .order("room_number", {ascending: true}),
+      applyActiveBookingOverlapFilter(
+        supabase.from("room_bookings")
           .select("id,room_id,guest_name,check_in_date,check_out_date,booking_status,payment_status,booking_source,created_at,updated_at")
-          .eq("hotel_slug", hotelSlug)
-          .in("room_id", roomIds),
+          .eq("hotel_slug", hotelSlug).not("room_id", "is", null),
         { checkInDate, checkOutDate }
-      ).order("check_in_date", { ascending: true }) : { data: [] },
-      fetchMaintenanceBlockedRoomIds({supabaseClient:supabase, hotelSlug, roomIds, checkInDate, checkOutDate})
+      ).order("check_in_date", { ascending: true }),
+      fetchMaintenanceBlockedRoomIds({supabaseClient:supabase, hotelSlug, allHotelRooms:true, checkInDate, checkOutDate})
     ]);
+    if (roomsError) throw roomsError;
     if (bookingResult.error) throw bookingResult.error;
     const blockingBookings = bookingResult.data || [];
     const canViewFinancial = isStaffManager(req);

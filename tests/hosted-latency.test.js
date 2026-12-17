@@ -97,3 +97,35 @@ test("auth batches keep the restricted role check and reject unexpected input", 
     assert.throws(()=>authLookupSql(value,4000));
   }
 });
+
+test("workspace batching permits only fixed reads and keeps the original grants", () => {
+  const {workspaceReadSql} = require("../utils/tenant-database");
+  const session = {session_id:randomUUID(),version:"12"};
+  const idempotencyKey=randomUUID(), tenantId=randomUUID();
+  const sql = cmd => workspaceReadSql(session, cmd, 5000);
+  const overview=sql();
+  assert.equal(overview.match(/saas_control[.]execute/g).length,2);
+  assert.match(overview, /rolname=current_user[^]+rolcanlogin AND NOT rolsuper AND NOT rolbypassrls/);
+  for (const operation of ["tenants.list","plans.list","tenants.get","audit.list","usage.get","readiness.get"]) {
+    const payload = ["tenants.list","plans.list"].includes(operation) ? {} : {tenantId};
+    const q = sql({operation,payload,idempotencyKey});
+    assert(q.includes(idempotencyKey) && q.includes(session.session_id) && q.includes(operation));
+    assert(q.endsWith("COMMIT"));
+    if(payload.tenantId) assert(q.includes(tenantId));
+  }
+  const cmd = {operation:"tenants.get",payload:{tenantId},idempotencyKey};
+  for(const change of [{operation:"lifecycle.transition"}, {stepupToken:"proof"}, {payload:{tenantId:"bad"}},
+    {idempotencyKey:"bad"}, {operation:"tenants.list",payload:{search:"abc"}}]) {
+    assert.equal(sql({...cmd,...change}),null);
+  }
+  assert.throws(()=>workspaceReadSql({...session,version:"not-an-id"},cmd,1000));
+  assert.throws(()=>workspaceReadSql({...session,session_id:"bad"},cmd,1000));
+});
+test("staff read projection uses the live principal and all three scope checks", () => {
+  const claims={sid:randomUUID(),sub:"1",principal_type:"hotel_staff"};
+  const sql=staffAccessSql(claims,"pms","read",15000,true);
+  assert.match(sql,/status'='active' THEN set_config\('app.tenant_id',principal->>'tenant_id',true\)/);
+  assert.match(sql,/f.tenant_id = scoped.tid::uuid AND f.property_id = scoped.pid::bigint/);
+  assert.match(sql,/f.hotel_slug = scoped.principal->>'hotel_slug'/);
+  assert(!staffAccessSql(claims,"pms","create",15000).includes("hotel_feature_settings"));
+});

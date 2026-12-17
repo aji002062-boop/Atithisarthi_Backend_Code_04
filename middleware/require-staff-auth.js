@@ -30,14 +30,19 @@ async function checkCurrentAccess(req, res, decoded) {
   const permission = resolveRoutePermission(req.method, req.originalUrl || req.url);
   const [capability] = requirements(req, permission);
   const operation = operationForRequest(req);
-  startStaffFoodRead(req, decoded);
-  const {principal, decision} = await readStaffAccess(decoded, capability, operation);
+  const project = req.method === "GET" && /^\/api\/staff\/(?:orders(?:\/.*)?|menu|ordering-settings|kds\/orders|tables\/floor|support-requests|room-booking\/(?:rooms|operations|bookings|advance-policy|availability)|notifications\/(?:summary|stream))$/.test(String(req.originalUrl || req.url).split("?")[0]);
+  if (!project) startStaffFoodRead(req, decoded);
+  const {principal, decision, features} = await readStaffAccess(decoded, capability, operation, project);
   if (principal.status !== "active") {
     throw Object.assign(new Error("Inactive staff session"), {
       code: principal.status === "revoked" ? "AUTH_SESSION_REVOKED" : "AUTH_SESSION_INVALID"
     });
   }
   attachStaffCompatibilityFields(req, principal, decoded);
+  if (project && features && features.hotel_slug === req.staffHotelSlug &&
+      features.tenant_id === principal.tenant_id && String(features.property_id) === String(principal.property_id)) {
+    req.staffReadFeatures = require("../utils/hotel-feature-settings").featureConfigFromRow(features, req.staffHotelSlug);
+  }
   const guard = createStaffEntitlementGuard({store:{
     canUse: (request, feature, action) =>
       request === req && feature === capability && action === operation ? decision : null

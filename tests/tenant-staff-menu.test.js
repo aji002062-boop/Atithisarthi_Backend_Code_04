@@ -140,13 +140,7 @@ test("tenant staff menu scopes every enabled-food read in one read-only transact
         }
       }]
     },
-    { rows: [{ payload: menuItem }] },
-    {
-      rows: [
-        { payload: visibleCategory },
-        { payload: hiddenCategory }
-      ]
-    }
+    { rows: [{ items: [menuItem], categories: [visibleCategory, hiddenCategory] }] }
   ]);
 
   const result = await fetchTenantStaffMenuBundle(
@@ -168,7 +162,8 @@ test("tenant staff menu scopes every enabled-food read in one read-only transact
     options: { readOnly: true }
   });
   const queries = fake.calls.filter((call) => call.type === "query");
-  assert.equal(queries.length, 3);
+  assert.equal(queries.length, 2);
+  assert.match(queries[1].sql, /item\.tenant_id = \$1::uuid[^]*category\.tenant_id = \$1::uuid/);
   for (const query of queries) {
     assert.deepEqual(query.params, [
       SCOPE.tenantId,
@@ -215,30 +210,10 @@ test("tenant staff menu scopes combo dependencies in the same transaction", asyn
         }
       }]
     },
-    {
-      rows: [{
-        payload: {
-          item_id: "combo-1",
-          item_type: "combo",
-          name: "Combo",
-          price: 100,
-          category: "combos",
-          sort_order: 1
-        }
-      }]
-    },
-    {
-      rows: [{
-        payload: {
-          id: "cat-combos",
-          category_key: "combos",
-          name: "Combos",
-          display_order: 1,
-          is_active: true,
-          staff_enabled: true
-        }
-      }]
-    },
+    { rows: [{
+      items: [{item_id: "combo-1", item_type: "combo", name: "Combo", price: 100, category: "combos", sort_order: 1}],
+      categories: [{id: "cat-combos", category_key: "combos", name: "Combos", display_order: 1, is_active: true, staff_enabled: true}]
+    }] },
     {
       rows: [{
         payload: {
@@ -278,8 +253,8 @@ test("tenant staff menu scopes combo dependencies in the same transaction", asyn
 
   assert.equal(result.comboPresentationMap.size, 1);
   const queries = fake.calls.filter((call) => call.type === "query");
-  assert.equal(queries.length, 6);
-  for (const query of queries.slice(3)) {
+  assert.equal(queries.length, 5);
+  for (const query of queries.slice(2)) {
     assert.equal(query.params[0], SCOPE.tenantId);
     assert.equal(query.params[1], SCOPE.propertyId);
     assert.equal(query.params[2], SCOPE.propertySlug);
