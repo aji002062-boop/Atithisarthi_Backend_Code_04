@@ -3134,18 +3134,14 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
       });
     }
 
-    async function updateLastLogin() {
+    async function updateLegacyLastLogin() {
       const loginAuditDatabase = env.tenantRuntimeWritesEnabled
         ? createTenantMutationClient({
             tenantId: matchedStaffAccess.tenant_id,
             propertyId: matchedStaffAccess.property_id,
             propertySlug: matchedStaffAccess.hotel_slug
-          }, {
-            // Combine only this scoped audit update's transaction setup.
-            transactionRunner: (scope, work, options) =>
-              withTenantTransaction(scope, work, {...options, orderSetup:true})
           })
-        : env.authSessionIssuanceEnabled ? null : supabase;
+        : supabase;
       if (loginAuditDatabase) {
         const loginAuditResult = await loginAuditDatabase
           .from("hotel_staff_access")
@@ -3165,21 +3161,27 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
     let token;
     let accessExpiresAt, plan, featureConfig;
     if (env.authSessionIssuanceEnabled) {
-      // PIN proof is complete. The audit and scoped feature projection are
-      // independent of issuance. Never release a token before authorization.
-      const [issued, features] = await Promise.all([
-        withAuthTransaction(client => issueStaffLogin({
-          principalId: matchedStaffAccess.id,
-          userAgent: req.headers["user-agent"] || "",
-          requestId: req.requestId || null
-        }, work => work(client))),
-        fetchTenantStaffSessionFeatures({
-          tenantId: matchedStaffAccess.tenant_id,
-          propertyId: matchedStaffAccess.property_id,
-          propertySlug: matchedStaffAccess.hotel_slug
-        }, matchedStaffAccess.hotel_slug),
-        updateLastLogin()
-      ]);
+      const scope = {
+        tenantId: matchedStaffAccess.tenant_id,
+        propertyId: matchedStaffAccess.property_id,
+        propertySlug: matchedStaffAccess.hotel_slug
+      };
+      const input = {
+        principalId: matchedStaffAccess.id,
+        userAgent: req.headers["user-agent"] || "",
+        requestId: req.requestId || null
+      };
+      let issued;
+      if (env.tenantRuntimeWritesEnabled) {
+        issued = await withTenantTransaction(scope, client =>
+          issueStaffLogin(input, work => work(client), scope), {readOnly:false, orderSetup:true});
+        featureConfig = normalizeHotelFeatureConfig(issued.session.featureRow || {}, scope.propertySlug);
+      } else {
+        [issued, featureConfig] = await Promise.all([
+          withAuthTransaction(client => issueStaffLogin(input, work => work(client))),
+          fetchTenantStaffSessionFeatures(scope, scope.propertySlug)
+        ]);
+      }
       const {session} = issued;
       plan = issued.decision;
       if (!plan.allowed) {
@@ -3187,13 +3189,12 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
         return res.status(403).json({success:false, code:"TASK8_TENANT_RESTRICTED",
           message:"Business access is suspended or awaiting approval."});
       }
-      featureConfig = features;
       matchedStaffAccess.access = require("../utils/staff-jobs").profile(session.principal);
       token = session.accessToken;
       accessExpiresAt = session.accessExpiresAt.toISOString();
       setRefreshCookie(res, PRINCIPAL_HOTEL_STAFF, session.refreshCredential);
     } else {
-      await updateLastLogin();
+      await updateLegacyLastLogin();
       token = signStaffToken(matchedStaffAccess);
       featureConfig = await fetchHotelFeatureConfig(supabase, matchedStaffAccess.hotel_slug);
     }

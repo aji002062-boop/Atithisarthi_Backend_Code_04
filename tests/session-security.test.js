@@ -367,3 +367,19 @@ test("staff login checks continuity on the issued session and fails closed for a
     assert.equal(auth.verifyAccessToken(result.session.accessToken).sid,result.session.principal.session_id);
   }
 });
+
+test("scoped login uses bound tenant identifiers and requires an active matching audit row", async () => {
+  const scope={tenantId:TENANT_A,propertyId:"7",propertySlug:"hotel-a"};
+  const input={principalType:auth.PRINCIPAL_HOTEL_STAFF,principalId:STAFF_ID};
+  const opts={staffScope:scope, checkStaffAccess:true, transaction:work=>work({query:async (sql,params)=>{
+    assert.deepEqual(params.slice(9),[scope.tenantId,scope.propertyId,scope.propertySlug]);
+    assert(!sql.includes(scope.propertySlug));
+    assert.match(sql,/result->>'principal_id'[^]+result->>'tenant_id'[^]+result->>'property_id'[^]+result->>'hotel_slug'/);
+    assert.match(sql,/UPDATE public.hotel_staff_access[^]+a.is_active=true[^]+JOIN recorded/);
+    assert.match(sql,/f.tenant_id=\$10 AND f.property_id=\$11 AND f.hotel_slug=\$12/);
+    return {rows:[]};
+  }})};
+  await assert.rejects(auth.createSession(input,opts),{code:"AUTH_SESSION_CREATE_FAILED"});
+  await assert.rejects(auth.createSession({...input,principalType:"platform_admin"},opts),
+    {code:"AUTH_PRINCIPAL_TYPE_INVALID"});
+});

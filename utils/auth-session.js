@@ -249,7 +249,7 @@ async function recordSecurityEvent({
   );
 }
 
-async function createSession({ principalType, principalId, userAgent = "", requestId = null }, {transaction = withAuthTransaction, checkStaffAccess = false} = {}) {
+async function createSession({ principalType, principalId, userAgent = "", requestId = null }, {transaction = withAuthTransaction, checkStaffAccess = false, staffScope = null} = {}) {
   assertSessionConfig();
   const type = normalizePrincipalType(principalType);
   const id = normalizePrincipalId(principalId);
@@ -258,7 +258,7 @@ async function createSession({ principalType, principalId, userAgent = "", reque
   const refreshCredential = createRefreshCredential(sessionId, type, id);
   const accessExpiresAt = accessExpiryDate();
   const refreshExpiresAt = refreshExpiryDate();
-  if (checkStaffAccess && type !== PRINCIPAL_HOTEL_STAFF) {
+  if ((checkStaffAccess || staffScope) && type !== PRINCIPAL_HOTEL_STAFF) {
     throw securityError("AUTH_PRINCIPAL_TYPE_INVALID", "Staff access requires a staff session");
   }
   const create = `SELECT public.task4_create_auth_session(
@@ -266,16 +266,38 @@ async function createSession({ principalType, principalId, userAgent = "", reque
   ) AS result`;
   // The mandatory decision uses only the newly issued session. Both
   // functions run on the same restricted transaction, with bound values.
-  const sql = checkStaffAccess ? `WITH issued AS MATERIALIZED (${create})
-    SELECT result, CASE WHEN result->>'status'='created' THEN
+  const decision = checkStaffAccess ? `, CASE WHEN result->>'status'='created' THEN
       saas_control.can_use((result->>'session_id')::uuid,(result->>'version')::bigint,
         (result->>'tenant_id')::uuid,(result->>'property_id')::bigint,
-        'continuity'::text,'read'::text) END AS decision FROM issued` : create;
-  const row = await transaction(async client => (await client.query(sql, [
+        'continuity'::text,'read'::text) END AS decision` : "";
+  const params = [
     sessionId, type, id, refreshFamilyId,
     hashRefreshCredential(refreshCredential), accessExpiresAt,
     refreshExpiresAt, hashUserAgent(userAgent), requestId
-  ])).rows?.[0], {readOnly:false});
+  ];
+  let sql = checkStaffAccess
+    ? `WITH issued AS MATERIALIZED (${create}) SELECT result${decision} FROM issued` : create;
+  if (staffScope) {
+    // On a scoped staff connection, read features and record last login
+    // only if the freshly resolved identity still matches the PIN candidate.
+    params.push(staffScope.tenantId, staffScope.propertyId, staffScope.propertySlug);
+    sql = `WITH issued AS MATERIALIZED (${create}), verified AS MATERIALIZED (
+      SELECT result FROM issued WHERE result->>'status'='created'
+        AND result->>'principal_type'='hotel_staff' AND (result->>'principal_id')::bigint=$3
+        AND (result->>'tenant_id')::uuid=$10::uuid AND (result->>'property_id')::bigint=$11::bigint
+        AND result->>'hotel_slug'=$12::text
+    ), recorded AS (
+      UPDATE public.hotel_staff_access a SET last_login_at=clock_timestamp()
+      FROM verified WHERE a.id=$3 AND a.tenant_id=$10 AND a.property_id=$11
+        AND a.hotel_slug=$12 AND a.is_active=true RETURNING a.id
+    )
+    SELECT result${decision}, (
+      SELECT to_jsonb(f) FROM public.hotel_feature_settings f
+      WHERE f.tenant_id=$10 AND f.property_id=$11 AND f.hotel_slug=$12
+    ) AS features FROM verified JOIN recorded ON recorded.id=$3`;
+  }
+  const row = await transaction(async client => (await client.query(sql, params)).rows?.[0],
+    {readOnly:false});
   const principal = row?.result;
   if (principal?.status !== "created") {
     throw securityError("AUTH_SESSION_CREATE_FAILED", "Authentication session could not be created");
@@ -286,6 +308,7 @@ async function createSession({ principalType, principalId, userAgent = "", reque
     accessExpiresAt,
     refreshExpiresAt,
     ...(checkStaffAccess ? {loginDecision:row.decision} : {}),
+    ...(staffScope ? {featureRow:row.features} : {}),
     principal
   };
 }

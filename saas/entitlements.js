@@ -128,11 +128,11 @@ function validDecision(decision) {
     (decision.managed === true && !!decision.capabilities && typeof decision.commercialActive === "boolean"));
 }
 
-async function issueStaffLogin(input, transaction) {
+async function issueStaffLogin(input, transaction, staffScope = null) {
   const {createSession, PRINCIPAL_HOTEL_STAFF} = require("../utils/auth-session");
   const checkStaffAccess = readSaasConfig().entitlementEnforcementEnabled;
   const session = await createSession({...input, principalType:PRINCIPAL_HOTEL_STAFF},
-    {transaction, checkStaffAccess});
+    {transaction, checkStaffAccess, staffScope});
   const decision = checkStaffAccess ? session.loginDecision : {allowed:true, managed:false};
   return {session, decision:validDecision(decision) ? decision : {allowed:false}};
 }
