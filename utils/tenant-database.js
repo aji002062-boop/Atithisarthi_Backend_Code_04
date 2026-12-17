@@ -111,11 +111,15 @@ function createRestrictedRuntimePool(connectionString, options = {}) {
   return pool;
 }
 
-function runtimePoolLimit(dsn, max) {
+const SHARED_SESSION_LIMIT = 6;
+function isSharedSessionPool(dsn) {
   const url = new URL(dsn);
+  return url.hostname.endsWith(".pooler.supabase.com") && (url.port || "5432") === "5432";
+}
+
+function runtimePoolLimit(dsn, max) {
   const configured = normalizePositiveInteger(max, 10);
-  return url.hostname.endsWith(".pooler.supabase.com") && (url.port || "5432") === "5432"
-    ? Math.min(configured, 8) : configured;
+  return isSharedSessionPool(dsn) ? Math.min(configured, SHARED_SESSION_LIMIT) : configured;
 }
 
 function getTenantPool() {
@@ -136,16 +140,17 @@ function getTenantPool() {
 
   if (!tenantPool) {
     tenantPool = createRestrictedRuntimePool(env.tenantDatabaseUrl, {
-      // The shared session pool rejected connections above the eight
-      // prewarmed slots during dashboard bursts. Queue excess work locally.
+      // Leave headroom for the shared session pool. Queue excess work
+      // locally instead of connecting for every request in a burst.
       max: runtimePoolLimit(env.tenantDatabaseUrl, env.tenantDatabasePoolMax),
       // The owner starts the stream, rooms, notifications and orders
       // together. Keep headroom for worker reads, capped at the same max.
-      min: env.authSessionIssuanceEnabled ? 8 : 0,
+      min: env.authSessionIssuanceEnabled ? (isSharedSessionPool(env.tenantDatabaseUrl) ? SHARED_SESSION_LIMIT : 8) : 0,
       idleTimeoutMillis: env.tenantDatabaseIdleTimeoutMs,
       connectionTimeoutMillis: env.tenantDatabaseConnectionTimeoutMs,
       allowExitOnIdle: env.isDevelopment
     });
+    tenantPool.sharedSessionPool = isSharedSessionPool(env.tenantDatabaseUrl);
   }
 
   return tenantPool;
@@ -174,7 +179,19 @@ async function prepareStaffPool(pool = getTenantPool(), pause = ms => new Promis
     lastFailure = attempts.find(result => result.status === "rejected")?.reason;
     if (!lastFailure && pool.totalCount >= minimum) return;
   }
-  if (lastFailure) throw lastFailure;
+  if (lastFailure) {
+    // After the outgoing release has had time to stop, keep using the
+    // connections that actually opened. A failed prewarm must not cause
+    // every later burst to try the unavailable slots again. This changes
+    // the local pool only, and only for the lifetime of this process.
+    if (pool.sharedSessionPool && ["XX000","53300"].includes(lastFailure.code) &&
+        pool.totalCount > 0 && pool.totalCount < minimum) {
+      pool.options.max = pool.options.min = pool.totalCount;
+      logger.warn("Staff pool limited to available sessions", {maximum:pool.options.max});
+      return;
+    }
+    throw lastFailure;
+  }
 }
 
 async function runTenantTransaction(

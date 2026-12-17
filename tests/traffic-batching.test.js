@@ -6,7 +6,7 @@ const {runtimePoolLimit}=require("../utils/tenant-database");
 
 test("session pool reserves headroom and respects smaller configured limits",()=>{
   const dsn="postgres://runtime@shared.pooler.supabase.com:5432/postgres";
-  assert.equal(runtimePoolLimit(dsn,10),8);
+  assert.equal(runtimePoolLimit(dsn,10),6);
   assert.equal(runtimePoolLimit(dsn,3),3);
   assert.equal(runtimePoolLimit(dsn.replace("5432","6543"),10),10);
   assert.equal(runtimePoolLimit("postgres://localhost:5432/x",12),12);
@@ -122,4 +122,21 @@ test("candidate lookup latency or failure cannot mix simultaneous staff sign-ins
   assert.equal(lookups[0].status,"rejected");
   assert.equal(lookups[1].value,row);
   assert.equal(lookups[2].value,null);
+});
+
+test("persistent shared pool capacity rejection queues reads on live connections only",async()=>{
+  const {prepareStaffPool}=require("../utils/tenant-database");
+  const setup=(sharedSessionPool,code,slots)=>({
+    sharedSessionPool,options:{min:6,max:6},totalCount:slots,idleCount:slots,waitingCount:0,
+    async query(){throw Object.assign(new Error("test fixture"),{code})}
+  });
+  const limited=setup(true,"XX000",4);
+  const waits=[];
+  await prepareStaffPool(limited,async n=>waits.push(n));
+  assert.deepEqual(waits,[3000,7000,12000]);
+  assert.deepEqual(limited.options,{min:4,max:4});
+  for (const pool of [setup(true,"XX000",0),setup(false,"53300",4),setup(true,"42501",4)]) {
+    await assert.rejects(prepareStaffPool(pool,async()=>{}));
+    assert.deepEqual(pool.options,{min:6,max:6});
+  }
 });
