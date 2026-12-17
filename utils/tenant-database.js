@@ -4,6 +4,8 @@ const { Pool } = require("pg");
 const { createReadBatcher } = require("./tenant-read-batch");
 const readBatch = createReadBatcher();
 const accessBatch = createReadBatcher({delay:12});
+const loginBatch = createReadBatcher({delay:8,capacity:4});
+const ticketBatch = createReadBatcher({delay:4,capacity:3});
 const logger = require("./logger");
 const { metrics } = require("./operational-metrics");
 
@@ -723,7 +725,13 @@ async function readAuthLookup(input) {
   const sql = authLookupSql(input, getStatementTimeoutMs());
   const started = performance.now();
   try {
-    const results = await getTenantPool().query(sql);
+    // A burst of staff logins can otherwise occupy every database connection.
+    // Each validated slug gets its own queue. Every caller still runs a
+    // fresh read-only lookup. No PIN, result or digest is cached or reused.
+    const pool = getTenantPool();
+    const results = input.kind === "staff-candidates"
+      ? await loginBatch(pool, input.slug, sql, ["BEGIN","SET","SELECT","COMMIT"])
+      : await pool.query(sql);
     if (results[3]?.command !== "COMMIT" || results[2]?.rows?.length !== 1) {
       throw createConfigError("AUTH_LOOKUP_UNVERIFIED","Restricted authentication lookup did not complete");
     }
@@ -754,10 +762,14 @@ async function readStaffAccess(claims, capability, operation, includeFeatures = 
     // immediately so neither another history nor a small read has to
     // wait for the whole combined response on one database connection.
     const dashboard = includeFeatures && typeof includeFeatures === "object";
-    const results = operation === "read" && (includeFeatures === true || (dashboard && includeFeatures.kind !== "orders"))
-      && claims.tenant_id && claims.property_id
-      ? await accessBatch(getTenantPool(), staffAccessBatchKey(claims), sql,
-          dashboard ? ["BEGIN","SET","SET","SELECT","COMMIT"] : ["BEGIN","SET","SELECT","COMMIT"])
+    // Keep simultaneous live board refreshes off the main dashboard
+    // queue. Each one still revalidates its own principal and permissions.
+    const board = includeFeatures === "active-kitchen" && capability === "pos";
+    const batch = board ? ticketBatch : accessBatch;
+    const smallRead = board || includeFeatures === true || (dashboard && includeFeatures.kind !== "orders");
+    const results = operation === "read" && smallRead && claims.tenant_id && claims.property_id
+      ? await batch(getTenantPool(), staffAccessBatchKey(claims), sql,
+          dashboard || board ? ["BEGIN","SET","SET","SELECT","COMMIT"] : ["BEGIN","SET","SELECT","COMMIT"])
       : await getTenantPool().query(sql);
     // Optional transaction-local tuning adds a SET before the access query.
     const row = results.at(-2)?.rows?.[0];

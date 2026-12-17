@@ -802,7 +802,7 @@ router.get("/rooms", async (req, res) => {
 
     const canViewFinancial = isStaffManager(req);
 
-    res.json({
+    await require("../utils/staff-order-response").sendStaffList(req,res,{
       success: true,
       hotelSlug,
       count: data.length,
@@ -885,7 +885,7 @@ router.get("/operations", async (req, res) => {
       };
     });
 
-    res.json({
+    await require("../utils/staff-order-response").sendStaffList(req,res,{
       success: true,
       hotelSlug,
       checkInDate,
@@ -1226,7 +1226,7 @@ router.get("/bookings", async (req, res) => {
     if (withReceipts) reconcileEmbeddedAdvances(data || []);
     else if (canViewFinancial) await reconcileCheckoutAdvances(supabase, hotelSlug, data || []);
     res.set("Cache-Control", "private, no-store");
-    res.json({
+    await require("../utils/staff-order-response").sendStaffList(req,res,{
       success: true,
       hotelSlug,
       count: (data || []).length,

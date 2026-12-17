@@ -3270,7 +3270,7 @@ router.get(
       comboPresentationMap
     });
     res.set("Cache-Control", "private, no-cache");
-    res.json(payload);
+    await require("../utils/staff-order-response").sendStaffList(req,res,payload);
   } catch (error) {
     console.error("Staff menu fetch error:", error);
     res.status(500).json({
@@ -3636,7 +3636,7 @@ router.get("/kds/orders", requireStaffAuth, requireStaffFoodModule, async (req, 
 
     const kdsOrders = await readKitchenTickets(req, {hotelSlug, limit, includeCancelled, includeServed});
 
-    res.json(kitchenBoardResponse(req,hotelSlug,kdsOrders));
+    await require("../utils/staff-order-response").sendStaffList(req,res,kitchenBoardResponse(req,hotelSlug,kdsOrders));
   } catch (error) {
     console.error("Staff KDS orders fetch error:", error);
     res.status(500).json({

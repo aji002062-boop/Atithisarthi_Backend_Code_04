@@ -308,7 +308,7 @@ router.get("/summary", requireStaffAuth, async (req, res) => {
       ]);
 
     res.set("Cache-Control", "private, no-store");
-    return res.json(buildNotificationSummary(context, events, acknowledgement));
+    await require("../utils/staff-order-response").sendStaffList(req,res,buildNotificationSummary(context, events, acknowledgement));
   } catch (error) {
     console.error("Staff notification summary error:", error);
     return res.status(500).json({
