@@ -139,12 +139,30 @@ function getTenantPool() {
   return tenantPool;
 }
 
-// Keep the initial login and dashboard burst within the existing pool limit.
-// The warmup touches no application tables and stores no session data.
-async function prepareStaffPool() {
-  const pool = getTenantPool();
-  await Promise.all(Array.from({length: Math.max(0, pool.options.min - pool.totalCount)},
-    () => pool.query("SELECT 1")));
+// Railway briefly runs both releases. Leave room for the outgoing service,
+// then fill the remaining slots. Never wait for warmup on a user request.
+async function prepareStaffPool(pool = getTenantPool(), pause = ms => new Promise(resolve => {
+  const timer = setTimeout(resolve, ms);
+  timer.unref();
+})) {
+  const minimum = pool.options.min;
+  if (!minimum) return;
+  let lastFailure;
+  for (const delay of [0, 3000, 7000, 12000]) {
+    if (delay) await pause(delay);
+    if (pool.ending || pool.ended || pool.totalCount >= minimum) return;
+    if (pool.waitingCount > 0) continue;
+    const target = delay ? minimum : Math.min(3, minimum);
+    // Pool.query reuses idle clients first. Reserve those as well, since
+    // requesting only the shortfall would keep reusing the same connections.
+    const active = pool.totalCount - pool.idleCount;
+    const attempts = await Promise.allSettled(Array.from(
+      {length: Math.max(0, target - active)}, () => pool.query("SELECT 1")
+    ));
+    lastFailure = attempts.find(result => result.status === "rejected")?.reason;
+    if (!lastFailure && pool.totalCount >= minimum) return;
+  }
+  if (lastFailure) throw lastFailure;
 }
 
 async function runTenantTransaction(

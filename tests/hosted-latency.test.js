@@ -226,3 +226,30 @@ test("dashboard projections keep exclusive stay dates, maintenance boundaries an
   await assert.rejects(readBookingFirstPage(scope,scope.propertySlug,"website",51,true));
   assert.equal(runs.length,3);
 });
+
+test("startup refills idle slots after temporary database contention and respects the pool cap", async () => {
+  const {prepareStaffPool}=require("../utils/tenant-database");
+  const waits=[], bursts=[];
+  let calls=0;
+  const pool={options:{min:8}, totalCount:0, idleCount:0, waitingCount:0,
+    async query(sql) {
+      assert.equal(sql,"SELECT 1");
+      calls++;
+      if(!waits.length)throw new Error("outgoing release still active");
+      if(this.idleCount)this.idleCount--;else this.totalCount++;
+      assert(this.totalCount<=8);
+      await Promise.resolve();
+      this.idleCount++;
+    }};
+  await prepareStaffPool(pool,async ms=>{
+    bursts.push(calls); calls=0;waits.push(ms);
+    pool.totalCount=pool.idleCount=2;
+  });
+  assert.deepEqual(bursts,[3]);
+  assert.equal(pool.totalCount,8);
+  assert.equal(pool.idleCount,8);
+  assert.equal(calls,8);
+  pool.ended=true;
+  await prepareStaffPool(pool);
+  assert.equal(calls,8);
+});
