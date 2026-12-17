@@ -318,66 +318,7 @@ const STAFF_MENU_FIELDS = [
   "category",
   "sort_order"
 ].join(",");
-const STAFF_ORDER_LIST_FIELDS = [
-  "id",
-  "hotel_slug",
-  "hotel_name",
-  "order_type",
-  "restaurant_table_id",
-  "table_number",
-  "order_source",
-  "parent_order_id",
-  "order_group_id",
-  "order_entry_type",
-  "order_sequence_label",
-  "addon_sequence",
-  "customer_name",
-  "customer_phone",
-  "customer_address",
-  "payment_method",
-  "payment_status",
-  "billing_status",
-  "bill_number",
-  "billed_at",
-  "paid_at",
-  "room_id",
-  "room_booking_id",
-  "room_number",
-  "room_service_guest_name",
-  "room_service_charge_to_room",
-  "status",
-  "order_version",
-  "kitchen_status",
-  "note",
-  "items",
-  "totals",
-  "payment_metadata",
-  "gateway_transfer_id",
-  "gateway_transfer_status",
-  "gateway_settlement_status",
-  "gateway_transfer_error",
-  "created_at",
-  "created_by_staff_id"
-].join(",");
-const STAFF_KDS_ORDER_FIELDS = [
-  "id",
-  "order_type",
-  "restaurant_table_id",
-  "table_number",
-  "order_source",
-  "order_entry_type",
-  "order_sequence_label",
-  "room_id",
-  "room_booking_id",
-  "room_number",
-  "status",
-  "order_version",
-  "kitchen_status",
-  "note",
-  "items",
-  "created_at",
-  "created_by_staff_id"
-].join(",");
+const { STAFF_ORDER_LIST_FIELDS, STAFF_KDS_ORDER_FIELDS, scopedOrdersSql } = require("../utils/staff-order-projection");
 const ORDER_BILLING_COLUMNS = [
   "payment_status",
   "billing_status",
@@ -3499,33 +3440,12 @@ router.patch(
 // stream's single-ticket path and legacy stores retain their original reads.
 async function readScopedStaffOrders(req, {hotelSlug, limit, rangeStart, kitchen = false, activeOnly = false}) {
   const scope = getTenantRequestScope(req);
-  const fields = kitchen ? STAFF_KDS_ORDER_FIELDS + ",payment_status,billing_status" : STAFF_ORDER_LIST_FIELDS;
   const values = rangeStart ? [limit, rangeStart.toISOString()] : [limit];
-  const closed = kitchen ? `EXISTS (SELECT 1 FROM public.room_bookings b
-      WHERE b.tenant_id = $1::uuid AND b.property_id = $2::bigint AND b.hotel_slug = $3
-        AND b.id = o.room_booking_id AND b.booking_status = 'checked_out')` : "false";
-  const {rows} = await require("../utils/tenant-database").readStaffSnapshot(scope, hotelSlug, `
-    WITH recent AS MATERIALIZED (
-      SELECT ${fields} FROM public.orders
-      WHERE tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3
-        ${rangeStart ? "AND created_at >= $5::timestamptz" : ""}
-      ORDER BY created_at DESC LIMIT $4
-    ), batches AS (
-      SELECT r.order_id, jsonb_agg(to_jsonb(r) ORDER BY r.sequence_number) AS rounds,
-             bool_or(coalesce(r.status::text, '') NOT IN ('served','cancelled')) AS open_round
-        FROM public.order_rounds r JOIN recent o ON r.order_id = o.id::text
-       WHERE r.tenant_id = $1::uuid AND r.property_id = $2::bigint AND r.hotel_slug = $3
-       GROUP BY r.order_id
-    )
-    SELECT to_jsonb(o) AS ticket, rounds, ${closed} AS closed,
-      CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('id',s.id,'hotel_slug',s.hotel_slug,
-        'display_name',s.display_name,'role',s.role) END AS creator
-    FROM recent o LEFT JOIN batches ON batches.order_id = o.id::text
-    LEFT JOIN public.hotel_staff_access s ON s.id = o.created_by_staff_id
-      AND s.tenant_id = $1::uuid AND s.property_id = $2::bigint AND s.hotel_slug = $3
-    ${kitchen && activeOnly ? `WHERE coalesce(o.kitchen_status::text, '') NOT IN ('served','cancelled')
-       OR batches.open_round IS TRUE` : ""}
-    ORDER BY o.created_at DESC`, values);
+  const projected = kitchen && activeOnly && limit === 120 && !rangeStart &&
+    req.staffKdsRole === "kitchen" && Array.isArray(req.staffActiveTickets);
+  const rows = projected ? req.staffActiveTickets :
+    (await require("../utils/tenant-database").readStaffSnapshot(scope, hotelSlug,
+      scopedOrdersSql({kitchen, activeOnly, rangeStart}), values)).rows;
 
   const staffById = new Map(), rounds = new Map(), checkedOut = new Set();
   for (const {ticket, creator, rounds: entries, closed} of rows) {

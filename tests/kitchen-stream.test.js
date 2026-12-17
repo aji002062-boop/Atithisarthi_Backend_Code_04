@@ -82,3 +82,19 @@ test("a fresh stream decision belongs to one delivery and stays off the wire",as
   assert.equal(received.length,1);
   assert.ok(!received[0].includes("internal"));
 });
+
+test("initial active board preserves pending add-on rounds and the authenticated scope",()=>{
+  const {staffAccessSql}=require("../utils/tenant-database");
+  const {scopedOrdersSql}=require("../utils/staff-order-projection");
+  const sql=staffAccessSql({sid:require("crypto").randomUUID(),sub:"1",principal_type:"hotel_staff"},
+    "pos","read",15000,"active-kitchen");
+  assert.match(sql,/principal->>'kds_role' = 'kitchen'/);
+  assert.match(sql,/decision->>'allowed' = 'true'/);
+  assert.ok(sql.indexOf("LIMIT 120") < sql.indexOf("OR batches.open_round IS TRUE"));
+  assert.equal(sql.split("auth.principal->>'hotel_slug'").length-1,4);
+  assert.ok(!sql.includes("$1"));
+  assert.ok(!sql.includes("customer_phone"));
+  const history=scopedOrdersSql({kitchen:true,activeOnly:false});
+  assert.ok(!history.includes("OR batches.open_round IS TRUE"));
+  assert.ok(history.includes("LIMIT $4"));
+});

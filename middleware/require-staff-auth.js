@@ -35,9 +35,13 @@ async function checkCurrentAccess(req, res, decoded) {
   const project = createOrder || req.method === "GET" && /^\/api\/staff\/(?:orders(?:\/.*)?|orders-reports|orders-item-sales-reports|menu|ordering-settings|kds\/orders|tables\/floor|support-requests|room-booking\/(?:rooms|operations|bookings|advance-policy|availability)|notifications\/(?:summary|stream))$/.test(String(req.originalUrl || req.url).split("?")[0]);
   if (!project) startStaffFoodRead(req, decoded);
   const stream = typeof req.onKitchenAccess === "function" && permission === "kds.read" && req.method === "GET";
-  const projection = stream ? "kitchen-event" :
+  const board = !stream && permission === "kds.read" && req.method === "GET" &&
+    String(req.originalUrl || req.url).split("?")[0] === "/api/staff/kds/orders" &&
+    req.query?.limit === "120" && req.query.includeServed === "false" && req.query.includeCancelled === "false" &&
+    env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled;
+  const projection = board ? "active-kitchen" : stream ? "kitchen-event" :
     createOrder && env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled ? "table-order" : project;
-  const {principal, decision, features, order_inputs, continuity} =
+  const {principal, decision, features, order_inputs, continuity, active_tickets} =
     await readStaffAccess(decoded, capability, operation, projection);
   if (principal.status !== "active") {
     throw Object.assign(new Error("Inactive staff session"), {
@@ -57,6 +61,9 @@ async function checkCurrentAccess(req, res, decoded) {
   }});
   let granted = false;
   await enforceRoutePermission(req, res, () => guard(req, res, () => { granted = true; }));
+  if (granted && board && req.staffReadFeatures && decision?.allowed && req.staffKdsRole === "kitchen") {
+    req.staffActiveTickets = active_tickets;
+  }
   if (granted && stream && continuity) req.onKitchenAccess({principal, decision:continuity});
   if (granted && createOrder && req.staffOrderFeatures && decision?.allowed) req.staffTableInputs = order_inputs;
   return granted;

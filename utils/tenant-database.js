@@ -500,6 +500,7 @@ function staffAccessSql(claims, capability, operation, timeout, includeFeatures 
   // The kitchen stream needs both the current POS permission and the
   // subscription continuity decision for this exact event and principal.
   const stream = includeFeatures === "kitchen-event" && capability === "pos" && operation === "read";
+  const board = includeFeatures === "active-kitchen" && capability === "pos" && operation === "read";
   const continuity = stream ? `, CASE WHEN principal->>'status'='active' THEN
     saas_control.can_use((principal->>'session_id')::uuid,(principal->>'version')::bigint,
       (principal->>'tenant_id')::uuid,(principal->>'property_id')::bigint,
@@ -508,19 +509,24 @@ function staffAccessSql(claims, capability, operation, timeout, includeFeatures 
       SELECT to_jsonb(f) FROM public.hotel_feature_settings f
       WHERE f.tenant_id = scoped.tid::uuid AND f.property_id = scoped.pid::bigint
         AND f.hotel_slug = scoped.principal->>'hotel_slug'
-    ) AS features${order ? ", tid, pid" : ""} FROM scoped` : " FROM checked";
-  const extra = order ? `)
+    ) AS features${order || board ? ", tid, pid" : ""} FROM scoped` : " FROM checked";
+  const extra = board ? `)
+    SELECT principal, decision, features,
+      CASE WHEN principal->>'status' = 'active' AND decision->>'allowed' = 'true'
+             AND principal->>'kds_role' = 'kitchen'
+        THEN ARRAY(SELECT to_jsonb(t) FROM (${require("./staff-order-projection").activeKitchenSql()}) t)
+      END AS active_tickets FROM auth` : order ? `)
     SELECT principal, decision, features,
       CASE WHEN principal->>'status' = 'active' AND decision->>'allowed' = 'true'
         THEN (SELECT to_jsonb(inputs) FROM (${orderInputsSql(true)}) inputs)
       END AS order_inputs FROM auth` : "";
-  return `BEGIN; SET LOCAL statement_timeout = '${timeout}ms';${stream || order ? ' SET LOCAL jit = off;' : ''}
+  return `BEGIN; SET LOCAL statement_timeout = '${timeout}ms';${stream || order || board ? ' SET LOCAL jit = off;' : ''}
     WITH checked AS MATERIALIZED (
       SELECT public.task4_validate_auth_session('${sid}'::uuid,'hotel_staff'::text,${BigInt(sub)}::bigint) AS principal
       FROM pg_catalog.pg_roles
       WHERE rolname=current_user AND rolname='app_tenant_runtime'
         AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
-    )${scope}${order ? ", auth AS MATERIALIZED (" : ""}
+    )${scope}${order || board ? ", auth AS MATERIALIZED (" : ""}
     SELECT principal, CASE WHEN principal->>'status'='active' THEN
       saas_control.can_use((principal->>'session_id')::uuid,(principal->>'version')::bigint,
         (principal->>'tenant_id')::uuid,(principal->>'property_id')::bigint,
