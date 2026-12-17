@@ -117,6 +117,7 @@ function configuredTaxSnapshot({ amount, effectiveDate, settings, rules, guestPl
     gstin: settings.gstin || "",
     legalBusinessName: settings.legal_business_name || "",
     stateCode: settings.state_code || "",
+    stateName: settings.state_name || "",
     placeOfSupply: guestPlaceOfSupply || settings.place_of_supply || "",
     sac: settings.accommodation_sac || "",
     invoiceType: settings.invoice_type || "guest_folio",

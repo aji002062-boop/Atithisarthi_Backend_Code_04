@@ -311,7 +311,9 @@ function buildAdvanceSummary({ booking = {}, payments = [], policy = null } = {}
   const grossPaidAmount = roundMoney(
     verifiedPayments.reduce((sum, payment) => sum + Number(payment.amount || 0), 0)
   );
-  const storedNetPaid = Number(booking.advance_paid);
+  const storedNetPaid = booking.booking_status === "checked_out" && booking.balance_amount != null
+    ? Number(booking.total_amount) - Number(booking.balance_amount)
+    : Number(booking.advance_paid);
   const paidAmount = Number.isFinite(storedNetPaid)
     ? roundMoney(Math.max(0, storedNetPaid))
     : grossPaidAmount;
@@ -360,7 +362,7 @@ function buildRoomAdvanceReceipt({ booking = {}, payment = {}, hotel = null } = 
   const reference = payment.receipt_reference || `AR-LEGACY-${payment.id || "UNKNOWN"}`;
   return {
     reference,
-    receiptType: "booking_advance",
+    receiptType: payment.payment_type === "checkout_payment" ? "checkout_payment" : "booking_advance",
     hotel: hotel ? {
       name: hotel.name || hotel.hotel_name || "",
       gstin: hotel.gstin || "",
@@ -387,7 +389,7 @@ function buildRoomAdvanceReceipt({ booking = {}, payment = {}, hotel = null } = 
     },
     summary: {
       grandTotal: roundMoney(booking.total_amount || 0),
-      paidAmount: roundMoney(booking.advance_paid || 0),
+      paidAmount: buildAdvanceSummary({ booking }).paidAmount,
       balance: roundMoney(booking.balance_amount || 0),
       paymentStatus: booking.payment_status || "unpaid",
       currency: payment.currency || "INR"

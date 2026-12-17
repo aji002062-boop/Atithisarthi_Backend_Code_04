@@ -24,6 +24,25 @@ async function reportRows(query, cap = Infinity) {
   return rows;
 }
 
+// Legacy checkouts copied the whole room total into advance_paid. Project
+// their original split without changing any stored booking or ledger entry.
+async function reconcileCheckoutAdvances(db, hotelSlug, bookings) {
+  const closed = bookings.filter(b => b.booking_status === "checked_out" && Number(b.advance_paid) > 0);
+  for (let i = 0; i < closed.length; i += 400) {
+    const group = closed.slice(i, i + 400);
+    const receipts = await reportRows(options => db.from("room_checkout_receipts")
+      .select("id,booking_id,room_amount", options).eq("hotel_slug", hotelSlug)
+      .in("booking_id", group.map(b => b.id)).order("id"));
+    const byBooking = new Map(receipts.map(r => [String(r.booking_id), r]));
+    for (const booking of group) {
+      const receipt = byBooking.get(String(booking.id));
+      if (receipt?.room_amount == null) continue;
+      const prior = Math.round((Number(booking.total_amount) - Number(receipt.room_amount)) * 100) / 100;
+      if (Number.isFinite(prior) && prior >= 0) booking.advance_paid = Math.min(prior, Number(booking.advance_paid));
+    }
+  }
+}
+
 async function roomReportData(db, hotelSlug, fromDate, toDate, cap) {
   const [bookings, rooms, roomTypes] = await Promise.all([
     reportRows(options => {
@@ -36,6 +55,7 @@ async function roomReportData(db, hotelSlug, fromDate, toDate, cap) {
     reportRows(options => db.from("rooms").select("*",options).eq("hotel_slug",hotelSlug).order("id")),
     reportRows(options => db.from("room_types").select("*",options).eq("hotel_slug",hotelSlug).order("id"))
   ]);
+  await reconcileCheckoutAdvances(db, hotelSlug, bookings);
   const ids = bookings.map(b => b.id).filter(Boolean);
   const payments = [];
   // Bound concurrency and URL length, and page even if one stay has many receipts.
@@ -49,4 +69,4 @@ async function roomReportData(db, hotelSlug, fromDate, toDate, cap) {
   return { bookings, rooms, roomTypes, payments, truncated:bookings.length >= cap };
 }
 
-module.exports = { reportRows, roomReportData };
+module.exports = { reportRows, roomReportData, reconcileCheckoutAdvances };

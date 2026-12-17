@@ -263,7 +263,7 @@ function buildFormatRow(hotelSlug, input = {}, existing = null, actorId = null) 
   return {
     hotel_slug: hotelSlug,
     template_name: sanitizeText(next.templateName, 120) || "Default thermal guest folio",
-    paper_width: String(next.paperWidth) === "58" ? "58" : "80",
+    paper_width: ["A4", "58"].includes(String(next.paperWidth)) ? String(next.paperWidth) : "80",
     company_name: sanitizeText(next.companyName, 180),
     property_subtitle: sanitizeText(next.propertySubtitle, 180),
     logo_url: sanitizeText(next.logoUrl, 2000),
@@ -501,53 +501,33 @@ function buildFoodLines(foodOrders = []) {
   return lines;
 }
 
-function uniquePaymentMethods(payments = [], orders = [], receipt = null) {
-  const entries = [];
-  const seen = new Set();
-
-  [
-    ...payments.map((payment) => ({
-      method: payment.payment_method,
-      reference: payment.transaction_id,
-      amount: payment.amount,
-      status: payment.payment_status
-    })),
-    ...orders
-      .filter((order) => order.billable && order.chargeToRoom && order.paymentStatus)
-      .map((order) => ({
-        method: order.paymentMethod,
-        reference: "",
-        amount: order.totalAmount,
-        status: order.paymentStatus
-      })),
-    payments.length === 0 && orders.length === 0 && receipt
-      ? {
-        method: receipt.payment_method,
-        reference: receipt.transaction_id,
-        amount: receipt.amount,
-        status: receipt.payment_status
-      }
-      : null
-  ].filter(Boolean).forEach((entry) => {
-    const key = `${entry.method || "payment"}:${entry.reference || ""}:${entry.amount || 0}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    entries.push({
-      method: sanitizeText(entry.method || "payment", 80),
-      maskedReference: entry.reference ? maskId(entry.reference) : "",
-      amount: roundMoney(entry.amount || 0),
-      status: sanitizeText(entry.status || "", 40)
+// One checkout tender settles both room and food. Never count its room
+// ledger line twice, or coalesce distinct advances of the same amount.
+function paymentBreakdown(payments, receipt, advance, priorFood) {
+  const methods = [];
+  function add(kind, method, cents, reference) {
+    if (cents > 0) methods.push({
+      kind, method: sanitizeText(method || "Payment", 80),
+      maskedReference: reference ? maskId(reference) : "",
+      amount: fromCents(cents), status: "paid"
     });
-  });
-
-  return entries;
+  }
+  const prior = payments.filter(p => p.payment_status === "paid" && p.payment_type !== "checkout_payment");
+  if (prior.reduce((sum, p) => sum + toCents(p.amount), 0) === advance) {
+    prior.forEach(p => add("Advance", p.payment_method, toCents(p.amount), p.transaction_id));
+  } else {
+    add("Advance", "Net received", advance);
+  }
+  add("Food", "Previously settled", priorFood);
+  if (receipt) add("Checkout", receipt.payment_method, toCents(receipt.amount), receipt.transaction_id);
+  return methods;
 }
 
 function buildHotelAddress(format = {}) {
   return [
     format.addressLine1,
     format.addressLine2,
-    [format.city, format.state, format.postalCode].filter(Boolean).join(", "),
+    [format.city, format.state, format.postalCode].filter(value => value && ![format.addressLine1, format.addressLine2].some(line => String(line || "").trim().toLowerCase() === String(value).trim().toLowerCase())).join(", "),
     format.country
   ].map((value) => sanitizeText(value, 240)).filter(Boolean);
 }
@@ -608,7 +588,7 @@ async function loadBillSource({ supabaseClient, hotelSlug, bookingId }) {
       .order("created_at", { ascending: true }),
     supabaseClient
       .from("room_booking_payments")
-      .select("id,hotel_slug,booking_id,amount,payment_method,payment_status,transaction_id,paid_at,created_at")
+      .select("id,hotel_slug,booking_id,amount,payment_method,payment_type,payment_status,transaction_id,paid_at,created_at")
       .eq("hotel_slug", hotelSlug)
       .eq("booking_id", booking.id)
       .order("created_at", { ascending: true }),
@@ -689,6 +669,13 @@ async function buildLiveBill(source, actor = {}) {
   const snapshotTaxLines = taxLinesFromSnapshot(taxSnapshot);
   const status = sanitizeText(booking.booking_status, 40);
   const final = status === "checked_out";
+  const taxInvoice = taxSnapshot.invoiceType === "tax_invoice" && taxSnapshot.gstEnabled === true &&
+    !!(taxSnapshot.gstin && taxSnapshot.legalBusinessName && taxSnapshot.sac && taxSnapshot.stateCode);
+  const checkoutCents = final && receipt ? toCents(receipt.amount) : 0;
+  const advanceCents = final && receipt?.room_amount != null
+    ? Math.max(0, roomTotalCents - toCents(receipt.room_amount))
+    : toCents(summary.roomCharges.advancePaid || 0);
+  const priorFoodCents = Math.max(0, paidCents - checkoutCents - advanceCents);
   const qrDataUrl = await buildQrDataUrl(format);
   const roomDescription = roomType?.name || room?.title || "Room accommodation";
   const lines = [
@@ -709,10 +696,11 @@ async function buildLiveBill(source, actor = {}) {
     new Date().toISOString();
   const hotelToken = getHotelToken(booking.hotel_slug);
   const bill = {
-    documentType: final ? "guest_folio" : "provisional_folio",
+    documentType: final ? (taxInvoice ? "tax_invoice" : "guest_folio") : "provisional_folio",
+    taxInvoice,
     provisional: !final,
     folioNumber: `GF-${hotelToken}-${booking.id}`,
-    invoiceNumber: receipt?.id ? `RCPT-${hotelToken}-${receipt.id}` : "",
+    invoiceNumber: !taxInvoice && receipt?.id ? `RCPT-${hotelToken}-${receipt.id}` : "",
     bookingReference: `RB-${hotelToken}-${booking.id}`,
     issuedAt,
     paymentStatus: sanitizeText(booking.payment_status || (balanceCents ? "unpaid" : "paid"), 40),
@@ -730,6 +718,7 @@ async function buildLiveBill(source, actor = {}) {
       gstin: sanitizeText(taxSnapshot.gstin || format.taxId, 32),
       legalBusinessName: sanitizeText(taxSnapshot.legalBusinessName || format.companyName, 240),
       stateCode: sanitizeText(taxSnapshot.stateCode, 12),
+      stateName: sanitizeText(taxSnapshot.stateName || format.state, 100),
       placeOfSupply: sanitizeText(taxSnapshot.placeOfSupply, 160),
       accommodationSac: sanitizeText(taxSnapshot.sac, 24),
       invoiceType: sanitizeText(taxSnapshot.invoiceType || "guest_folio", 40),
@@ -751,6 +740,7 @@ async function buildLiveBill(source, actor = {}) {
         : sanitizeText(booking.guest_id_proof, 240),
       adults: Number(booking.adults || 0),
       children: Number(booking.children || 0),
+      billingAddress: taxInvoice ? sanitizeText(taxSnapshot.billingAddress, 350) : "",
       companyName: sanitizeText(booking.guest_company_name, 240),
       gstin: sanitizeText(booking.guest_gstin, 32),
       placeOfSupply: sanitizeText(booking.guest_place_of_supply, 160)
@@ -758,6 +748,8 @@ async function buildLiveBill(source, actor = {}) {
     stay: {
       roomNumber: sanitizeText(room?.room_number || summary.booking.roomNumber, 80),
       roomType: sanitizeText(roomType?.name || room?.title || "", 180),
+      bookedArrival: booking.check_in_date || "",
+      bookedDeparture: booking.check_out_date || "",
       checkIn: booking.checked_in_at || booking.check_in_date || "",
       checkOut: booking.checked_out_at || booking.check_out_date || "",
       timeZone: sanitizeText(process.env.APP_TIMEZONE || "Asia/Kolkata", 80),
@@ -780,20 +772,25 @@ async function buildLiveBill(source, actor = {}) {
           ? [{ label: "Room tax", amount: fromCents(taxCents) }]
           : [],
       grandTotal: fromCents(grandTotalCents),
-      advancePaid: roundMoney(summary.roomCharges.advancePaid || 0),
+      taxMode: taxSnapshot.taxMode || "exclusive",
+      roundingAdjustment: roundMoney(taxSnapshot.roundingAdjustment || 0),
+      roomTotal: fromCents(roomTotalCents),
+      advancePaid: fromCents(advanceCents),
+      checkoutPaid: fromCents(checkoutCents),
+      priorFoodPaid: fromCents(priorFoodCents),
       refund: fromCents(refundCents),
       paid: fromCents(paidCents),
       balance: fromCents(balanceCents)
     },
     payment: {
-      methods: uniquePaymentMethods(payments, foodOrders, receipt)
+      methods: paymentBreakdown(payments, receipt, advanceCents, priorFoodCents)
     },
     cashier: sanitizeText(actor.displayName || receipt?.created_by_role || "", 160),
     format: {
       ...format,
       qrDataUrl
     },
-    snapshotVersion: 2,
+    snapshotVersion: 3,
     templateVersion: format.version,
     reprintCount: 0,
     original: final,
@@ -814,7 +811,6 @@ function buildFinalCheckoutPreviewSource(source, {
   const roomDue = roundMoney(originalSummary.roomCharges.balanceAmount || 0);
   const booking = {
     ...source.booking,
-    advance_paid: source.booking.total_amount,
     balance_amount: 0,
     payment_status: "paid",
     booking_status: "checked_out",
@@ -847,6 +843,7 @@ function buildFinalCheckoutPreviewSource(source, {
       hotel_slug: source.booking.hotel_slug,
       booking_id: source.booking.id,
       amount: roomDue,
+      payment_type: "checkout_payment",
       payment_method: paymentMethod,
       payment_status: "paid",
       transaction_id: transactionId,
@@ -905,7 +902,7 @@ async function buildFinalCheckoutSnapshotCandidate({
   const bill = await buildLiveBill(finalSource, actor);
   if (
     bill.provisional !== false ||
-    bill.documentType !== "guest_folio" ||
+    !["guest_folio", "tax_invoice"].includes(bill.documentType) ||
     bill.checkoutStatus !== "checked_out" ||
     bill.paymentStatus !== "paid" ||
     !bill.folioNumber ||
@@ -945,7 +942,8 @@ function buildSnapshotReceiptNumber(row = {}) {
   return `RCPT-GF-${getHotelToken(row.hotel_slug)}-${row.id}`;
 }
 
-async function loadBookingLifecycle(supabaseClient, hotelSlug, bookingId) {
+async function loadBookingLifecycle(supabaseClient, hotelSlug, row) {
+  const bookingId = row.booking_id;
   const { data, error } = await supabaseClient
     .from("room_bookings")
     .select("id,hotel_slug,check_in_date,check_out_date,checked_in_at,checked_out_at")
@@ -953,17 +951,38 @@ async function loadBookingLifecycle(supabaseClient, hotelSlug, bookingId) {
     .eq("id", bookingId)
     .maybeSingle();
   if (error) throw error;
-  return data || null;
+  if (!data || row.snapshot_json?.totals?.checkoutPaid != null || !row.checkout_receipt_id) return data || null;
+  const receipt = await supabaseClient.from("room_checkout_receipts")
+    .select("id,amount,room_amount,payment_method,transaction_id")
+    .eq("hotel_slug", hotelSlug).eq("booking_id", bookingId).eq("id", row.checkout_receipt_id).maybeSingle();
+  if (receipt.error) throw receipt.error;
+  return { ...data, checkoutReceipt: receipt.data };
 }
 
-function mapSnapshotBill(row, booking = null) {
+function mapSnapshotBill(row, booking = null, receipt = booking?.checkoutReceipt) {
   const snapshot = row.snapshot_json || {};
   const snapshotStay = snapshot.stay || {};
+  // Reconcile legacy displays only from their original linked receipt.
+  const totals = { ...snapshot.totals };
+  let payment = snapshot.payment;
+  if (totals.checkoutPaid == null && receipt?.room_amount != null &&
+      String(receipt.id) === String(row.checkout_receipt_id)) {
+    const advance = Math.max(0, toCents(totals.grandTotal) - toCents(totals.foodSubtotal || 0) - toCents(receipt.room_amount));
+    totals.advancePaid = fromCents(advance);
+    totals.checkoutPaid = roundMoney(receipt.amount);
+    const prior = Math.max(0, toCents(totals.paid) - toCents(receipt.amount) - advance);
+    totals.priorFoodPaid = fromCents(prior);
+    payment = { methods: paymentBreakdown([], receipt, advance, prior) };
+  }
   return {
     ...snapshot,
+    totals, payment,
+    receiptNumber: row.checkout_receipt_id ? `RCPT-${getHotelToken(row.hotel_slug)}-${row.checkout_receipt_id}` : "",
     invoiceNumber: buildSnapshotReceiptNumber(row),
     stay: {
       ...snapshotStay,
+      bookedArrival: snapshotStay.bookedArrival || booking?.check_in_date || "",
+      bookedDeparture: snapshotStay.bookedDeparture || booking?.check_out_date || "",
       checkIn:
         booking?.checked_in_at ||
         snapshotStay.checkIn ||
@@ -1051,7 +1070,7 @@ async function getCheckoutBill({
     const booking = await loadBookingLifecycle(
       supabaseClient,
       hotelSlug,
-      existing.booking_id
+      existing
     );
     return {
       bill: mapSnapshotBill(existing, booking),
@@ -1120,7 +1139,7 @@ async function reprintCheckoutBill({
   const booking = await loadBookingLifecycle(
     supabaseClient,
     hotelSlug,
-    data.booking_id
+    data
   );
   return mapSnapshotBill(data, booking);
 }

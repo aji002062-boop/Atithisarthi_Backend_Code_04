@@ -395,7 +395,7 @@ async function settleTask6RoomCheckout({ supabaseClient, ...checkoutContext } = 
     settledOrderCount: Number.isFinite(Number(data.settledOrderCount))
       ? Math.max(0, Math.trunc(Number(data.settledOrderCount)))
       : 0,
-    checkoutBill: mapSnapshotBill(data.snapshot, data.booking)
+    checkoutBill: mapSnapshotBill(data.snapshot, data.booking, data.receipt)
   };
 }
 

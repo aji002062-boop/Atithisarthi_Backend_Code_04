@@ -394,6 +394,7 @@ const roomAdvancePolicySchema = z.object({
 
 const staffRoomBookingCreateSchema = z
   .object({
+    guestBillingAddress: textSchema(350),
     roomId: z.number().int().positive(),
     guestName: z.string().trim().min(2).max(160),
     guestPhone: z.string().trim().min(8).max(30),

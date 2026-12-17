@@ -2396,7 +2396,7 @@ function buildStaffRoomBusinessReport({ hotelSlug, period, data = {} }) {
       .reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
     const paidAmount = bookingPayments.length
       ? Math.max(0, paidPayments - refundedPayments)
-      : Math.max(0, Number(booking.advance_paid || 0));
+      : Math.max(0, status === "checked_out" ? Number(booking.total_amount) - Number(booking.balance_amount) : Number(booking.advance_paid || 0));
     const recognizedPaid = Math.min(grossAmount, paidAmount * recognitionRatio);
 
     incrementStaffReportGroup(bookingStatusMap, status, grossAmount).label = status;

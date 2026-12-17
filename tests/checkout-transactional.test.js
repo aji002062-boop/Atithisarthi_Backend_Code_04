@@ -189,7 +189,10 @@ test("final checkout snapshot is server-built from stored booking and room-servi
   assert.equal(candidate.bill.totals.paid, 120);
   assert.equal(candidate.bill.totals.balance, 0);
   assert.equal(candidate.bill.issuedAt, issuedAt);
-  assert.equal(candidate.source.booking.advance_paid, 100);
+  assert.equal(candidate.source.booking.advance_paid, 50);
+  assert.equal(candidate.bill.totals.advancePaid, 50);
+  assert.equal(candidate.bill.totals.checkoutPaid, 70);
+  assert.deepEqual(candidate.bill.payment.methods.map(m => m.amount), [50, 70]);
   assert.equal(candidate.source.booking.balance_amount, 0);
   assert.equal(candidate.source.orders[0].payment_status, "paid");
   assert.equal(candidate.source.orders[0].billing_status, "billed");
@@ -495,4 +498,49 @@ test("bill reader overlays the final row invoice number without changing the has
   });
   assert.equal(bill.invoiceNumber, "RCPT-HOTEL-A-99");
   assert.equal(bill.immutable, true);
+});
+
+test("tax invoice reflects the locked room GST and the actual advance, including equal split tenders", async () => {
+  for (const advance of [0, 500, 1575]) {
+    const rows = makeCheckoutRows();
+    Object.assign(rows.room_bookings.data, {
+      advance_paid: advance, balance_amount: 1575 - advance,
+      total_amount: 1575, room_price: 1500, tax_amount: 75,
+      tax_snapshot: {
+        invoiceType: "tax_invoice", gstEnabled: true, legalBusinessName: "Test Hotel",
+        stateCode: "23", stateName: "Madhya Pradesh", placeOfSupply: "23", sac: "996311",
+        gstin: "23TESTX0000X1Z0", taxableValue: 1500, components: {
+          cgst: { rate: 2.5, amount: 37.5 }, sgst: { rate: 2.5, amount: 37.5 }
+        }
+      }
+    });
+    rows.room_booking_payments.data = advance ? [1, 2].map(id => ({
+      id, payment_status: "paid", amount: advance / 2, payment_method: "cash", payment_type: "booking_advance"
+    })) : [];
+    const {bill} = await buildFinalCheckoutSnapshotCandidate({
+      supabaseClient: createFakeDatabase({ rows }), hotelSlug: "hotel-a", bookingId: "42",
+      paymentMethod: "cash", issuedAt: "2026-12-17T10:00:00.000Z"
+    });
+    assert.equal(bill.documentType, "tax_invoice");
+    assert.equal(bill.totals.taxableAmount, 1500);
+    assert.deepEqual(bill.totals.taxes.map(x => x.amount), [37.5, 37.5]);
+    assert.equal(bill.totals.advancePaid, advance);
+    assert.equal(bill.totals.checkoutPaid, 1575 - advance);
+    assert.equal(bill.totals.paid, 1575);
+    assert.equal(bill.totals.balance, 0);
+    assert.equal(bill.payment.methods.filter(m => m.kind === "Advance").length, advance ? 2 : 0);
+    assert.equal(bill.payment.methods.reduce((s, m) => s + m.amount, 0), 1575);
+  }
+});
+
+test("legacy display uses only the linked receipt and never mutates or renumbers the folio", () => {
+  const row = { hotel_slug: "hotel-a", checkout_receipt_id: 17, invoice_number: "RCPT-HOTEL-A-17",
+    snapshot_json: { documentType: "guest_folio", totals: { paid: 1575, grandTotal: 1575, advancePaid: 1575 } } };
+  const original = JSON.stringify(row);
+  const copy = mapSnapshotBill(row, {}, { id: 17, amount: 1575, room_amount: 1575 });
+  assert.equal(copy.invoiceNumber, row.invoice_number);
+  assert.equal(copy.totals.advancePaid, 0);
+  assert.equal(copy.totals.checkoutPaid, 1575);
+  assert.equal(mapSnapshotBill(row, {}, { id: 18, room_amount: 1575 }).totals.checkoutPaid, undefined);
+  assert.equal(JSON.stringify(row), original);
 });

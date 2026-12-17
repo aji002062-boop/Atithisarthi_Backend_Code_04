@@ -81,6 +81,7 @@ function aggregateTaxSnapshots(nightlyRates, taxSnapshots) {
     gstin: first.gstin || "",
     legalBusinessName: first.legalBusinessName || "",
     stateCode: first.stateCode || "",
+    stateName: first.stateName || "",
     placeOfSupply: first.placeOfSupply || "",
     sac: first.sac || "",
     invoiceType: first.invoiceType || "guest_folio",

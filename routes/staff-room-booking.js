@@ -1,4 +1,5 @@
 const express = require("express");
+const { reconcileCheckoutAdvances } = require("../utils/room-report-data");
 const { ZodError } = require("zod");
 const {
   requireStaffAuth,
@@ -307,6 +308,7 @@ const ROOM_BOOKING_SUMMARY_SELECT = [
   "created_at",
   "updated_at",
   "payment_status",
+  "total_amount",
   "advance_paid",
   "balance_amount",
   "rooms!room_bookings_room_id_fkey!inner(id,hotel_slug,room_number,title,room_type_id,floor)"
@@ -1196,6 +1198,7 @@ router.get("/bookings", async (req, res) => {
 
     const total = Math.max(0, Number(count || 0) || 0);
     const totalPages = Math.max(1, Math.ceil(total / limit));
+    if (canViewFinancial) await reconcileCheckoutAdvances(supabase, hotelSlug, data || []);
     res.set("Cache-Control", "private, no-store");
     res.json({
       success: true,
@@ -1254,6 +1257,7 @@ router.post("/bookings", validateBody(staffRoomBookingCreateSchema), async (req,
       guestPhone,
       guestEmail,
       guestCompanyName,
+      guestBillingAddress,
       guestGstin,
       guestPlaceOfSupply,
       guestIdProof,
@@ -1445,7 +1449,9 @@ router.post("/bookings", validateBody(staffRoomBookingCreateSchema), async (req,
       bookingPayload.pricing_snapshot = totals.pricingSnapshot;
       if (totals.taxSnapshot?.supportsTaxSnapshot) {
         bookingPayload.tax_rule_id = totals.taxRuleId;
-        bookingPayload.tax_snapshot = totals.taxSnapshot;
+        bookingPayload.tax_snapshot = guestBillingAddress
+          ? { ...totals.taxSnapshot, billingAddress: guestBillingAddress }
+          : totals.taxSnapshot;
         bookingPayload.pricing_version = totals.pricingVersion;
         bookingPayload.guest_company_name = guestCompanyName || "";
         bookingPayload.guest_gstin = guestGstin || "";
@@ -1838,7 +1844,8 @@ router.get("/bookings/:id", async (req, res) => {
           .eq("target_type", "room_booking")
           .eq("target_id", String(booking.id))
           .order("created_at", { ascending: false })
-          .limit(100)
+          .limit(100),
+        reconcileCheckoutAdvances(supabase, hotelSlug, [booking])
       ]);
       const optionalResults = [paymentResult, refundResult, auditResult];
       const fatalResult = optionalResults.find(

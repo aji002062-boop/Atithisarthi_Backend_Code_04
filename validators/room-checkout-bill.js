@@ -23,7 +23,7 @@ const safeUrl = z
 
 const roomCheckoutBillFormatSchema = z.object({
   templateName: optionalText(120),
-  paperWidth: z.enum(["58", "80"]).optional(),
+  paperWidth: z.enum(["58", "80", "A4"]).optional(),
   companyName: optionalText(180),
   propertySubtitle: optionalText(180),
   logoUrl: safeUrl,
