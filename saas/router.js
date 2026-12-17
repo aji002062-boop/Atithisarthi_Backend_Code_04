@@ -54,7 +54,7 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
       if (!header.startsWith("Bearer ")) throw task8Error("TASK8_SESSION_REQUIRED", 401);
       const decoded = await sessions.verifyAccessToken(header.slice(7).trim());
       if (decoded.principal_type !== "platform_admin") throw task8Error("TASK8_PLATFORM_REQUIRED");
-      const principal = await sessions.validateSession(decoded);
+      const principal = await sessions.validateSession(decoded, {workspace:true});
       sessions.assertAccessPrincipalBinding(decoded, principal);
       if (principal.principal_type !== "platform_admin") throw task8Error("TASK8_PLATFORM_REQUIRED");
       req.authPrincipal = Object.freeze({ ...principal });

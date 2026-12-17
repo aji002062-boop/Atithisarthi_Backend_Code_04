@@ -170,7 +170,7 @@ async function runTenantTransaction(
 
   try {
     transactionStarted = true;
-    const orderScope = options.orderSetup === true && options.readOnly === false ? scope : null;
+    const orderScope = options.readOnly === true || (options.orderSetup === true && options.readOnly === false) ? scope : null;
     await beginRestrictedTransaction(client, options.readOnly, statementTimeoutMs, orderScope);
     if (!orderScope) await client.query(
       "SELECT set_config('app.tenant_id', $1, true), set_config('app.property_id', $2, true)",
@@ -223,7 +223,7 @@ async function runTenantTransaction(
   }
 }
 
-// Keep order RPC arguments bound. For this setup batch the scope comes
+// Keep read and order RPC arguments bound. For this setup batch the scope comes
 // exclusively from normalizeTenantContext (canonical UUID and decimal ID).
 // Check current_user on every transaction before running application work.
 async function beginRestrictedTransaction(client, readOnly, timeout, orderScope = null) {
@@ -240,7 +240,7 @@ async function beginRestrictedTransaction(client, readOnly, timeout, orderScope 
   );
   if (orderScope && (results[3]?.rows?.[0]?.tenant_id !== orderScope.tenantId ||
       results[3]?.rows?.[0]?.property_id !== orderScope.propertyId)) {
-    throw createConfigError("TENANT_CONTEXT_INVALID","Order scope was not established");
+    throw createConfigError("TENANT_CONTEXT_INVALID","Tenant scope was not established");
   }
   const identity = results[2]?.rows?.[0];
 
@@ -337,6 +337,48 @@ function staffAccessSql(claims, capability, operation, timeout) {
     COMMIT`;
 }
 
+// One restricted SQL round trip. Use only these two fixed RPCs. The slug
+// is encoded, the UUID and numeric subject are validated, and no credential
+// (password, PIN or bearer token) is ever interpolated into a statement.
+function authLookupSql(input, timeout) {
+  if (!Number.isSafeInteger(timeout) || timeout < 1) throw new TypeError("Invalid deadline");
+  let begin, expression;
+  if (input.kind === "staff-candidates" && typeof input.slug === "string" &&
+      /^[a-z0-9-]{1,120}$/.test(input.slug)) {
+    const hex = Buffer.from(input.slug, "utf8").toString("hex");
+    begin = "BEGIN READ ONLY";
+    expression = `public.task4_get_staff_login_candidates(convert_from(decode('${hex}','hex'),'UTF8'))`;
+  } else if (input.kind === "admin-session" && input.principal_type === "platform_admin" &&
+      typeof input.sid === "string" && UUID_PATTERN.test(input.sid) &&
+      typeof input.sub === "string" && /^[1-9][0-9]{0,18}$/.test(input.sub)) {
+    begin = "BEGIN";
+    expression = `public.task4_validate_auth_session('${input.sid}'::uuid,'platform_admin'::text,${BigInt(input.sub)}::bigint)`;
+  } else {
+    throw createConfigError("AUTH_LOOKUP_INVALID","Invalid authentication lookup");
+  }
+  return `${begin}; SET LOCAL statement_timeout = '${timeout}ms';
+    SELECT ${expression} AS result FROM pg_catalog.pg_roles
+      WHERE rolname=current_user AND rolname='app_tenant_runtime'
+        AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls;
+    COMMIT`;
+}
+
+async function readAuthLookup(input) {
+  const sql = authLookupSql(input, getStatementTimeoutMs());
+  const started = performance.now();
+  try {
+    const results = await getTenantPool().query(sql);
+    if (results[3]?.command !== "COMMIT" || results[2]?.rows?.length !== 1) {
+      throw createConfigError("AUTH_LOOKUP_UNVERIFIED","Restricted authentication lookup did not complete");
+    }
+    metrics.database({durationMs:performance.now()-started});
+    return results[2].rows[0].result;
+  } catch (error) {
+    metrics.database({durationMs:performance.now()-started, code:error.code || "UNKNOWN"});
+    throw error;
+  }
+}
+
 async function readStaffAccess(claims, capability, operation) {
   const sql = staffAccessSql(claims, capability, operation, getStatementTimeoutMs());
   const started = performance.now();
@@ -389,6 +431,8 @@ function getTenantPoolDiagnostics() {
 }
 
 module.exports = {
+  authLookupSql,
+  readAuthLookup,
   staffAccessSql,
   readStaffAccess,
   closeTenantPool,

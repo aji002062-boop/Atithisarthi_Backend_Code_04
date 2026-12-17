@@ -54,7 +54,8 @@ test("denied requests leave no unhandled rejection and a failed read cannot auth
   await food.read(request(),"grand");
   ready = true;
   for (const [method,url] of [["GET","/api/staff/kds/orders"],["GET","/api/staff/tables/floor"],
-    ["POST","/api/staff/orders"],["POST","/api/staff/orders/88/items"]]) {
+    ["GET","/api/staff/support-requests"],["GET","/api/staff/orders/table-activity"],
+    ["GET","/api/staff/orders/active-table"],["POST","/api/staff/orders"],["POST","/api/staff/orders/88/items"]]) {
     const req = {...request(),method,url};
     food.start({...req},claims);
     food.start(req,claims);

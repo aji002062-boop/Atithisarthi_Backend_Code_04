@@ -14,6 +14,7 @@ const TENANT_ID = "123e4567-e89b-42d3-a456-426614174000";
 
 function createFakePool({
   failOnSql = "",
+  returnedProperty = "8",
   rollbackFails = false,
   identity = {
     rolname: "app_tenant_runtime",
@@ -34,7 +35,9 @@ function createFakePool({
         throw new Error("synthetic query failure");
       }
       if (sql.includes("FROM pg_roles WHERE rolname = current_user")) {
-        return [{}, {}, { rows: identity ? [identity] : [] }];
+        const results = [{}, {}, { rows: identity ? [identity] : [] }];
+        if (sql.includes("set_config(")) results.push({rows:[{tenant_id:TENANT_ID,property_id:returnedProperty}]});
+        return results;
       }
       return { rows: [] };
     },
@@ -115,6 +118,13 @@ test("read-only mode is set before tenant-scoped work", async () => {
   );
 
   assert.match(fake.calls[0].sql, /^BEGIN READ ONLY; SET LOCAL statement_timeout = '\d+ms'; SELECT rolname/);
+});
+
+test("read setup rejects mismatched property scope before application queries", async () => {
+  const fake = createFakePool({ returnedProperty: "9" });
+  await assert.rejects(runTenantTransaction(fake.pool, {tenantId:TENANT_ID, propertyId:8},
+    () => assert.fail("scope mismatch must block reads"), {readOnly:true}), {code:"TENANT_CONTEXT_INVALID"});
+  assert.equal(fake.calls.at(-1).sql,"ROLLBACK");
 });
 
 test("rejects a superuser, BYPASSRLS role, or misconfigured connection", async () => {

@@ -79,3 +79,21 @@ test("order scope must be verified before any application query, including on re
   assert.equal(sql.at(-1),"ROLLBACK");
   assert.equal(seen,1);
 });
+
+test("auth batches keep the restricted role check and reject unexpected input", () => {
+  const {authLookupSql} = require("../utils/tenant-database");
+  const admin={kind:"admin-session",sid:randomUUID(),principal_type:"platform_admin",sub:"44"};
+  const staff={kind:"staff-candidates",slug:"hotel-123"};
+  for(const input of [admin,staff]){
+    const sql=authLookupSql(input,4000);
+    assert.match(sql,/rolname=current_user AND rolname='app_tenant_runtime'/);
+    assert.match(sql,/rolcanlogin AND NOT rolsuper AND NOT rolbypassrls/);
+    assert.match(sql,/COMMIT$/);
+  }
+  assert.match(authLookupSql(staff,9000),/^BEGIN READ ONLY; SET LOCAL/);
+  assert.match(authLookupSql(admin,9000),/task4_validate_auth_session/);
+  for(const value of [{...admin,sid:"bad"},{...admin,sub:"0"},{...admin,principal_type:"hotel_staff"},
+    {...staff,slug:"bad slug"},{...staff,slug:""},{...staff,kind:"other"}]){
+    assert.throws(()=>authLookupSql(value,4000));
+  }
+});

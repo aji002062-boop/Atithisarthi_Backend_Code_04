@@ -3,7 +3,7 @@
 const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
 const { env } = require("../config/env");
-const { withAuthTransaction } = require("./tenant-database");
+const { withAuthTransaction, readAuthLookup } = require("./tenant-database");
 const { getConfiguredTenantAliasOrigins } = require("./public-hotel-access");
 
 const ACCESS_TOKEN_VERSION = 2;
@@ -216,9 +216,12 @@ async function getAdminLoginPrincipal(email, { transaction = withAuthTransaction
 }
 
 async function getStaffLoginCandidates(hotelSlug) {
-  const result = await queryJsonFunction(
+  const slug = String(hotelSlug || "").trim().toLowerCase();
+  const result = /^[a-z0-9-]{1,120}$/.test(slug) && env.tenantRuntimeEnabled
+    ? await readAuthLookup({kind:"staff-candidates", slug})
+    : await queryJsonFunction(
     "SELECT public.task4_get_staff_login_candidates($1) AS result",
-    [String(hotelSlug || "").trim().toLowerCase()],
+    [slug],
     { readOnly: true }
   );
   return Array.isArray(result) ? result : [];
@@ -277,8 +280,11 @@ async function createSession({ principalType, principalId, userAgent = "", reque
   };
 }
 
-async function validateSession(decoded, { transaction = withAuthTransaction } = {}) {
-  const result = await queryJsonFunction(
+async function validateSession(decoded, { transaction = withAuthTransaction, workspace = false } = {}) {
+  const result = workspace && env.tenantRuntimeEnabled && decoded.principal_type === PRINCIPAL_PLATFORM_ADMIN &&
+      transaction === withAuthTransaction && typeof decoded.sub === "string" && /^[1-9][0-9]{0,18}$/.test(decoded.sub)
+    ? await readAuthLookup({kind:"admin-session",sid:decoded.sid,sub:decoded.sub,principal_type:decoded.principal_type})
+    : await queryJsonFunction(
     "SELECT public.task4_validate_auth_session($1,$2,$3) AS result",
     [decoded.sid, decoded.principal_type, decoded.sub],
     { transaction }
