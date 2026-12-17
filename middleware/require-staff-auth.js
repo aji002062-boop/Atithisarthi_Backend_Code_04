@@ -30,7 +30,7 @@ async function checkCurrentAccess(req, res, decoded) {
   const permission = resolveRoutePermission(req.method, req.originalUrl || req.url);
   const [capability] = requirements(req, permission);
   const operation = operationForRequest(req);
-  const project = req.method === "GET" && /^\/api\/staff\/(?:orders(?:\/.*)?|menu|ordering-settings|kds\/orders|tables\/floor|support-requests|room-booking\/(?:rooms|operations|bookings|advance-policy|availability)|notifications\/(?:summary|stream))$/.test(String(req.originalUrl || req.url).split("?")[0]);
+  const project = req.method === "GET" && /^\/api\/staff\/(?:orders(?:\/.*)?|orders-reports|orders-item-sales-reports|menu|ordering-settings|kds\/orders|tables\/floor|support-requests|room-booking\/(?:rooms|operations|bookings|advance-policy|availability)|notifications\/(?:summary|stream))$/.test(String(req.originalUrl || req.url).split("?")[0]);
   if (!project) startStaffFoodRead(req, decoded);
   const {principal, decision, features} = await readStaffAccess(decoded, capability, operation, project);
   if (principal.status !== "active") {

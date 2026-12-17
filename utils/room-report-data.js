@@ -33,13 +33,28 @@ async function reconcileCheckoutAdvances(db, hotelSlug, bookings) {
     const receipts = await reportRows(options => db.from("room_checkout_receipts")
       .select("id,booking_id,room_amount", options).eq("hotel_slug", hotelSlug)
       .in("booking_id", group.map(b => b.id)).order("id"));
-    const byBooking = new Map(receipts.map(r => [String(r.booking_id), r]));
-    for (const booking of group) {
-      const receipt = byBooking.get(String(booking.id));
-      if (receipt?.room_amount == null) continue;
-      const prior = Math.round((Number(booking.total_amount) - Number(receipt.room_amount)) * 100) / 100;
-      if (Number.isFinite(prior) && prior >= 0) booking.advance_paid = Math.min(prior, Number(booking.advance_paid));
-    }
+    applyCheckoutAdvances(group, receipts);
+  }
+}
+
+// Embedded receipts can be either a to-one object or an ordered array.
+// Use the same reconciliation for the compact list and historical reports.
+function applyCheckoutAdvances(group, receipts) {
+  const byBooking = new Map(receipts.map(r => [String(r.booking_id), r]));
+  for (const booking of group) {
+    if (booking.booking_status !== "checked_out" || !(Number(booking.advance_paid) > 0)) continue;
+    const receipt = byBooking.get(String(booking.id));
+    if (receipt?.room_amount == null) continue;
+    const prior = Math.round((Number(booking.total_amount) - Number(receipt.room_amount)) * 100) / 100;
+    if (Number.isFinite(prior) && prior >= 0) booking.advance_paid = Math.min(prior, Number(booking.advance_paid));
+  }
+}
+
+function reconcileEmbeddedAdvances(bookings) {
+  for (const booking of bookings) {
+    const embedded = booking.checkout_amounts;
+    delete booking.checkout_amounts;
+    if (embedded) applyCheckoutAdvances([booking], Array.isArray(embedded) ? embedded : [embedded]);
   }
 }
 
@@ -69,4 +84,4 @@ async function roomReportData(db, hotelSlug, fromDate, toDate, cap) {
   return { bookings, rooms, roomTypes, payments, truncated:bookings.length >= cap };
 }
 
-module.exports = { reportRows, roomReportData, reconcileCheckoutAdvances };
+module.exports = { reportRows, roomReportData, reconcileCheckoutAdvances, reconcileEmbeddedAdvances };

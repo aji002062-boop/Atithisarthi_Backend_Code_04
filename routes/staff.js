@@ -4712,6 +4712,8 @@ router.post("/room-service-orders", requireStaffAuth, requireStaffRoomService, v
   }
 });
 
+const readDashboardOrders = require("../utils/staff-report-read").concurrentReportRead(fetchStaffOrdersForReports);
+
 router.get("/orders-reports", requireStaffAuth, requireStaffManagerAccess, requireStaffFoodReports, async (req, res) => {
   try {
     const hotelSlug = String(req.staffHotelSlug || "").trim();
@@ -4724,7 +4726,7 @@ router.get("/orders-reports", requireStaffAuth, requireStaffManagerAccess, requi
     }
 
     const reportStarts = getStaffOperationalReportStarts();
-    const orders = await fetchStaffOrdersForReports({
+    const orders = await readDashboardOrders(req, {
       hotelSlug,
       startDate: reportStarts.earliestStart
     });
@@ -4763,7 +4765,7 @@ router.get("/orders-item-sales-reports", requireStaffAuth, requireStaffManagerAc
     }
 
     const reportStarts = getStaffOperationalReportStarts();
-    const orders = await fetchStaffOrdersForReports({
+    const orders = await readDashboardOrders(req, {
       hotelSlug,
       startDate: reportStarts.earliestStart
     });

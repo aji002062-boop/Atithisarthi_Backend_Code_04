@@ -1,5 +1,5 @@
 const express = require("express");
-const { reconcileCheckoutAdvances } = require("../utils/room-report-data");
+const { reconcileCheckoutAdvances, reconcileEmbeddedAdvances } = require("../utils/room-report-data");
 const { ZodError } = require("zod");
 const {
   requireStaffAuth,
@@ -1116,11 +1116,19 @@ router.get("/bookings", async (req, res) => {
       });
     }
 
+    const withReceipts = canViewFinancial && !!req.staffReadFeatures;
+    const fields = withReceipts
+      ? ROOM_BOOKING_SUMMARY_SELECT + ",checkout_amounts:room_checkout_receipts!room_checkout_receipts_booking_id_fkey(id,booking_id,room_amount)"
+      : ROOM_BOOKING_SUMMARY_SELECT;
     let query = supabase
       .from("room_bookings")
-      .select(ROOM_BOOKING_SUMMARY_SELECT, { count: "exact" })
+      .select(fields, { count: "exact" })
       .eq("hotel_slug", hotelSlug)
       .eq("rooms.hotel_slug", hotelSlug);
+    if (withReceipts) {
+      query = query.eq("checkout_amounts.hotel_slug", hotelSlug)
+        .order("id", {referencedTable:"checkout_amounts", ascending:true});
+    }
 
     if (status) query = query.eq("booking_status", status);
     if (paymentStatus) query = query.eq("payment_status", paymentStatus);
@@ -1186,7 +1194,8 @@ router.get("/bookings", async (req, res) => {
 
     const total = Math.max(0, Number(count || 0) || 0);
     const totalPages = Math.max(1, Math.ceil(total / limit));
-    if (canViewFinancial) await reconcileCheckoutAdvances(supabase, hotelSlug, data || []);
+    if (withReceipts) reconcileEmbeddedAdvances(data || []);
+    else if (canViewFinancial) await reconcileCheckoutAdvances(supabase, hotelSlug, data || []);
     res.set("Cache-Control", "private, no-store");
     res.json({
       success: true,
