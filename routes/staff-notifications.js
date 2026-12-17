@@ -276,14 +276,16 @@ async function readStaffNotificationSnapshot(req, context, cardKeys) {
   // If the general window is full and a type was excluded, fetch the exact
   // filtered window to retain older eligible events and the lower-bound flag.
   const candidate = req.dashboardRead?.summary?.[0];
-  const scopedEvents = candidate?.events.filter(e=>eventTypes.includes(e.event_type));
+  const {decodeSummaryEvents,summarySql} = require("../utils/staff-dashboard-read");
+  const scopedEvents = candidate && decodeSummaryEvents(candidate.events).filter(e=>eventTypes.includes(e.event_type));
   const complete = candidate && (candidate.events.length < NOTIFICATION_EVENT_WINDOW ||
     scopedEvents.length === candidate.events.length);
   const snapshot = complete
     ? {events:scopedEvents,cursors:candidate.cursors.filter(c=>cardKeys.includes(c.card_key))}
     : (await readStaffSnapshot(getTenantRequestScope(req), context.hotelSlug,
-        require("../utils/staff-dashboard-read").summarySql, [eventTypes,context.staffId,cardKeys])).rows[0];
-  return [snapshot.events.filter(event => cardKeys.includes(resolveNotificationCardKey(event))),
+        summarySql, [eventTypes,context.staffId,cardKeys])).rows[0];
+  const events = complete ? snapshot.events : decodeSummaryEvents(snapshot.events);
+  return [events.filter(event => cardKeys.includes(resolveNotificationCardKey(event))),
     acknowledgementFromRows(snapshot.cursors)];
 }
 

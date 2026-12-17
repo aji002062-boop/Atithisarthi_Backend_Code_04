@@ -235,3 +235,25 @@ test("a login hint alone cannot grant access to the live Kitchen projection",asy
     assert.equal(called,!Object.keys(change).length);
   }
 });
+
+test("compact event rows preserve notification routing, timestamps and unread counts",()=>{
+  const {decodeSummaryEvents}=require("../utils/staff-dashboard-read");
+  const {resolveNotificationCardKey}=require("../utils/notification-card-map");
+  const {buildNotificationSummary}=require("../utils/notification-summary");
+  const at="2026-12-17T09:00:14+00:00";
+  const events=decodeSummaryEvents([
+    [21,at,"order_created",["staff",null,null,"qr",null]],
+    [20,at,"order_created",[null,null,"website",null,"room_service"]],
+    [19,at,"order_created",[null,null,"website",null,null]],
+    [18,at,"order_created",[null,null,"staff",null,null]],
+    [17,at,"booking_request",null]
+  ]);
+  assert.deepEqual(events.slice(0,4).map(resolveNotificationCardKey),
+    ["qr-orders","staff-orders","website-orders","staff-orders"]);
+  assert.deepEqual(events[4],{id:17,created_at:at,event_type:"booking_request"});
+  assert.deepEqual(decodeSummaryEvents([]),[]);
+  const ctx={hotelSlug:"example",isManager:true,canUseFood:true};
+  const summary=buildNotificationSummary(ctx,events,{available:true,cursors:{"staff-orders":18}});
+  assert.deepEqual(summary.cards["staff-orders"].unreadEventIds,[20]);
+  assert.equal(summary.cards["staff-orders"].latestAt,at);
+});

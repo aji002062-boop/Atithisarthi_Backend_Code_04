@@ -564,7 +564,9 @@ function staffAccessSql(claims, capability, operation, timeout, includeFeatures 
     ? require("./staff-dashboard-read").dashboardSql(includeFeatures,capability) : null;
   // Role comes from this transaction's validated session. Do not infer
   // receipt access from a query parameter, scheduling hint or JWT.
-  const rowsFor = select => `ARRAY(SELECT to_jsonb(t) FROM (${select}) t)`;
+  // One JSON value avoids escaping each row as a PostgreSQL array
+  // element and parsing every nested value again on the event loop.
+  const rowsFor = select => `(SELECT coalesce(json_agg(t), '[]'::json) FROM (${select}) t)`;
   const page = dashboard && includeFeatures.kind === "bookings"
     ? `CASE WHEN principal->>'role' = 'owner' THEN ${rowsFor(require("./staff-dashboard-read").dashboardSql(includeFeatures, capability, true))}
             WHEN principal->>'role' = 'staff' THEN ${rowsFor(dashboard)} END`
@@ -584,7 +586,7 @@ function staffAccessSql(claims, capability, operation, timeout, includeFeatures 
     SELECT principal, decision, features,
       CASE WHEN principal->>'status' = 'active' AND decision->>'allowed' = 'true'
              AND principal->>'kds_role' = 'kitchen'
-        THEN ARRAY(SELECT to_jsonb(t) FROM (${require("./staff-order-projection").activeKitchenSql()}) t)
+        THEN ${rowsFor(require("./staff-order-projection").activeKitchenSql())}
       END AS active_tickets FROM auth` : order ? `)
     SELECT principal, decision, features,
       CASE WHEN principal->>'status' = 'active' AND decision->>'allowed' = 'true'
