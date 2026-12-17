@@ -56,3 +56,29 @@ test("a committed projection stays internal and denied or unrelated streams neve
   assert.equal(regular[0].kitchen,undefined);
   assert(!JSON.stringify([kds,regular]).includes("internal"));
 });
+
+test("a fresh stream decision belongs to one delivery and stays off the wire",async t=>{
+  const {staffAccessSql}=require("../utils/tenant-database");
+  const sql=staffAccessSql({sid:require("crypto").randomUUID(),sub:"1",principal_type:"hotel_staff"},
+    "pos","read",15000,"kitchen-event");
+  assert.equal(sql.match(/task4_validate_auth_session/g).length,1);
+  assert.equal(sql.match(/saas_control.can_use/g).length,2);
+  assert.match(sql,/'continuity'::text,'read'::text/);
+  const request=new EventEmitter(), received=[], checked=[];
+  const response={write(line){if(line.includes("order_changed")) received.push(line)},end(){request.emit("close")}};
+  const context={hotelSlug:"example",canUseFood:true,
+    readKitchenChange:async (id,projection,onAccess)=>{
+      if(id===1) onAccess({secret:"internal"});
+      return {orderId:String(id),tickets:[{id}]};
+    },
+    stillAuthorized:async access=>{checked.push(access?.secret);return !!access;}
+  };
+  t.after(subscribeToNotificationEvents({request,response,context}));
+  publishOrderChange("example",1);
+  await new Promise(done=>setImmediate(done));
+  publishOrderChange("example",2);
+  await new Promise(done=>setImmediate(done));
+  assert.deepEqual(checked,["internal",undefined]);
+  assert.equal(received.length,1);
+  assert.ok(!received[0].includes("internal"));
+});

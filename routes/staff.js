@@ -3619,11 +3619,11 @@ async function readKitchenTickets(req, {hotelSlug, limit, includeCancelled, incl
 // New tickets on a managed kitchen stream use the exact GET route guards.
 // Reconstruct only the server-owned route and the subscriber's bearer header.
 // Never project the creator's raw payload or rely on the stream's old grants.
-async function readLiveKitchenChange(stream, orderId, projection) {
+async function readLiveKitchenChange(stream, orderId, projection, onKitchenAccess) {
   if (!/^[1-9][0-9]*$/.test(String(orderId))) return null;
   const req = {
     method:"GET", originalUrl:"/api/staff/kds/orders", url:"/api/staff/kds/orders",
-    query:{}, headers:{authorization:stream.headers.authorization}
+    query:{}, onKitchenAccess, headers:{authorization:stream.headers.authorization}
   };
   const denied = {status() { return this; }, json() { return null; }};
   let permitted = false;

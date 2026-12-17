@@ -72,9 +72,14 @@ function deliver(event, orderId, projection) {
         if (subscribers.has(subscriber)) subscriber.response.end();
       };
       const read = subscriber.context.readKitchenChange;
+      // One closure per delivery. No access result survives an event or
+      // crosses subscribers. Missing projections take the normal fresh check.
+      let access;
       const change = orderId && read
-        ? (async () => read(orderId, projection))().catch(() => null) : null;
-      Promise.all([subscriber.context.stillAuthorized(),change]).then(([current,kitchen]) => {
+        ? (async () => read(orderId, projection, value => { access = value; }))().catch(() => null)
+        : Promise.resolve(null);
+      change.then(async kitchen => {
+        const current = await subscriber.context.stillAuthorized(access);
         if (!current) return close();
         if (!subscribers.has(subscriber)) return;
         const payload = kitchen && kitchen.orderId === String(orderId) ? {...event,kitchen} : event;

@@ -315,7 +315,8 @@ async function beginRestrictedTransaction(client, readOnly, timeout, orderScope 
   const begin = readOnly === true ? "BEGIN READ ONLY" : "BEGIN";
   const context = orderScope ?
     `; SELECT set_config('app.tenant_id','${orderScope.tenantId}',true) AS tenant_id, ` +
-    `set_config('app.property_id','${orderScope.propertyId}',true) AS property_id` : "";
+    `set_config('app.property_id','${orderScope.propertyId}',true) AS property_id` +
+    (readOnly ? "" : ", set_config('jit','off',true) AS jit") : "";
   const results = await client.query(
     `${begin}; SET LOCAL statement_timeout = '${timeout}ms'; ` +
     "SELECT rolname, rolcanlogin, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user" + context
@@ -433,6 +434,13 @@ function staffAccessSql(claims, capability, operation, timeout, includeFeatures 
       FROM checked
     )` : "";
   const order = includeFeatures === "table-order" && capability === "pos" && operation === "create";
+  // The kitchen stream needs both the current POS permission and the
+  // subscription continuity decision for this exact event and principal.
+  const stream = includeFeatures === "kitchen-event" && capability === "pos" && operation === "read";
+  const continuity = stream ? `, CASE WHEN principal->>'status'='active' THEN
+    saas_control.can_use((principal->>'session_id')::uuid,(principal->>'version')::bigint,
+      (principal->>'tenant_id')::uuid,(principal->>'property_id')::bigint,
+      'continuity'::text,'read'::text) END AS continuity` : "";
   const projection = includeFeatures ? `, (
       SELECT to_jsonb(f) FROM public.hotel_feature_settings f
       WHERE f.tenant_id = scoped.tid::uuid AND f.property_id = scoped.pid::bigint
@@ -443,7 +451,7 @@ function staffAccessSql(claims, capability, operation, timeout, includeFeatures 
       CASE WHEN principal->>'status' = 'active' AND decision->>'allowed' = 'true'
         THEN (SELECT to_jsonb(inputs) FROM (${orderInputsSql(true)}) inputs)
       END AS order_inputs FROM auth` : "";
-  return `BEGIN; SET LOCAL statement_timeout = '${timeout}ms';
+  return `BEGIN; SET LOCAL statement_timeout = '${timeout}ms';${stream || order ? ' SET LOCAL jit = off;' : ''}
     WITH checked AS MATERIALIZED (
       SELECT public.task4_validate_auth_session('${sid}'::uuid,'hotel_staff'::text,${BigInt(sub)}::bigint) AS principal
       FROM pg_catalog.pg_roles
@@ -454,7 +462,7 @@ function staffAccessSql(claims, capability, operation, timeout, includeFeatures 
       saas_control.can_use((principal->>'session_id')::uuid,(principal->>'version')::bigint,
         (principal->>'tenant_id')::uuid,(principal->>'property_id')::bigint,
         '${capability}'::text,'${operation}'::text)
-      END AS decision${projection}${extra};
+      END AS decision${continuity}${projection}${extra};
     COMMIT`;
 }
 
@@ -591,8 +599,9 @@ async function readStaffAccess(claims, capability, operation, includeFeatures = 
   const started = performance.now();
   try {
     const results = await getTenantPool().query(sql);
-    const row = results[2]?.rows?.[0];
-    if (results[3]?.command !== "COMMIT" || !row?.principal) {
+    // Optional transaction-local tuning adds a SET before the access query.
+    const row = results.at(-2)?.rows?.[0];
+    if (results.at(-1)?.command !== "COMMIT" || !row?.principal) {
       throw createConfigError("STAFF_ACCESS_UNVERIFIED","Access check did not complete");
     }
     metrics.database({durationMs:performance.now()-started});
