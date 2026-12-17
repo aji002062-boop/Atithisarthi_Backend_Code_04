@@ -318,7 +318,7 @@ const STAFF_MENU_FIELDS = [
   "category",
   "sort_order"
 ].join(",");
-const { STAFF_ORDER_LIST_FIELDS, STAFF_KDS_ORDER_FIELDS, scopedOrdersSql } = require("../utils/staff-order-projection");
+const { STAFF_ORDER_LIST_FIELDS, STAFF_KDS_ORDER_FIELDS, scopedOrdersSql, decodeOrderHistory } = require("../utils/staff-order-projection");
 const ORDER_BILLING_COLUMNS = [
   "payment_status",
   "billing_status",
@@ -3446,6 +3446,9 @@ async function readScopedStaffOrders(req, {hotelSlug, limit, rangeStart, kitchen
   const rows = projected ? req.staffActiveTickets :
     (await require("../utils/tenant-database").readStaffSnapshot(scope, hotelSlug,
       scopedOrdersSql({kitchen, activeOnly, rangeStart}), values)).rows;
+  if (!kitchen) {
+    for (const row of rows) row.ticket = decodeOrderHistory(row.ticket);
+  }
 
   const staffById = new Map(), rounds = new Map(), checkedOut = new Set();
   for (const {ticket, creator, rounds: entries, closed} of rows) {
@@ -4035,7 +4038,9 @@ router.get("/orders", requireStaffAuth, requireStaffFoodModule, async (req, res)
       buildStaffOrderResponse(order, staffById, { includeFinancials })
     );
 
-    res.json({
+    // Compress the final role-filtered list only. No login credentials,
+    // cookies, access checks or event streams use this path.
+    await require("../utils/staff-order-response").sendOrderList(req, res, {
       success: true,
       hotelSlug,
       range,

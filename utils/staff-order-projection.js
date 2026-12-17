@@ -61,6 +61,18 @@ const STAFF_KDS_ORDER_FIELDS = [
   "created_by_staff_id"
 ].join(",");
 
+// PostgreSQL sends each repeated column name once per row in a JSON
+// object. Use the same fixed column list in both directions for the
+// larger order history. Keep nullable fields, arrays and money intact.
+const historyColumns = STAFF_ORDER_LIST_FIELDS.split(",");
+const historyValues = historyColumns.map(column=>"o."+column).join(",");
+function decodeOrderHistory(values) {
+  if (!Array.isArray(values) || values.length !== historyColumns.length) {
+    throw new Error("Invalid order history projection");
+  }
+  return Object.fromEntries(historyColumns.map((name,index)=>[name,values[index]]));
+}
+
 // Fixed projections shared between the normal scoped read and the live
 // principal's active board. No user text is interpolated into these queries.
 function scopedOrdersSql({kitchen, activeOnly, rangeStart}) {
@@ -81,7 +93,7 @@ function scopedOrdersSql({kitchen, activeOnly, rangeStart}) {
        WHERE r.tenant_id = $1::uuid AND r.property_id = $2::bigint AND r.hotel_slug = $3
        GROUP BY r.order_id
     )
-    SELECT to_jsonb(o) AS ticket, rounds, ${closed} AS closed,
+    SELECT ${kitchen ? "to_jsonb(o)" : `jsonb_build_array(${historyValues})`} AS ticket, rounds, ${closed} AS closed,
       CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('id',s.id,'hotel_slug',s.hotel_slug,
         'display_name',s.display_name,'role',s.role) END AS creator
     FROM recent o LEFT JOIN batches ON batches.order_id = o.id::text
@@ -100,4 +112,4 @@ function activeKitchenSql() {
     .replaceAll("$4", "120");
 }
 
-module.exports = {STAFF_ORDER_LIST_FIELDS,STAFF_KDS_ORDER_FIELDS,scopedOrdersSql,activeKitchenSql};
+module.exports = {STAFF_ORDER_LIST_FIELDS,STAFF_KDS_ORDER_FIELDS,scopedOrdersSql,activeKitchenSql,decodeOrderHistory};

@@ -51,3 +51,35 @@ test("failed and truncated batches return no partial result and release their qu
   }
   assert.deepEqual(await read(),[{command:"SELECT"}]);
 });
+
+test("order projection preserves nullable fields, financial fractions and nested rounds",()=>{
+  const {decodeOrderHistory,STAFF_ORDER_LIST_FIELDS,scopedOrdersSql} = require("../utils/staff-order-projection");
+  const cols=STAFF_ORDER_LIST_FIELDS.split(",");
+  const order=Object.fromEntries(cols.map((col,i)=>[col,i]));
+  Object.assign(order,{items:[{qty:1,id:"tea",orderRoundSequence:2}],totals:{gst:0.15},paid_at:null});
+  const values=cols.map(col=>order[col]);
+  assert.deepEqual(decodeOrderHistory(values),order);
+  assert.throws(()=>decodeOrderHistory(values.slice(1)));
+  assert.ok(scopedOrdersSql({}).includes("jsonb_build_array("+cols.map(col=>"o."+col).join(",")+") AS ticket"));
+  assert.ok(scopedOrdersSql({kitchen:true}).includes("to_jsonb(o) AS ticket"));
+});
+
+test("only a negotiated order list compresses and its decoded JSON is identical", async () => {
+  const {sendOrderList}=require("../utils/staff-order-response");
+  const payload={orders:Array(110).fill({id:7,hotelSlug:"demo",items:[{name:"Coffee",qty:3}],financialsVisible:false})};
+  for (const accepts of ["gzip","identity",null]) {
+    const headers={};
+    const res={vary:name=>headers.vary=name,set:(k,v)=>headers[k]=v,send:x=>x,json:x=>x};
+    const req={headers:{"accept-encoding":accepts},acceptsEncodings:()=>accepts};
+    const result=await sendOrderList(req,res,payload);
+    assert.equal(headers.vary,"Accept-Encoding");
+    if(accepts==="gzip"){
+      assert.equal(headers["Content-Encoding"],"gzip");
+      assert.deepEqual(JSON.parse(require("node:zlib").gunzipSync(result)),payload);
+      assert.equal(await sendOrderList(req,res,{orders:[]}).then(x=>x.orders.length),0);
+    }else{
+      assert.equal(result,payload);
+      assert.equal(headers["Content-Encoding"],undefined);
+    }
+  }
+});
