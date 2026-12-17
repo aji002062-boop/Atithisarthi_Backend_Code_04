@@ -41,14 +41,20 @@ function tableResponse(row = {}) {
   };
 }
 
-async function resolveTableForOrder({ hotelSlug = "", restaurantTableId = "", tableNumber = "", enforceTableMaster = false, orderingSettings = null } = {}) {
+async function resolveTableForOrder({ hotelSlug = "", restaurantTableId = "", tableNumber = "", enforceTableMaster = false, orderingSettings = null, tableRows } = {}) {
   const scopedHotel = normalizeTableText(hotelSlug, 120);
   const requestedCode = normalizeTableCode(tableNumber);
   const requestedId = String(restaurantTableId || "").trim();
   if (!scopedHotel || !requestedCode) return { ok: false, status: 400, code: "TABLE_REQUIRED", message: "A valid table is required for this dine-in order." };
 
-  let query = supabase.from("restaurant_tables").select("*").eq("hotel_slug", scopedHotel);
-  if (requestedId) query = query.eq("id", requestedId);
+  let query;
+  if (Array.isArray(tableRows)) {
+    query = {data:tableRows.filter(row => row.hotel_slug === scopedHotel &&
+      (!requestedId || String(row.id) === requestedId))};
+  } else {
+    query = supabase.from("restaurant_tables").select("*").eq("hotel_slug", scopedHotel);
+    if (requestedId) query = query.eq("id", requestedId);
+  }
   // Staff may supply the pending settings decision. The table read is
   // independent, but its result is never interpreted before policy arrives.
   const [result, settings] = await Promise.all([query, orderingSettings]);

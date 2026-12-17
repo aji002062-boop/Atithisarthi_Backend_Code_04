@@ -1,7 +1,6 @@
 "use strict";
 
-const { withTenantTransaction } = require("./tenant-database");
-const { normalizeScope } = require("./tenant-public-hotel");
+const { readPublicRows, normalizeScope } = require("./tenant-public-hotel");
 
 const PUBLIC_POPUP_JSON_SQL = `
   jsonb_build_object(
@@ -27,27 +26,15 @@ async function fetchTenantPublicPopupNotifications(
   options = {}
 ) {
   const scope = normalizeScope(inputScope, requestedSlug);
-  const transactionRunner = options.transactionRunner || withTenantTransaction;
-  return transactionRunner(
-    { tenantId: scope.tenantId, propertyId: scope.propertyId },
-    async (client) => {
-      const result = await client.query(
-        `SELECT ${PUBLIC_POPUP_JSON_SQL} AS payload
+  const [result] = await readPublicRows(scope, [`SELECT ${PUBLIC_POPUP_JSON_SQL} AS payload
            FROM public.hotel_popup_notifications AS item
           WHERE item.tenant_id = $1::uuid
             AND item.property_id = $2::bigint
             AND item.hotel_slug = $3
             AND item.is_active = true
           ORDER BY item.priority DESC, item.created_at DESC
-          LIMIT 20`,
-        [scope.tenantId, scope.propertyId, scope.propertySlug]
-      );
-      return (Array.isArray(result?.rows) ? result.rows : [])
-        .map((row) => row?.payload)
-        .filter((row) => row && typeof row === "object");
-    },
-    { readOnly: true }
-  );
+          LIMIT 20`], options);
+  return result.rows.map(row => row?.payload).filter(row => row && typeof row === "object");
 }
 
 module.exports = {

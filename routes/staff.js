@@ -81,7 +81,9 @@ const {
 } = require("../utils/menu-combos");
 const {
   fetchHotelMenuCategories,
-  filterEligibleMenuItems
+  filterEligibleMenuItems,
+  normalizeMenuCategoryKey,
+  isCategoryEligible
 } = require("../utils/menu-categories");
 const {
   buildStaffMenuPayload
@@ -125,6 +127,7 @@ const {
 } = require("../utils/tenant-staff-session");
 const {
   buildStaffOrderingDisabledPayload,
+  buildHotelOrderingSettings,
   fetchHotelOrderingSettings,
   invalidateHotelOrderingSettings,
   isMissingHotelOrderingSettingsTableError
@@ -1017,9 +1020,45 @@ async function fetchCheckedInRoomServiceBooking({ hotelSlug = "", roomBookingId 
   };
 }
 
-async function calculateStaffTableOrderPricing({ hotelSlug, items }) {
+// One fresh, read-only projection for an authenticated table order. All
+// identifiers are validated again by the restricted snapshot reader. Other
+// item identifiers and legacy installations keep the bound Data API path.
+async function readTableOrderInputs(req, hotelSlug, items) {
+  if (!req.tenantContext || req.staffOrderFeatures?.hotelSlug !== hotelSlug ||
+      !env.tenantRuntimeEnabled || !env.tenantRuntimeWritesEnabled ||
+      process.env.SERVEHOTELS_CONNECTED_LOCAL === "true") return null;
+  const ids = [...new Set(items.map(item => String(item.id || "")))];
+  if (!ids.length || !ids.every(id => /^[a-zA-Z0-9_:.\-]{1,120}$/.test(id))) return null;
+  const scope = getTenantRequestScope(req);
+  const where = "tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3";
+  const {rows} = await require("../utils/tenant-database").readStaffSnapshot(scope, hotelSlug, `
+    SELECT
+      (SELECT to_jsonb(s) FROM public.hotel_ordering_settings s WHERE ${where}) AS settings,
+      (SELECT jsonb_build_object('hotel_slug',hotel_slug,'hotel_name',hotel_name,'gst_percent',gst_percent)
+         FROM public.hotel_profiles WHERE ${where}) AS hotel,
+      (SELECT jsonb_agg(to_jsonb(t)) FROM public.restaurant_tables t WHERE ${where}) AS tables,
+      (SELECT jsonb_agg(jsonb_build_object('category_key',category_key,'is_active',is_active,'staff_enabled',staff_enabled))
+         FROM public.menu_categories WHERE ${where}) AS categories,
+      (SELECT jsonb_agg(jsonb_build_object('hotel_slug',hotel_slug,'item_id',item_id,'name',name,
+         'price',price,'item_type',item_type,'category',category))
+         FROM public.menu_items WHERE ${where} AND is_available AND NOT is_archived
+          AND item_id::text = ANY($4::text[])) AS menu`, [ids]);
+  const data = rows[0];
+  if (!data?.hotel || !data.settings) return null;
+  const allowed = new Set((data.categories || []).filter(c => isCategoryEligible(c, "staff"))
+    .map(c => normalizeMenuCategoryKey(c.category_key)).filter(Boolean));
+  return {
+    orderingSettings:buildHotelOrderingSettings(data.settings, hotelSlug),
+    tableRows:data.tables || [],
+    hotel:data.hotel,
+    menu:new Map((data.menu || []).filter(i => allowed.has(normalizeMenuCategoryKey(i.category)))
+      .map(i => [String(i.item_id), i]))
+  };
+}
+
+async function calculateStaffTableOrderPricing({ hotelSlug, items, snapshot }) {
   const uniqueItemIds = [...new Set((items || []).map((item) => String(item.id || "")))].filter(Boolean);
-  const [hotelContext, menuItemsById] = await Promise.all([
+  const [hotelContext, menuItemsById] = snapshot ? [{hotel:snapshot.hotel}, snapshot.menu] : await Promise.all([
     getStaffOrderHotelContext(hotelSlug),
     getStaffAvailableMenuItemsById(hotelSlug, uniqueItemIds)
   ]);
@@ -3465,7 +3504,7 @@ router.patch(
 
 // Only list reads with a freshly resolved staff scope use this batch. The
 // stream's single-ticket path and legacy stores retain their original reads.
-async function readScopedStaffOrders(req, {hotelSlug, limit, rangeStart, kitchen = false}) {
+async function readScopedStaffOrders(req, {hotelSlug, limit, rangeStart, kitchen = false, activeOnly = false}) {
   const scope = getTenantRequestScope(req);
   const fields = kitchen ? STAFF_KDS_ORDER_FIELDS + ",payment_status,billing_status" : STAFF_ORDER_LIST_FIELDS;
   const values = rangeStart ? [limit, rangeStart.toISOString()] : [limit];
@@ -3479,7 +3518,8 @@ async function readScopedStaffOrders(req, {hotelSlug, limit, rangeStart, kitchen
         ${rangeStart ? "AND created_at >= $5::timestamptz" : ""}
       ORDER BY created_at DESC LIMIT $4
     ), batches AS (
-      SELECT r.order_id, jsonb_agg(to_jsonb(r) ORDER BY r.sequence_number) AS rounds
+      SELECT r.order_id, jsonb_agg(to_jsonb(r) ORDER BY r.sequence_number) AS rounds,
+             bool_or(coalesce(r.status::text, '') NOT IN ('served','cancelled')) AS open_round
         FROM public.order_rounds r JOIN recent o ON r.order_id = o.id::text
        WHERE r.tenant_id = $1::uuid AND r.property_id = $2::bigint AND r.hotel_slug = $3
        GROUP BY r.order_id
@@ -3490,6 +3530,8 @@ async function readScopedStaffOrders(req, {hotelSlug, limit, rangeStart, kitchen
     FROM recent o LEFT JOIN batches ON batches.order_id = o.id::text
     LEFT JOIN public.hotel_staff_access s ON s.id = o.created_by_staff_id
       AND s.tenant_id = $1::uuid AND s.property_id = $2::bigint AND s.hotel_slug = $3
+    ${kitchen && activeOnly ? `WHERE coalesce(o.kitchen_status::text, '') NOT IN ('served','cancelled')
+       OR batches.open_round IS TRUE` : ""}
     ORDER BY o.created_at DESC`, values);
 
   const staffById = new Map(), rounds = new Map(), checkedOut = new Set();
@@ -3535,7 +3577,11 @@ async function excludeCheckedOutRoomTickets(orders, hotelSlug, checkedOut) {
 async function readKitchenTickets(req, {hotelSlug, limit, includeCancelled, includeServed, orderId}) {
   let rawOrders, roundsByOrderId, createdByStaffMap;
   if (!orderId && canReadScopedStaffOrders(req)) {
-    const snapshot = await readScopedStaffOrders(req, {hotelSlug, limit, kitchen:true});
+    // Filter only after the same newest-N cutoff. A served original can
+    // have an outstanding add-on KOT. Never infer service from payment.
+    const snapshot = await readScopedStaffOrders(req, {
+      hotelSlug, limit, kitchen:true, activeOnly:!includeCancelled && !includeServed
+    });
     rawOrders = await excludeCheckedOutRoomTickets(snapshot.orders, hotelSlug, snapshot.checkedOut);
     roundsByOrderId = snapshot.rounds;
     createdByStaffMap = snapshot.staffById;
@@ -4104,16 +4150,18 @@ router.post("/orders", requireStaffAuth, requireStaffFoodModule, validateBody(st
     }
 
     const items = req.validatedBody.items || [];
-    const settings = fetchHotelOrderingSettings(hotelSlug);
+    const snapshot = await readTableOrderInputs(req, hotelSlug, items);
+    const settings = snapshot?.orderingSettings || fetchHotelOrderingSettings(hotelSlug);
     const [orderingSettings, tableResult, priceResult] = await Promise.all([
       settings,
       resolveTableForOrder({
         hotelSlug,
         restaurantTableId: req.validatedBody.restaurantTableId,
         tableNumber: normalizeStaffText(req.validatedBody.tableNumber, 80),
-        orderingSettings: settings
+        orderingSettings: settings,
+        tableRows: snapshot?.tableRows
       }).then(value => ({value}), error => ({error})),
-      calculateStaffTableOrderPricing({hotelSlug, items})
+      calculateStaffTableOrderPricing({hotelSlug, items, snapshot})
         .then(pricing => ({pricing}), error => ({error}))
     ]);
     if (orderingSettings.staffOrderingEnabled === false) {

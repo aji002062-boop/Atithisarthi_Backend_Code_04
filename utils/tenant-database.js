@@ -620,6 +620,7 @@ module.exports = {
   staffAccessSql,
   staffSnapshotSql,
   readStaffSnapshot,
+  readTenantSnapshot: readStaffSnapshot,
   readStaffAccess,
   closeTenantPool,
   createRestrictedRuntimePool,

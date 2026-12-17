@@ -1,6 +1,6 @@
 "use strict";
 
-const { withTenantTransaction } = require("./tenant-database");
+const { readTenantSnapshot } = require("./tenant-database");
 const {
   buildHotelOrderingSettings
 } = require("./hotel-ordering-settings");
@@ -64,99 +64,69 @@ function getSinglePayload(result, label) {
   return rows[0]?.payload || null;
 }
 
-async function runReadOnlyScope(scope, work, options = {}) {
-  const transactionRunner =
-    options.transactionRunner || withTenantTransaction;
-  return transactionRunner(
-    {
-      tenantId: scope.tenantId,
-      propertyId: scope.propertyId
-    },
-    work,
-    { readOnly: true }
-  );
+// Called after current hostname and public access admission. Each entry
+// is a fixed, single-column statement with the same three scope parameters.
+// Keep the database order, duplicate detection and column allowlists intact.
+async function readPublicRows(scope, statements, options) {
+  if (options.transactionRunner) {
+    return options.transactionRunner(
+      {tenantId:scope.tenantId, propertyId:scope.propertyId},
+      async client => {
+        const results = [];
+        for (const sql of statements) {
+          results.push(await client.query(sql, [scope.tenantId, scope.propertyId, scope.propertySlug]));
+        }
+        return results;
+      },
+      {readOnly:true}
+    );
+  }
+  if (statements.length === 1) {
+    return [await readTenantSnapshot(scope, scope.propertySlug, statements[0])];
+  }
+  const fields = statements.map(sql => `ARRAY(${sql})`);
+  const result = await readTenantSnapshot(scope, scope.propertySlug,
+    `SELECT jsonb_build_array(${fields.join(", ")}) AS groups`);
+  const groups = result.rows[0]?.groups;
+  if (!Array.isArray(groups) || groups.length !== statements.length || !groups.every(Array.isArray)) {
+    throw createTenantPublicHotelError("PUBLIC_READ_INVALID", "Incomplete public projection");
+  }
+  return groups.map(values => ({rows:values.map(payload => ({payload}))}));
 }
 
-async function fetchTenantPublicOrderingSettings(
-  inputScope,
-  requestedSlug,
-  options = {}
-) {
-  const scope = normalizeScope(inputScope, requestedSlug);
-  return runReadOnlyScope(
-    scope,
-    async (client) => {
-      const result = await client.query(
-        `SELECT to_jsonb(settings) AS payload
+const ORDERING_SQL = `SELECT to_jsonb(settings) AS payload
            FROM public.hotel_ordering_settings AS settings
           WHERE settings.tenant_id = $1::uuid
             AND settings.property_id = $2::bigint
             AND settings.hotel_slug = $3
-          LIMIT 2`,
-        [scope.tenantId, scope.propertyId, scope.propertySlug]
-      );
-      return buildHotelOrderingSettings(
-        getSinglePayload(result, "ordering settings"),
-        scope.propertySlug
-      );
-    },
-    options
-  );
-}
-
-async function fetchTenantPublicHotelBundle(
-  inputScope,
-  requestedSlug,
-  options = {}
-) {
-  const scope = normalizeScope(inputScope, requestedSlug);
-  return runReadOnlyScope(
-    scope,
-    async (client) => {
-      const profileResult = await client.query(
-        `SELECT ${PUBLIC_HOTEL_PROFILE_JSON_SQL} AS payload
+          LIMIT 2`;
+const PROFILE_SQL = `SELECT ${PUBLIC_HOTEL_PROFILE_JSON_SQL} AS payload
            FROM public.hotel_profiles AS profile
           WHERE profile.tenant_id = $1::uuid
             AND profile.property_id = $2::bigint
             AND profile.hotel_slug = $3
-          LIMIT 2`,
-        [scope.tenantId, scope.propertyId, scope.propertySlug]
-      );
-      const profile = getSinglePayload(profileResult, "hotel profile");
+          LIMIT 2`;
 
-      if (!profile) {
-        return {
-          profile: null,
-          orderingSettings: buildHotelOrderingSettings(
-            null,
-            scope.propertySlug
-          )
-        };
-      }
+async function fetchTenantPublicOrderingSettings(inputScope, requestedSlug, options = {}) {
+  const scope = normalizeScope(inputScope, requestedSlug);
+  const [result] = await readPublicRows(scope, [ORDERING_SQL], options);
+  return buildHotelOrderingSettings(getSinglePayload(result, "ordering settings"), scope.propertySlug);
+}
 
-      const settingsResult = await client.query(
-        `SELECT to_jsonb(settings) AS payload
-           FROM public.hotel_ordering_settings AS settings
-          WHERE settings.tenant_id = $1::uuid
-            AND settings.property_id = $2::bigint
-            AND settings.hotel_slug = $3
-          LIMIT 2`,
-        [scope.tenantId, scope.propertyId, scope.propertySlug]
-      );
-
-      return {
-        profile,
-        orderingSettings: buildHotelOrderingSettings(
-          getSinglePayload(settingsResult, "ordering settings"),
-          scope.propertySlug
-        )
-      };
-    },
-    options
-  );
+async function fetchTenantPublicHotelBundle(inputScope, requestedSlug, options = {}) {
+  const scope = normalizeScope(inputScope, requestedSlug);
+  const [profileResult, settingsResult] = await readPublicRows(scope, [PROFILE_SQL, ORDERING_SQL], options);
+  const profile = getSinglePayload(profileResult, "hotel profile");
+  return {
+    profile,
+    orderingSettings: buildHotelOrderingSettings(
+      profile ? getSinglePayload(settingsResult, "ordering settings") : null, scope.propertySlug
+    )
+  };
 }
 
 module.exports = {
+  readPublicRows,
   fetchTenantPublicHotelBundle,
   fetchTenantPublicOrderingSettings,
   getSinglePayload,

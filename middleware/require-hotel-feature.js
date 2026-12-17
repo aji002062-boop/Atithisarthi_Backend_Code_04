@@ -63,8 +63,10 @@ function requireHotelFeature(
     }
 
     try {
-      const scoped = !supabaseClient && req.method === "GET" && resolveHotelSlug === resolveStaffHotelSlug &&
-        req.staffReadFeatures?.hotelSlug === hotelSlug ? req.staffReadFeatures : null;
+      const projected = req.method === "GET" ? req.staffReadFeatures :
+        (req.method === "POST" && featureKey === "food" ? req.staffOrderFeatures : null);
+      const scoped = !supabaseClient && resolveHotelSlug === resolveStaffHotelSlug &&
+        projected?.hotelSlug === hotelSlug ? projected : null;
       const featureConfig = scoped || ((featureKey === "food" || (featureKey === "rooms" && req.method === "GET")) &&
         resolveHotelSlug === resolveStaffHotelSlug && !supabaseClient
         ? await foodRead.read(req, hotelSlug)
