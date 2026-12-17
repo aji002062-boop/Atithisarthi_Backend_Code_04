@@ -249,7 +249,7 @@ async function recordSecurityEvent({
   );
 }
 
-async function createSession({ principalType, principalId, userAgent = "", requestId = null }, {transaction = withAuthTransaction, checkStaffAccess = false, staffScope = null} = {}) {
+async function createSession({ principalType, principalId, userAgent = "", requestId = null }, {transaction, checkStaffAccess = false, staffScope = null} = {}) {
   assertSessionConfig();
   const type = normalizePrincipalType(principalType);
   const id = normalizePrincipalId(principalId);
@@ -261,9 +261,16 @@ async function createSession({ principalType, principalId, userAgent = "", reque
   if ((checkStaffAccess || staffScope) && type !== PRINCIPAL_HOTEL_STAFF) {
     throw securityError("AUTH_PRINCIPAL_TYPE_INVALID", "Staff access requires a staff session");
   }
+  const scopedLogin = staffScope && transaction === undefined;
+  const guard = scopedLogin ? `
+    FROM pg_catalog.pg_roles WHERE rolname=current_user AND rolname='app_tenant_runtime'
+      AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
+      AND current_setting('app.tenant_id',true)::uuid = $10::uuid
+      AND current_setting('app.property_id',true)::bigint = $11::bigint
+      AND current_setting('statement_timeout')::interval = $13::interval` : "";
   const create = `SELECT public.task4_create_auth_session(
     $1,$2,$3,$4,$5,$6,$7,$8,$9
-  ) AS result`;
+  ) AS result${guard}`;
   // The mandatory decision uses only the newly issued session. Both
   // functions run on the same restricted transaction, with bound values.
   const decision = checkStaffAccess ? `, CASE WHEN result->>'status'='created' THEN
@@ -296,8 +303,10 @@ async function createSession({ principalType, principalId, userAgent = "", reque
       WHERE f.tenant_id=$10 AND f.property_id=$11 AND f.hotel_slug=$12
     ) AS features FROM verified JOIN recorded ON recorded.id=$3`;
   }
-  const row = await transaction(async client => (await client.query(sql, params)).rows?.[0],
-    {readOnly:false});
+  const row = scopedLogin
+    ? (await require("./tenant-database").runScopedLogin(staffScope,sql,params)).rows[0]
+    : await (transaction || withAuthTransaction)(async client => (await client.query(sql, params)).rows?.[0],
+      {readOnly:false});
   const principal = row?.result;
   if (principal?.status !== "created") {
     throw securityError("AUTH_SESSION_CREATE_FAILED", "Authentication session could not be created");

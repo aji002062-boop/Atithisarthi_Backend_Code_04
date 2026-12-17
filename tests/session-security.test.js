@@ -383,3 +383,36 @@ test("scoped login uses bound tenant identifiers and requires an active matching
   await assert.rejects(auth.createSession({...input,principalType:"platform_admin"},opts),
     {code:"AUTH_PRINCIPAL_TYPE_INVALID"});
 });
+
+test("one scoped staff write keeps identity guards, binding and fail-closed session issuance",async t=>{
+  const scope={tenantId:TENANT_A,propertyId:"7",propertySlug:"hotel-a"};
+  const input={principalType:auth.PRINCIPAL_HOTEL_STAFF,principalId:STAFF_ID};
+  const opts={staffScope:scope,checkStaffAccess:true};
+  const run=tenantDatabase.runScopedLogin;
+  t.after(()=>{tenantDatabase.runScopedLogin=run});
+  let count=0;
+  const pool={async query(q){
+    count++;
+    const steps=[],bound=[];
+    q.prepare({parse({text}){steps.push(text)},describe(){},execute(){},bind({values}){bound.push(values)},
+      sync(){steps.push("sync")},parsedStatements:{},submittedNamedStatements:{}});
+    assert.equal(steps.length,3);
+    assert.equal(steps[2],"sync");
+    for(const sql of steps.slice(0,2))assert.match(sql,/rolcanlogin AND NOT rolsuper AND NOT rolbypassrls/);
+    assert.match(steps[1],/current_setting\('app.tenant_id'/);
+    assert.match(steps[1],/current_setting\('app.property_id'/);
+    assert.match(steps[1],/saas_control.can_use/);
+    assert.deepEqual(bound[0].slice(0,2),[TENANT_A,"7"]);
+    assert.deepEqual(bound[1].slice(9,12),[TENANT_A,"7","hotel-a"]);
+    const result=await fakeQuery(steps[1],q.values);
+    return [{rows:[{tenant_id:TENANT_A,property_id:"7"}]},
+      {command:"SELECT",rows:count===1?result.rows:[]}];
+  }};
+  tenantDatabase.runScopedLogin=(s,sql,v)=>run(s,sql,v,pool);
+  const session=await auth.createSession(input,opts);
+  assert.equal(auth.verifyAccessToken(session.accessToken).sid,session.principal.session_id);
+  await assert.rejects(auth.createSession(input,opts),{code:"TENANT_CONTEXT_INVALID"});
+  tenantDatabase.runScopedLogin=(s,sql,v)=>run({...s,tenantId:TENANT_B},sql,v,pool);
+  await assert.rejects(auth.createSession(input,opts),{code:"TENANT_CONTEXT_INVALID"});
+  assert.equal(count,2);
+});

@@ -831,7 +831,7 @@ function buildStaffRouteTransferResponse(order = {}) {
   };
 }
 
-const { withAuthTransaction, withTenantTransaction } = require("../utils/tenant-database");
+const { withAuthTransaction } = require("../utils/tenant-database");
 const { issueStaffLogin, projectFeatures } = require("../saas/entitlements");
 
 function buildStaffUserResponse(staffAccess, features = null) {
@@ -3145,8 +3145,7 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
       };
       let issued;
       if (env.tenantRuntimeWritesEnabled) {
-        issued = await withTenantTransaction(scope, client =>
-          issueStaffLogin(input, work => work(client), scope), {readOnly:false, orderSetup:true});
+        issued = await issueStaffLogin(input, undefined, scope);
         featureConfig = normalizeHotelFeatureConfig(issued.session.featureRow || {}, scope.propertySlug);
       } else {
         [issued, featureConfig] = await Promise.all([

@@ -345,7 +345,23 @@ async function readStaffSnapshot(scope, slug, select, values = []) {
 // transaction-local limits and RLS, the second must independently verify
 // scope before invoking the existing atomic RPC. pg resolves on ReadyForQuery
 // after commit and rolls back on an error. Never retry an ambiguous write.
-class TableOrderQuery extends require("pg").Query {
+class ScopedWriteQuery extends require("pg").Query {
+  prepare(connection) {
+    // Unnamed portals, no row limit. Only pg's final execute emits Sync.
+    connection.parse({name:"", text:`SELECT
+      set_config('app.tenant_id',$1::text,true) AS tenant_id,
+      set_config('app.property_id',$2::text,true) AS property_id,
+      set_config('statement_timeout',$3::text,true), set_config('jit','off',true)
+      FROM pg_catalog.pg_roles WHERE rolname=current_user AND rolname='app_tenant_runtime'
+        AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls`});
+    connection.bind({statement:"", portal:"", values:this.scopeValues});
+    connection.describe({type:"P", name:""});
+    connection.execute({portal:"",rows:0});
+    super.prepare(connection);
+  }
+}
+
+class TableOrderQuery extends ScopedWriteQuery {
   constructor(scope, args, timeout) {
     const {tenantId, propertyId} = normalizeTenantContext(scope);
     if (!Number.isSafeInteger(timeout) || timeout < 1 ||
@@ -369,31 +385,38 @@ class TableOrderQuery extends require("pg").Query {
     });
     this.scopeValues = [tenantId, propertyId, timeout+"ms"];
   }
-
-  prepare(connection) {
-    // Unnamed portals, no row limit. Only pg's final execute emits Sync.
-    connection.parse({name:"", text:`SELECT
-      set_config('app.tenant_id',$1::text,true) AS tenant_id,
-      set_config('app.property_id',$2::text,true) AS property_id,
-      set_config('statement_timeout',$3::text,true), set_config('jit','off',true)
-      FROM pg_catalog.pg_roles WHERE rolname=current_user AND rolname='app_tenant_runtime'
-        AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls`});
-    connection.bind({statement:"", portal:"", values:this.scopeValues});
-    connection.describe({type:"P", name:""});
-    connection.execute({portal:"",rows:0});
-    super.prepare(connection);
-  }
 }
 
 async function runTableOrder(scope, args, pool = getTenantPool()) {
-  const request = new TableOrderQuery(scope, args, getStatementTimeoutMs());
+  return runScopedWrite(new TableOrderQuery(scope, args, getStatementTimeoutMs()),pool);
+}
+
+// Staff session creation is the other single, guarded write. The second
+// statement checks the role, deadline and scope again before calling the
+// existing session function. No token is signed until the final Sync.
+async function runScopedLogin(scope, text, values, pool = getTenantPool()) {
+  const {tenantId, propertyId} = normalizeTenantContext(scope);
+  const timeout = getStatementTimeoutMs();
+  if (values.length !== 12 || values[1] !== "hotel_staff" || values[9] !== tenantId ||
+      String(values[10]) !== propertyId || !scope.propertySlug || values[11] !== scope.propertySlug ||
+      !Number.isSafeInteger(timeout) || timeout < 1 ||
+      !text.startsWith("WITH issued AS MATERIALIZED (SELECT public.task4_create_auth_session(") ||
+      !text.includes("current_setting('statement_timeout')::interval = $13::interval")) {
+    throw createConfigError("TENANT_CONTEXT_INVALID","Invalid staff login context");
+  }
+  const request = new ScopedWriteQuery({text,values:[...values,timeout+" milliseconds"]});
+  request.scopeValues = [tenantId,propertyId,timeout+"ms"];
+  return runScopedWrite(request,pool);
+}
+
+async function runScopedWrite(request,pool) {
   const started = performance.now();
   try {
     const result = await pool.query(request);
     if (result.length !== 2 || result[0]?.rows?.[0]?.tenant_id !== request.scopeValues[0] ||
         result[0]?.rows?.[0]?.property_id !== request.scopeValues[1] ||
         result[1]?.command !== "SELECT" || result[1]?.rows?.length !== 1) {
-      throw createConfigError("TENANT_CONTEXT_INVALID", "Unverified table order context");
+      throw createConfigError("TENANT_CONTEXT_INVALID", "Unverified scoped write context");
     }
     metrics.database({durationMs:performance.now()-started});
     return result[1];
@@ -784,6 +807,7 @@ module.exports = {
   runAuthTransaction,
   runTenantTransaction,
   runTableOrder,
+  runScopedLogin,
   withAuthTransaction,
   withTenantTransaction
 };
