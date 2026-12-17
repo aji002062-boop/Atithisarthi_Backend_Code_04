@@ -16,6 +16,31 @@ const STAFF_MENU_ITEM_JSON_SQL = `
   )
 `;
 
+const {NOTIFICATION_EVENT_WINDOW} = require("./notification-summary");
+const {NOTIFICATION_CARD_DEFINITIONS} = require("./notification-card-map");
+const settingsSql = `SELECT to_jsonb(settings) AS payload
+         FROM public.hotel_ordering_settings AS settings
+        WHERE settings.tenant_id = $1::uuid
+          AND settings.property_id = $2::bigint
+          AND settings.hotel_slug = $3
+        LIMIT 2`;
+const summarySql = `
+    SELECT ARRAY(
+      SELECT jsonb_build_object('id',id,'created_at',created_at,'event_type',event_type,
+        'payload', CASE WHEN event_type = 'order_created' THEN jsonb_strip_nulls(jsonb_build_object(
+          'orderSource',payload->'orderSource','orderType',payload->'orderType','source',payload->'source',
+          'orderContext',jsonb_build_object('orderSource',payload#>'{orderContext,orderSource}',
+            'orderType',payload#>'{orderContext,orderType}'))) END)
+      FROM public.notification_events
+      WHERE tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3
+        AND event_type = ANY($4::text[])
+      ORDER BY id DESC LIMIT ${NOTIFICATION_EVENT_WINDOW}
+    ) AS events, ARRAY(
+      SELECT jsonb_build_object('card_key',card_key,'acknowledged_through_id',acknowledged_through_id)
+      FROM public.notification_card_acknowledgements
+      WHERE tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3
+        AND staff_id = $5 AND card_key = ANY($6::text[])
+    ) AS cursors`;
 const menuSql = `SELECT ARRAY(SELECT ${STAFF_MENU_ITEM_JSON_SQL}
          FROM public.menu_items AS item
         WHERE item.tenant_id = $1::uuid
@@ -69,7 +94,9 @@ function dashboardRead(req, capability, env) {
   if (req.method !== "GET" || !env.tenantRuntimeEnabled || !env.tenantRuntimeWritesEnabled) return;
   const path = String(req.originalUrl || req.url).split("?")[0];
   const query = req.query || {};
+  if (capability === "continuity" && path === "/api/staff/notifications/summary") return {kind:"summary"};
   if (capability === "pos") {
+    if (path === "/api/staff/ordering-settings" && env.tenantRuntimeStaffOrderingSettingsEnabled) return {kind:"settings"};
     if (path === "/api/staff/menu" && env.tenantRuntimeStaffMenuEnabled) return {kind:"menu"};
     if (path === "/api/staff/orders" && (query.range === undefined || query.range === "recent")) {
       const limit = query.limit === undefined ? 50 : Number(query.limit);
@@ -78,6 +105,15 @@ function dashboardRead(req, capability, env) {
     }
   }
   if (capability !== "pms") return;
+  if (path === "/api/staff/room-booking/bookings" &&
+      Object.keys(query).every(k=>["source","page","limit","sort"].includes(k))) {
+    const parsed = require("../validators/rooms").staffRoomBookingListQuerySchema.safeParse(query);
+    if (parsed.success) {
+      const {source,page=1,limit=25,sort="created_desc"} = parsed.data;
+      if (page===1 && limit>=15 && limit<=50 && sort==="created_desc" && ["manual","website"].includes(source))
+        return {kind:"bookings",source,limit};
+    }
+  }
   if (path === "/api/staff/room-booking/rooms") return {kind:"rooms"};
   if (path === "/api/staff/room-booking/advance-policy") return {kind:"policy"};
   if (path === "/api/staff/room-booking/operations") {
@@ -91,6 +127,15 @@ function dashboardRead(req, capability, env) {
 function dashboardSql(spec, capability) {
   const args = ["auth.tid::uuid","auth.pid::bigint","(auth.principal->>'hotel_slug')"];
   let select;
+  if (capability === "continuity" && spec.kind === "summary") {
+    const keys=Object.keys(NOTIFICATION_CARD_DEFINITIONS);
+    const types=Array.from(new Set(keys.flatMap(key=>NOTIFICATION_CARD_DEFINITIONS[key].eventTypes)));
+    if (![...keys,...types].every(x=>/^[a-z_-]+$/.test(x))) throw new TypeError("Invalid card key");
+    select=summarySql;
+    args.push(`ARRAY['${types.join("','")}']`, "(auth.principal->>'principal_id')",
+      `ARRAY['${keys.join("','")}']`);
+  }
+  if (capability === "pos" && spec.kind === "settings") select = settingsSql;
   if (capability === "pos" && spec.kind === "menu") select = menuSql;
   if (capability === "pos" && spec.kind === "orders" &&
       Number.isInteger(spec.limit) && spec.limit >= 1 && spec.limit <= 50) {
@@ -98,6 +143,15 @@ function dashboardSql(spec, capability) {
     args.push(String(spec.limit));
   }
   if (capability === "pms") {
+    if (spec.kind === "bookings") {
+      const {bookingPageSql,ROOM_BOOKING_SOURCE_GROUPS:groups} = require("./room-booking-source");
+      select = bookingPageSql(spec.source,spec.limit,false);
+      for (const list of [groups.website,groups.manual]) {
+        if (!list.every(x=>/^[a-z_-]+$/.test(x))) throw new TypeError("Invalid booking source");
+        args.push(`ARRAY['${list.join("','")}']`);
+      }
+      args.push(String(spec.limit));
+    }
     if (spec.kind === "rooms") select = roomsSql;
     if (spec.kind === "policy") select = policySql;
     if (spec.kind === "operations" && [spec.start,spec.end].every(x =>
@@ -112,4 +166,4 @@ function dashboardSql(spec, capability) {
   return select.replace(/\$(\d+)/g,(_,i)=>args[Number(i)-1]);
 }
 
-module.exports = {dashboardRead,dashboardSql,menuSql,roomsSql,policySql,operationsSql};
+module.exports = {dashboardRead,dashboardSql,settingsSql,summarySql,menuSql,roomsSql,policySql,operationsSql};

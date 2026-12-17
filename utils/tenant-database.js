@@ -3,7 +3,7 @@ const path = require("path");
 const { Pool } = require("pg");
 const { createReadBatcher } = require("./tenant-read-batch");
 const readBatch = createReadBatcher();
-const accessBatch = createReadBatcher({delay:8});
+const accessBatch = createReadBatcher({delay:12});
 const logger = require("./logger");
 const { metrics } = require("./operational-metrics");
 
@@ -572,6 +572,7 @@ function staffAccessSql(claims, capability, operation, timeout, includeFeatures 
     SELECT principal, decision, features,
       CASE WHEN principal->>'status' = 'active' AND decision->>'allowed' = 'true'
              AND features IS NOT NULL
+             ${includeFeatures.kind === "bookings" ? "AND principal->>'role' = 'staff'" : ""}
         THEN ARRAY(SELECT to_jsonb(t) FROM (${dashboard}) t)
       END AS dashboard_rows FROM auth` : board ? `)
     SELECT principal, decision, features,

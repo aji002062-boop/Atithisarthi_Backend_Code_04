@@ -75,8 +75,7 @@ const SOURCE_COUNTS = `SELECT CASE WHEN booking_source = ANY($4::text[]) THEN 'w
 
 // The dashboard's first page and all source badges share one snapshot.
 // Keep search, historical filters and alternative sorts on the list adapter.
-async function readBookingFirstPage(scope, slug, source, limit, withReceipts) {
-  const {readStaffSnapshot} = require("./tenant-database");
+function bookingPageSql(source,limit,withReceipts) {
   const sourceCode = source === "manual" ? "$5" : source === "website" ? "$4" : null;
   if (!sourceCode || !Number.isInteger(limit) || limit < 15 || limit > 50) {
     throw new Error("Unsupported booking page");
@@ -86,7 +85,7 @@ async function readBookingFirstPage(scope, slug, source, limit, withReceipts) {
       FROM public.room_checkout_receipts c
       WHERE c.tenant_id = $1::uuid AND c.property_id = $2::bigint AND c.hotel_slug = $3
         AND c.booking_id = b.id ORDER BY c.id) AS checkout_amounts` : "";
-  const {rows:[result]} = await readStaffSnapshot(scope, slug, `
+  return `
     WITH visible AS MATERIALIZED (
       SELECT b.id,b.created_at FROM public.room_bookings b
        JOIN public.rooms r ON r.id = b.room_id
@@ -108,7 +107,13 @@ async function readBookingFirstPage(scope, slug, source, limit, withReceipts) {
           AND r.tenant_id = $1::uuid AND r.property_id = $2::bigint AND r.hotel_slug = $3
         WHERE b.tenant_id = $1::uuid AND b.property_id = $2::bigint AND b.hotel_slug = $3
         ORDER BY b.created_at DESC
-      ) page) AS data`, [ROOM_BOOKING_SOURCE_GROUPS.website,ROOM_BOOKING_SOURCE_GROUPS.manual,limit]);
+      ) page) AS data`;
+}
+
+async function readBookingFirstPage(scope, slug, source, limit, withReceipts) {
+  const {readStaffSnapshot} = require("./tenant-database");
+  const {rows:[result]} = await readStaffSnapshot(scope, slug, bookingPageSql(source,limit,withReceipts),
+    [ROOM_BOOKING_SOURCE_GROUPS.website,ROOM_BOOKING_SOURCE_GROUPS.manual,limit]);
   return result;
 }
 
@@ -129,6 +134,7 @@ async function readBookingSourceCounts(scope, slug, transaction) {
 }
 
 module.exports = {
+  bookingPageSql,
   readBookingFirstPage,
   readBookingSourceCounts,
   ROOM_BOOKING_SOURCE_GROUPS,

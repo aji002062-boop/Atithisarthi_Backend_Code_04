@@ -91,14 +91,28 @@ function compare(pin,digest,display) {
 }
 
 let signIns = 0;
+let pendingDisplays = 0;
+function delay(ms) { return new Promise(resolve=>setTimeout(resolve,ms)); }
 async function matchStaffPin(rows, pin, {kitchenDisplay = false} = {}) {
   signIns++;
+  const display = kitchenDisplay === true;
+  if (display) pendingDisplays++;
+  let lookingUp = true;
   try {
     // Include pending lookups so the first staff member in a login burst
     // does not immediately occupy every worker with speculative comparisons.
     const candidates = await rows;
-    return await compareCandidates(Array.isArray(candidates) ? candidates : [], pin, kitchenDisplay === true);
+    lookingUp = false;
+    if (display) pendingDisplays--;
+    // A sign-in already waiting on its lookup cannot enter the worker queue.
+    // Leave a bounded window for it before normal work fills all CPU slots.
+    if (!display && signIns > 1) {
+      const deadline = performance.now() + 115;
+      do { await delay(10); } while (pendingDisplays && performance.now() < deadline);
+    }
+    return await compareCandidates(Array.isArray(candidates) ? candidates : [], pin, display);
   } finally {
+    if (display && lookingUp) pendingDisplays--;
     signIns--;
   }
 }

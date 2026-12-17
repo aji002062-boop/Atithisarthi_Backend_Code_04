@@ -272,23 +272,17 @@ async function readStaffNotificationSnapshot(req, context, cardKeys) {
   const eventTypes = getAllowedEventTypes(cardKeys);
   if (!eventTypes.length) return [[], {available:false, cursors:{}}];
   const {readStaffSnapshot} = require("../utils/tenant-database");
-  const {rows:[snapshot]} = await readStaffSnapshot(getTenantRequestScope(req), context.hotelSlug, `
-    SELECT ARRAY(
-      SELECT jsonb_build_object('id',id,'created_at',created_at,'event_type',event_type,
-        'payload', CASE WHEN event_type = 'order_created' THEN jsonb_strip_nulls(jsonb_build_object(
-          'orderSource',payload->'orderSource','orderType',payload->'orderType','source',payload->'source',
-          'orderContext',jsonb_build_object('orderSource',payload#>'{orderContext,orderSource}',
-            'orderType',payload#>'{orderContext,orderType}'))) END)
-      FROM public.notification_events
-      WHERE tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3
-        AND event_type = ANY($4::text[])
-      ORDER BY id DESC LIMIT ${NOTIFICATION_EVENT_WINDOW}
-    ) AS events, ARRAY(
-      SELECT jsonb_build_object('card_key',card_key,'acknowledged_through_id',acknowledged_through_id)
-      FROM public.notification_card_acknowledgements
-      WHERE tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3
-        AND staff_id = $5 AND card_key = ANY($6::text[])
-    ) AS cursors`, [eventTypes,context.staffId,cardKeys]);
+  // Apply the current staff rights before counting the notification window.
+  // If the general window is full and a type was excluded, fetch the exact
+  // filtered window to retain older eligible events and the lower-bound flag.
+  const candidate = req.dashboardRead?.summary?.[0];
+  const scopedEvents = candidate?.events.filter(e=>eventTypes.includes(e.event_type));
+  const complete = candidate && (candidate.events.length < NOTIFICATION_EVENT_WINDOW ||
+    scopedEvents.length === candidate.events.length);
+  const snapshot = complete
+    ? {events:scopedEvents,cursors:candidate.cursors.filter(c=>cardKeys.includes(c.card_key))}
+    : (await readStaffSnapshot(getTenantRequestScope(req), context.hotelSlug,
+        require("../utils/staff-dashboard-read").summarySql, [eventTypes,context.staffId,cardKeys])).rows[0];
   return [snapshot.events.filter(event => cardKeys.includes(resolveNotificationCardKey(event))),
     acknowledgementFromRows(snapshot.cursors)];
 }

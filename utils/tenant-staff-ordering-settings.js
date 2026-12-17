@@ -71,7 +71,7 @@ async function fetchTenantStaffOrderingSettingsBundle(
 
   async function load(client) {
     const select = client ? client.query.bind(client)
-      : sql => readStaffSnapshot(scope, scope.propertySlug, sql);
+      : sql => options.projected ? {rows:options.projected} : readStaffSnapshot(scope, scope.propertySlug, sql);
     const params = [
       scope.tenantId,
       scope.propertyId,
@@ -105,12 +105,7 @@ async function fetchTenantStaffOrderingSettingsBundle(
     }
 
     const settingsResult = await select(
-      `SELECT to_jsonb(settings) AS payload
-         FROM public.hotel_ordering_settings AS settings
-        WHERE settings.tenant_id = $1::uuid
-          AND settings.property_id = $2::bigint
-          AND settings.hotel_slug = $3
-        LIMIT 2`,
+      require("./staff-dashboard-read").settingsSql,
       params
     );
     return {

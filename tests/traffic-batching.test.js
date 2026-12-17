@@ -144,11 +144,13 @@ test("persistent shared pool capacity rejection queues reads on live connections
 test("scoped dashboards select only fixed, compatible queries with validated dates and limits",()=>{
   const {dashboardRead,dashboardSql}=require("../utils/staff-dashboard-read");
   const {staffAccessSql}=require("../utils/tenant-database");
-  const env={tenantRuntimeEnabled:true,tenantRuntimeWritesEnabled:true,tenantRuntimeStaffMenuEnabled:true};
+  const env={tenantRuntimeEnabled:true,tenantRuntimeWritesEnabled:true,tenantRuntimeStaffMenuEnabled:true,tenantRuntimeStaffOrderingSettingsEnabled:true};
   const dates={checkInDate:"2026-12-17",checkOutDate:"2026-12-18"};
   const route=(path,query={},method="GET")=>({method,originalUrl:"/api/staff/"+path,query});
   const claims={sid:require("crypto").randomUUID(),principal_type:"hotel_staff",sub:"12"};
   for(const [path,key,cap,query] of [
+    ["notifications/summary","summary","continuity"],["ordering-settings","settings","pos"],
+    ["room-booking/bookings","bookings","pms",{source:"manual",limit:"25"}],
     ["menu","menu","pos"],["orders","orders","pos",{limit:"40"}],
     ["room-booking/rooms","rooms","pms"],["room-booking/advance-policy","policy","pms"],
     ["room-booking/operations","operations","pms",dates]
@@ -160,6 +162,14 @@ test("scoped dashboards select only fixed, compatible queries with validated dat
     assert.match(sql,/saas_control.can_use/);
     assert.match(sql,/decision->>'allowed' = 'true'/);
     assert.match(sql,/AS dashboard_rows FROM auth/);
+    if (key==="bookings") {
+      assert(!/room_checkout_receipts|advance_paid|total_amount|payment_status/.test(sql));
+      assert.match(sql,/principal->>'role' = 'staff'/);
+    }
+    if (key==="summary") {
+      assert.match(sql,/staff_id = .auth.principal->>'principal_id'/);
+      assert.match(sql,/LIMIT 500/);
+    }
     assert.match(sql,/auth.tid::uuid/);
     assert.match(sql,/auth.pid::bigint/);
     assert.match(sql,/auth.principal->>'hotel_slug'/);

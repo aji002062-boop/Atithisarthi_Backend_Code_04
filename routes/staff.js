@@ -3298,7 +3298,7 @@ router.get(
         await fetchTenantStaffOrderingSettingsBundle(
           getTenantRequestScope(req),
           hotelSlug,
-          { readFeatures: req.staffReadFeatures }
+          { readFeatures: req.staffReadFeatures, projected:req.dashboardRead?.settings }
         );
       if (!isHotelFeatureEnabled(tenantResult.featureConfig, "food")) {
         return res
