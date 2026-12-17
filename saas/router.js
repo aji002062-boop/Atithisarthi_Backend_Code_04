@@ -7,6 +7,11 @@ const rateLimit = require("express-rate-limit");
 const { readSaasConfig } = require("./config");
 const { createSaasStore } = require("./store");
 const { parseCommand, ownerSchema, READ_OPERATIONS } = require("./protocol");
+const { z } = require("zod");
+const scopeRead = z.object({
+  view: z.enum(["onboarding","subscriptions","domains","usage","support","audit"]),
+  tenantId: z.string().uuid().optional()
+}).strict();
 const { createMockBillingAdapter } = require("./mock-billing-adapter");
 
 function task8Error(code, status = 403) { return Object.assign(new Error(code), { code, status }); }
@@ -65,6 +70,7 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
 
   router.use((req, res, next) => {
     if ((req.method === "GET" && req.path === "/overview") ||
+        (req.method === "POST" && req.path === "/scope") ||
         (req.method === "POST" && req.path === "/command" && READ_OPERATIONS.has(req.body?.operation))) {
       res.locals.saasRead = true;
       return readLimiter(req, res, next);
@@ -95,8 +101,14 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
     }));
   }
 
-  router.get("/overview", guarded(async (req, res) => res.json({ success: true, data: store.workspace ? await store.workspace(req) : await store.execute(req, { operation: "overview", payload: {} }),
+  router.get("/overview", guarded(async (req, res) => res.json({ success: true, data: store.workspace ? {...await store.workspace(req), scopedTabs: !!store.readScope} : await store.execute(req, { operation: "overview", payload: {} }),
     safety: { productionActivationEnabled: false, providerBillingEnabled: false, notificationDeliveryEnabled: false } })));
+  router.post("/scope", guarded(async (req, res) => {
+    if (!store.readScope) throw task8Error("TASK8_DISABLED",503);
+    const result = await store.readScope(req, scopeRead.parse(req.body));
+    if (!Array.isArray(result?.listing?.tenants)) throw task8Error("TASK8_UNAVAILABLE",503);
+    res.json({success:true, data:result});
+  }));
   router.post("/command", guarded(async (req, res) => {
     const command = parseCommand(req.body);
     // Payment evidence must pass the signed test-only adapter below.

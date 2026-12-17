@@ -63,7 +63,30 @@ function buildRoomBookingSourceSummary(rows = []) {
   return summary;
 }
 
+// The hosted restricted role can read its own room bookings. Aggregate all
+// three sources in one read-only transaction instead of probing an optional
+// legacy RPC and falling back to nine HTTP counts.
+async function readBookingSourceCounts(scope, slug, transaction = require("./tenant-database").withTenantTransaction) {
+  if (!slug || scope?.propertySlug !== slug) throw new Error("Room summary scope mismatch");
+  return transaction({tenantId:scope.tenantId, propertyId:scope.propertyId}, async client => {
+    const result = await client.query(
+      `SELECT CASE WHEN booking_source = ANY($4::text[]) THEN 'website'
+                   WHEN booking_source = ANY($5::text[]) THEN 'manual'
+                   ELSE 'legacy' END AS source_group,
+              count(*) AS total_count,
+              count(*) FILTER (WHERE booking_status = 'pending') AS pending_count,
+              count(*) FILTER (WHERE created_at >= date_trunc('day', CURRENT_TIMESTAMP AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS today_count
+         FROM public.room_bookings
+        WHERE tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3
+        GROUP BY 1`,
+      [scope.tenantId,scope.propertyId,slug,ROOM_BOOKING_SOURCE_GROUPS.website,ROOM_BOOKING_SOURCE_GROUPS.manual]
+    );
+    return result.rows;
+  }, {readOnly:true});
+}
+
 module.exports = {
+  readBookingSourceCounts,
   ROOM_BOOKING_SOURCE_GROUPS,
   ROOM_BOOKING_SOURCE_LABELS,
   buildRoomBookingSourceSummary,

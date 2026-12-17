@@ -129,3 +129,40 @@ test("staff read projection uses the live principal and all three scope checks",
   assert.match(sql,/f.hotel_slug = scoped.principal->>'hotel_slug'/);
   assert(!staffAccessSql(claims,"pms","create",15000).includes("hotel_feature_settings"));
 });
+
+test("workspace tab batching retains grants and avoids legacy commercial reads", () => {
+  const {workspaceReadSql}=require("../utils/tenant-database");
+  const session={session_id:randomUUID(),version:1},tenantId=randomUUID();
+  const query=(view,id=tenantId)=>workspaceReadSql(session,{operation:"workspace.scope",payload:{view,tenantId:id}},7000);
+  for (const view of ["onboarding","subscriptions","usage","audit","support","domains"]) {
+    const sql=query(view);
+    assert(sql.includes(tenantId) && sql.includes("tenants.get") && sql.includes("tenants.list"));
+    assert.equal(sql.includes("plans.list"),["onboarding","subscriptions"].includes(view));
+    assert.equal(sql.includes("usage.get"),view==="usage");
+    assert.equal(sql.includes("audit.list"),view==="audit");
+    if (["usage","audit"].includes(view)) assert.match(sql,/managed'\)::boolean IS DISTINCT FROM false/);
+    assert(!sql.includes("lifecycle.transition"));
+  }
+  assert.throws(()=>query("other"));
+  assert.throws(()=>query("usage","invalid"));
+});
+
+test("room source summary is one hotel-scoped read even when legacy RPCs are missing", async () => {
+  const {readBookingSourceCounts}=require("../utils/room-booking-source");
+  const scope={tenantId:randomUUID(),propertyId:"102",propertySlug:"fake-test"};
+  let count=0;
+  const transaction=async(context,work,options)=>{
+    assert.equal(options.readOnly,true);
+    assert.equal(context.tenantId,scope.tenantId);
+    return work({query:async (sql,params)=>{
+      count++;
+      assert.deepEqual(params.slice(0,3),[scope.tenantId,scope.propertyId,scope.propertySlug]);
+      assert(params[3].includes("website") && params[4].includes("walk-in"));
+      assert.match(sql,/tenant_id = \$1::uuid AND property_id = \$2::bigint AND hotel_slug = \$3/);
+      return {rows:[{source_group:"manual",total_count:"12"}]};
+    }});
+  };
+  assert.equal((await readBookingSourceCounts(scope,scope.propertySlug,transaction))[0].total_count,"12");
+  await assert.rejects(readBookingSourceCounts(scope,"other",transaction),/scope mismatch/);
+  assert.equal(count,1);
+});

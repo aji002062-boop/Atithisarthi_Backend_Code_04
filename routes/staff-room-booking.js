@@ -1021,10 +1021,12 @@ router.get("/availability", async (req, res) => {
   }
 });
 
-async function fetchRoomBookingSourceSummary(hotelSlug = "") {
-  const rpcResult = await supabase.rpc("get_room_booking_source_summary", {
-    p_hotel_slug: hotelSlug
-  });
+async function fetchRoomBookingSourceSummary(hotelSlug = "", req) {
+  const scoped = req?.tenantContext && env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled;
+  const rpcResult = scoped
+    ? { data: await require("../utils/room-booking-source").readBookingSourceCounts(
+        require("../utils/tenant-request-context").getTenantRequestScope(req), hotelSlug) }
+    : await supabase.rpc("get_room_booking_source_summary", {p_hotel_slug:hotelSlug});
 
   if (!rpcResult.error) {
     const rows = Array.isArray(rpcResult.data) ? rpcResult.data : [];
@@ -1175,7 +1177,7 @@ router.get("/bookings", async (req, res) => {
 
     const [{ data, error, count }, sourceSummary] = await Promise.all([
       query,
-      fetchRoomBookingSourceSummary(hotelSlug)
+      fetchRoomBookingSourceSummary(hotelSlug, req)
     ]);
     if (error) {
       if (isMissingRoomBookingSchemaError(error)) return buildMissingSchemaResponse(res);

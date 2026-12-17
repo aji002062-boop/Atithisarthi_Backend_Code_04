@@ -127,7 +127,7 @@ function getTenantPool() {
   if (!tenantPool) {
     tenantPool = createRestrictedRuntimePool(env.tenantDatabaseUrl, {
       max: env.tenantDatabasePoolMax,
-      min: env.authSessionIssuanceEnabled ? 4 : 0,
+      min: env.authSessionIssuanceEnabled ? 6 : 0,
       idleTimeoutMillis: env.tenantDatabaseIdleTimeoutMs,
       connectionTimeoutMillis: env.tenantDatabaseConnectionTimeoutMs,
       allowExitOnIdle: env.isDevelopment
@@ -407,6 +407,33 @@ function workspaceReadSql(session, command, timeout) {
       SELECT value AS overview,
         saas_control.execute(${args},'tenants.list'::text,'{}'::jsonb,NULL::text,NULL::text) AS list
       FROM summary; COMMIT`;
+  }
+  // A dashboard tab is one snapshot. Every constituent operation still
+  // traverses saas_control.execute and its own grant checks. In particular
+  // legacy businesses have no lifecycle for usage or audit to inspect.
+  if (command.operation === "workspace.scope") {
+    const {view, tenantId} = command.payload;
+    if (!["onboarding","subscriptions","domains","usage","support","audit"].includes(view) ||
+        (tenantId !== undefined && (typeof tenantId !== "string" || !UUID_PATTERN.test(tenantId)))) {
+      throw createConfigError("WORKSPACE_SCOPE_INVALID", "Invalid workspace view");
+    }
+    const selectedId = tenantId ? `'${tenantId}'::text` : "listing->'tenants'->0->>'tenantId'";
+    const plans = view === "onboarding" || view === "subscriptions"
+      ? `saas_control.execute(${args},'plans.list','{}'::jsonb,NULL::text,NULL::text)` : "NULL::jsonb";
+    const operation = view === "usage" ? "usage.get" : view === "audit" ? "audit.list" : null;
+    const extra = operation ? `CASE WHEN (detail->'tenant'->>'managed')::boolean IS DISTINCT FROM false AND tid IS NOT NULL
+      THEN saas_control.execute(${args},'${operation}',jsonb_build_object('tenantId',tid),NULL::text,NULL::text) END` : "NULL::jsonb";
+    return `${start}
+      WITH businesses AS MATERIALIZED (
+        SELECT saas_control.execute(${args},'tenants.list','{}'::jsonb,NULL::text,NULL::text) AS listing ${runtime}
+      ), selection AS MATERIALIZED (
+        SELECT listing, ${selectedId} AS tid FROM businesses
+      ), scoped AS MATERIALIZED (
+        SELECT listing, tid, CASE WHEN tid IS NOT NULL THEN
+          saas_control.execute(${args},'tenants.get',jsonb_build_object('tenantId',tid),NULL::text,NULL::text)
+        END AS detail FROM selection
+      )
+      SELECT listing, detail, ${plans} AS prices, ${extra} AS additional FROM scoped; COMMIT`;
   }
   const { operation, payload, idempotencyKey: key, stepupToken } = command;
   if (stepupToken || typeof key !== "string" || !UUID_PATTERN.test(key)) return null;

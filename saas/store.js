@@ -28,6 +28,7 @@ function createSaasStore(transaction = require("../utils/tenant-database").withA
         FROM summary`, identity(req));
       return workspaceData(result.rows?.[0]);
     }),
+    readScope: direct ? (req, payload) => runtime.readWorkspace(req.authSession, {operation:"workspace.scope", payload}) : null,
     execute: async (req, command) => {
       if (direct && require("./protocol").READ_OPERATIONS.has(command.operation)) {
         const row = await runtime.readWorkspace(req.authSession, command);
