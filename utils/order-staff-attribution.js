@@ -123,6 +123,7 @@ function getOrderCreatedByStaffResponse(order = {}, staffById = new Map()) {
 }
 
 module.exports = {
+  buildResolvedStaffUserResponse,
   getOrderCreatedByStaffMap,
   getOrderCreatedByStaffResponse,
   isMissingOrderStaffAttributionColumnsError,

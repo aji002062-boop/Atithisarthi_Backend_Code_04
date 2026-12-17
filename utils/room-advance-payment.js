@@ -82,7 +82,15 @@ function isMissingAdvanceSchemaError(error) {
   );
 }
 
-async function fetchRoomAdvancePolicy({ supabaseClient, hotelSlug }) {
+async function fetchRoomAdvancePolicy({ supabaseClient, hotelSlug, readScope }) {
+  if (readScope) {
+    const {rows} = await require("./tenant-database").readStaffSnapshot(readScope, hotelSlug,
+      `SELECT to_jsonb(p) AS policy FROM public.hotel_room_advance_policies p
+        WHERE tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3 LIMIT 2`);
+    if (rows.length > 1) throw new Error("Ambiguous room advance policy");
+    return rows.length ? normalizeRoomAdvancePolicy(rows[0].policy)
+      : { ...DEFAULT_ROOM_ADVANCE_POLICY, schemaReady: true };
+  }
   const { data, error } = await supabaseClient
     .from("hotel_room_advance_policies")
     .select("*")

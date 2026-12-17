@@ -166,3 +166,37 @@ test("room source summary is one hotel-scoped read even when legacy RPCs are mis
   await assert.rejects(readBookingSourceCounts(scope,"other",transaction),/scope mismatch/);
   assert.equal(count,1);
 });
+
+test("staff snapshots run as one restricted read-only transaction with canonical scope", () => {
+  const {staffSnapshotSql} = require("../utils/tenant-database");
+  const scope = {tenantId:randomUUID(),propertyId:"39",propertySlug:"private-grand"};
+  const sql = "SELECT id FROM public.orders WHERE tenant_id=$1::uuid AND property_id=$2::bigint AND hotel_slug=$3 AND created_at >= $4::timestamptz LIMIT $5";
+  const build = (overrides, values = [new Date(0).toISOString(), 150], statement = sql) =>
+    staffSnapshotSql({...scope,...overrides}, scope.propertySlug, statement, values, 1400);
+  const q = build({});
+  assert.match(q,/^BEGIN READ ONLY; SET LOCAL statement_timeout = '1400ms'/);
+  assert.match(q,/rolname='app_tenant_runtime'[^]+rolcanlogin AND NOT rolsuper AND NOT rolbypassrls[^]+RAISE EXCEPTION/);
+  assert.match(q,/set_config\('app.tenant_id'[^]+set_config\('app.property_id'[^]+SELECT id/);
+  assert(q.includes(scope.tenantId));
+  assert.match(q,/property_id='39'::bigint AND hotel_slug='private-grand'/);
+  assert.match(q,/LIMIT 150; COMMIT$/);
+  for(const change of [{tenantId:"other"},{propertyId:"0"},{propertySlug:"other"}]) assert.throws(()=>build(change));
+  for(const value of ["bad value", "a'b", -1, 301, null, {}]) {
+    assert.throws(()=>build({},[value, 30]));
+  }
+  assert.throws(()=>build({}, [], "SELECT 1; SELECT 2"));
+  assert.throws(()=>build({}, [], "DELETE FROM public.orders"));
+  assert.match(build({},[["walk-in","admin"]],"SELECT $4::text[]"),/ARRAY\['walk-in','admin'\]/);
+});
+
+test("Usage preserves grant checks and selection, projecting only the business selector and management state", () => {
+  const {workspaceReadSql} = require("../utils/tenant-database");
+  const session = {session_id:randomUUID(),version:"1"};
+  const read = view => workspaceReadSql(session,{operation:"workspace.scope",payload:{view}},3000);
+  const q = read("usage");
+  for (const op of ["tenants.list","tenants.get","usage.get"]) assert(q.includes(op));
+  assert.match(q,/jsonb_array_elements[^]+WITH ORDINALITY/);
+  assert.match(q,/detail->'tenant'->'managed'/);
+  assert.match(q,/IS DISTINCT FROM false AND tid IS NOT NULL/);
+  assert.doesNotMatch(read("onboarding"),/WITH ORDINALITY/);
+});

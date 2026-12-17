@@ -1,6 +1,6 @@
 "use strict";
 
-const { withTenantTransaction } = require("./tenant-database");
+const { withTenantTransaction, readStaffSnapshot } = require("./tenant-database");
 const {
   normalizeHotelFeatureConfig
 } = require("./hotel-feature-settings");
@@ -60,66 +60,70 @@ async function fetchTenantStaffOrderingSettingsBundle(
   const transactionRunner =
     options.transactionRunner || withTenantTransaction;
 
-  return transactionRunner(
-    {
-      tenantId: scope.tenantId,
-      propertyId: scope.propertyId
-    },
-    async (client) => {
-      const params = [
-        scope.tenantId,
-        scope.propertyId,
-        scope.propertySlug
-      ];
-      // Only reuse the current authenticated request's scoped projection.
-      let featureConfig = options.readFeatures;
-      if (!featureConfig || featureConfig.hotelSlug !== scope.propertySlug) {
-        const featureResult = await client.query(
-          `SELECT to_jsonb(feature) AS payload
-             FROM public.hotel_feature_settings AS feature
-            WHERE feature.tenant_id = $1::uuid
-              AND feature.property_id = $2::bigint
-              AND feature.hotel_slug = $3
-            LIMIT 2`,
-          params
-        );
-        featureConfig = normalizeHotelFeatureConfig(
-          getSinglePayload(featureResult, "hotel feature settings") || {},
-          scope.propertySlug
-        );
-      }
-      if (featureConfig.canUseFood !== true) {
-        return {
-          featureConfig,
-          settings: buildHotelOrderingSettings(
-            null,
-            scope.propertySlug
-          )
-        };
-      }
+  const inTransaction = () => transactionRunner(
+    { tenantId: scope.tenantId, propertyId: scope.propertyId },
+    load, { readOnly: true }
+  );
+  if (options.transactionRunner || options.readFeatures?.hotelSlug !== scope.propertySlug) {
+    return inTransaction();
+  }
+  return load(null);
 
-      const settingsResult = await client.query(
-        `SELECT to_jsonb(settings) AS payload
-           FROM public.hotel_ordering_settings AS settings
-          WHERE settings.tenant_id = $1::uuid
-            AND settings.property_id = $2::bigint
-            AND settings.hotel_slug = $3
+  async function load(client) {
+    const select = client ? client.query.bind(client)
+      : sql => readStaffSnapshot(scope, scope.propertySlug, sql);
+    const params = [
+      scope.tenantId,
+      scope.propertyId,
+      scope.propertySlug
+    ];
+    // Only reuse the current authenticated request's scoped projection.
+    let featureConfig = options.readFeatures;
+    if (!featureConfig || featureConfig.hotelSlug !== scope.propertySlug) {
+      const featureResult = await client.query(
+        `SELECT to_jsonb(feature) AS payload
+           FROM public.hotel_feature_settings AS feature
+          WHERE feature.tenant_id = $1::uuid
+            AND feature.property_id = $2::bigint
+            AND feature.hotel_slug = $3
           LIMIT 2`,
         params
       );
+      featureConfig = normalizeHotelFeatureConfig(
+        getSinglePayload(featureResult, "hotel feature settings") || {},
+        scope.propertySlug
+      );
+    }
+    if (featureConfig.canUseFood !== true) {
       return {
         featureConfig,
         settings: buildHotelOrderingSettings(
-          getSinglePayload(
-            settingsResult,
-            "hotel ordering settings"
-          ),
+          null,
           scope.propertySlug
         )
       };
-    },
-    { readOnly: true }
-  );
+    }
+
+    const settingsResult = await select(
+      `SELECT to_jsonb(settings) AS payload
+         FROM public.hotel_ordering_settings AS settings
+        WHERE settings.tenant_id = $1::uuid
+          AND settings.property_id = $2::bigint
+          AND settings.hotel_slug = $3
+        LIMIT 2`,
+      params
+    );
+    return {
+      featureConfig,
+      settings: buildHotelOrderingSettings(
+        getSinglePayload(
+          settingsResult,
+          "hotel ordering settings"
+        ),
+        scope.propertySlug
+      )
+    };
+  }
 }
 
 async function updateTenantStaffPaymentMethods(

@@ -692,7 +692,9 @@ function buildBookingStatusUpdatePayload(nextStatus, notes = "", currentBooking 
 router.get("/advance-policy", async (req, res) => {
   try {
     const hotelSlug = normalizeText(req.staffHotelSlug, 120);
-    const policy = await fetchRoomAdvancePolicy({ supabaseClient: supabase, hotelSlug });
+    const readScope = req.tenantContext && env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled
+      ? require("../utils/tenant-request-context").getTenantRequestScope(req) : null;
+    const policy = await fetchRoomAdvancePolicy({ supabaseClient: supabase, hotelSlug, readScope });
     return res.json({ success: true, policy });
   } catch (error) {
     console.error("Room advance policy fetch error:", error);

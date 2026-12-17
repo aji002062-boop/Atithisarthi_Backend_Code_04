@@ -237,6 +237,57 @@ async function runTenantTransaction(
 // Keep read and order RPC arguments bound. For this setup batch the scope comes
 // exclusively from normalizeTenantContext (canonical UUID and decimal ID).
 // Check current_user on every transaction before running application work.
+// Fixed, read-only staff projections. One simple-protocol batch keeps RLS
+// setup, the SELECT and COMMIT together, even with transaction pooling.
+// SQL comes from the server's query constants only. Positional values are
+// limited to canonical identifiers, dates, limits and fixed source codes.
+function staffSnapshotSql(scope, slug, select, values, timeout) {
+  const {tenantId, propertyId} = normalizeTenantContext(scope);
+  const {normalizePropertySlug} = require("./tenant-request-context");
+  if (normalizePropertySlug(slug) !== slug || scope.propertySlug !== slug ||
+      !Number.isSafeInteger(timeout) || timeout < 1 ||
+      !/^\s*(SELECT|WITH)\s/i.test(select) || select.includes(";")) {
+    throw createConfigError("STAFF_SNAPSHOT_INVALID", "Invalid staff read scope");
+  }
+  function literal(value) {
+    if (Array.isArray(value)) return `ARRAY[${value.map(literal).join(",")}]`;
+    if (typeof value === "string" && /^[a-zA-Z0-9_:.\-]{1,120}$/.test(value)) return `'${value}'`;
+    if (Number.isSafeInteger(value) && value >= 1 && value <= 300) return String(value);
+    throw createConfigError("STAFF_SNAPSHOT_INVALID", "Invalid staff read value");
+  }
+  const args = [tenantId, propertyId, slug, ...values];
+  const statement = select.replace(/\$(\d+)/g, (_, index) => literal(args[Number(index) - 1]));
+  return `BEGIN READ ONLY; SET LOCAL statement_timeout = '${timeout}ms';
+    DO $guard$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles
+        WHERE rolname=current_user AND rolname='app_tenant_runtime'
+          AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls) THEN
+        RAISE EXCEPTION 'Unsafe tenant runtime' USING ERRCODE = '42501';
+      END IF;
+      PERFORM set_config('app.tenant_id','${tenantId}',true),
+              set_config('app.property_id','${propertyId}',true);
+    END $guard$;
+    ${statement}; COMMIT`;
+}
+
+async function readStaffSnapshot(scope, slug, select, values = []) {
+  const sql = staffSnapshotSql(scope, slug, select, values, getStatementTimeoutMs());
+  const started = performance.now();
+  try {
+    // Pool.query destroys a client if any part of the batch fails.
+    const results = await getTenantPool().query(sql);
+    if (results[2]?.command !== "DO" || results[3]?.command !== "SELECT" ||
+        results[4]?.command !== "COMMIT" || results.length !== 5) {
+      throw createConfigError("STAFF_READ_UNVERIFIED", "Staff read did not complete");
+    }
+    metrics.database({durationMs:performance.now()-started});
+    return results[3];
+  } catch (error) {
+    metrics.database({durationMs:performance.now()-started, code:error.code || "UNKNOWN"});
+    throw error;
+  }
+}
+
 async function beginRestrictedTransaction(client, readOnly, timeout, orderScope = null) {
   if (!Number.isSafeInteger(timeout) || timeout < 1) {
     throw createConfigError("TENANT_DATABASE_TIMEOUT_INVALID", "Invalid database deadline");
@@ -420,6 +471,17 @@ function workspaceReadSql(session, command, timeout) {
     const selectedId = tenantId ? `'${tenantId}'::text` : "listing->'tenants'->0->>'tenantId'";
     const plans = view === "onboarding" || view === "subscriptions"
       ? `saas_control.execute(${args},'plans.list','{}'::jsonb,NULL::text,NULL::text)` : "NULL::jsonb";
+    // Usage needs the selector and enrollment flag, never the onboarding
+    // records, grants, domains or subscription history. Keep each RPC's
+    // authorization and the exact selected business even on an empty list.
+    const selector = view === "usage" ? `jsonb_build_object('tenants', (
+      SELECT COALESCE(jsonb_agg(jsonb_build_object(
+        'tenantId', item->'tenantId', 'displayName', item->'displayName') ORDER BY pos), '[]'::jsonb)
+      FROM jsonb_array_elements(listing->'tenants') WITH ORDINALITY AS businesses(item,pos)
+    ))` : "listing";
+    const selection = view === "usage" ? `CASE WHEN detail IS NOT NULL THEN
+      jsonb_build_object('tenant',jsonb_build_object('tenantId',detail->'tenant'->'tenantId',
+        'managed',detail->'tenant'->'managed')) END` : "detail";
     const operation = view === "usage" ? "usage.get" : view === "audit" ? "audit.list" : null;
     const extra = operation ? `CASE WHEN (detail->'tenant'->>'managed')::boolean IS DISTINCT FROM false AND tid IS NOT NULL
       THEN saas_control.execute(${args},'${operation}',jsonb_build_object('tenantId',tid),NULL::text,NULL::text) END` : "NULL::jsonb";
@@ -433,7 +495,7 @@ function workspaceReadSql(session, command, timeout) {
           saas_control.execute(${args},'tenants.get',jsonb_build_object('tenantId',tid),NULL::text,NULL::text)
         END AS detail FROM selection
       )
-      SELECT listing, detail, ${plans} AS prices, ${extra} AS additional FROM scoped; COMMIT`;
+      SELECT ${selector} AS listing, ${selection} AS detail, ${plans} AS prices, ${extra} AS additional FROM scoped; COMMIT`;
   }
   const { operation, payload, idempotencyKey: key, stepupToken } = command;
   if (stepupToken || typeof key !== "string" || !UUID_PATTERN.test(key)) return null;
@@ -536,6 +598,8 @@ module.exports = {
   authLookupSql,
   readAuthLookup,
   staffAccessSql,
+  staffSnapshotSql,
+  readStaffSnapshot,
   readStaffAccess,
   closeTenantPool,
   createRestrictedRuntimePool,

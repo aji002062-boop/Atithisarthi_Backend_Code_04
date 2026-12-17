@@ -14,6 +14,7 @@ const {
   isMissingOrderTrackingColumnsError
 } = require("../utils/order-tracking");
 const {
+  buildResolvedStaffUserResponse,
   getOrderCreatedByStaffMap,
   getOrderCreatedByStaffResponse,
   isMissingOrderStaffAttributionColumnsError,
@@ -3464,45 +3465,101 @@ router.patch(
   }
 );
 
+// Only list reads with a freshly resolved staff scope use this batch. The
+// stream's single-ticket path and legacy stores retain their original reads.
+async function readScopedStaffOrders(req, {hotelSlug, limit, rangeStart, kitchen = false}) {
+  const scope = getTenantRequestScope(req);
+  const fields = kitchen ? STAFF_KDS_ORDER_FIELDS + ",payment_status,billing_status" : STAFF_ORDER_LIST_FIELDS;
+  const values = rangeStart ? [limit, rangeStart.toISOString()] : [limit];
+  const closed = kitchen ? `EXISTS (SELECT 1 FROM public.room_bookings b
+      WHERE b.tenant_id = $1::uuid AND b.property_id = $2::bigint AND b.hotel_slug = $3
+        AND b.id = o.room_booking_id AND b.booking_status = 'checked_out')` : "false";
+  const {rows} = await require("../utils/tenant-database").readStaffSnapshot(scope, hotelSlug, `
+    WITH recent AS MATERIALIZED (
+      SELECT ${fields} FROM public.orders
+      WHERE tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3
+        ${rangeStart ? "AND created_at >= $5::timestamptz" : ""}
+      ORDER BY created_at DESC LIMIT $4
+    ), batches AS (
+      SELECT r.order_id, jsonb_agg(to_jsonb(r) ORDER BY r.sequence_number) AS rounds
+        FROM public.order_rounds r JOIN recent o ON r.order_id = o.id::text
+       WHERE r.tenant_id = $1::uuid AND r.property_id = $2::bigint AND r.hotel_slug = $3
+       GROUP BY r.order_id
+    )
+    SELECT to_jsonb(o) AS ticket, rounds, ${closed} AS closed,
+      CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('id',s.id,'hotel_slug',s.hotel_slug,
+        'display_name',s.display_name,'role',s.role) END AS creator
+    FROM recent o LEFT JOIN batches ON batches.order_id = o.id::text
+    LEFT JOIN public.hotel_staff_access s ON s.id = o.created_by_staff_id
+      AND s.tenant_id = $1::uuid AND s.property_id = $2::bigint AND s.hotel_slug = $3
+    ORDER BY o.created_at DESC`, values);
+
+  const staffById = new Map(), rounds = new Map(), checkedOut = new Set();
+  for (const {ticket, creator, rounds: entries, closed} of rows) {
+    if (creator) staffById.set(String(creator.id), buildResolvedStaffUserResponse(creator));
+    if (entries && (kitchen || (ticket.order_type === "dine-in" && ticket.items?.some?.(item => item.orderRoundSequence)))) {
+      rounds.set(String(ticket.id), entries);
+    }
+    if (closed) checkedOut.add(String(ticket.room_booking_id));
+  }
+  return {orders:rows.map(row => row.ticket), staffById, rounds, checkedOut};
+}
+
+function canReadScopedStaffOrders(req) {
+  return req.tenantContext && req.staffReadFeatures?.hotelSlug === req.staffHotelSlug &&
+    env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled;
+}
+
 // A paid ticket can still need preparation. Retire unresolved room tickets
 // only after a matching checkout, without changing the recorded kitchen history.
-async function excludeCheckedOutRoomTickets(orders, hotelSlug) {
+async function excludeCheckedOutRoomTickets(orders, hotelSlug, checkedOut) {
   const candidates = orders.filter(order =>
     order.order_type === "room_service" && order.room_booking_id &&
     order.payment_status === "paid" && order.billing_status === "billed" &&
     !["served", "cancelled"].includes(getEffectiveKitchenStatus(order))
   );
   if (!candidates.length) return orders;
-  const ids = [...new Set(candidates.map(order => order.room_booking_id))];
-  const { data, error } = await supabase.from("room_bookings")
-    .select("id").eq("hotel_slug", hotelSlug).eq("booking_status", "checked_out").in("id", ids);
-  if (error) {
-    logger.warn("Kitchen checkout lookup failed", { code: error.code });
-    return orders;
+  let closed = checkedOut;
+  if (!closed) {
+    const ids = [...new Set(candidates.map(order => order.room_booking_id))];
+    const { data, error } = await supabase.from("room_bookings")
+      .select("id").eq("hotel_slug", hotelSlug).eq("booking_status", "checked_out").in("id", ids);
+    if (error) {
+      logger.warn("Kitchen checkout lookup failed", { code: error.code });
+      return orders;
+    }
+    closed = new Set((data || []).map(row => String(row.id)));
   }
-  const closed = new Set((data || []).map(row => String(row.id)));
   const retired = new Set(candidates.filter(order => closed.has(String(order.room_booking_id))));
   return orders.filter(order => !retired.has(order));
 }
 
 async function readKitchenTickets(req, {hotelSlug, limit, includeCancelled, includeServed, orderId}) {
-  const query = supabase
-    .from("orders")
-    .select(STAFF_KDS_ORDER_FIELDS + ",payment_status,billing_status")
-    .eq("hotel_slug", hotelSlug)
-    .order("created_at", { ascending: false })
-    .limit(limit);
+  let rawOrders, roundsByOrderId, createdByStaffMap;
+  if (!orderId && canReadScopedStaffOrders(req)) {
+    const snapshot = await readScopedStaffOrders(req, {hotelSlug, limit, kitchen:true});
+    rawOrders = await excludeCheckedOutRoomTickets(snapshot.orders, hotelSlug, snapshot.checkedOut);
+    roundsByOrderId = snapshot.rounds;
+    createdByStaffMap = snapshot.staffById;
+  } else {
+    const query = supabase
+      .from("orders")
+      .select(STAFF_KDS_ORDER_FIELDS + ",payment_status,billing_status")
+      .eq("hotel_slug", hotelSlug)
+      .order("created_at", { ascending: false })
+      .limit(limit);
 
-  if (orderId) query.eq("id", orderId);
-  const { data, error } = await query;
-  if (error) throw error;
+    if (orderId) query.eq("id", orderId);
+    const { data, error } = await query;
+    if (error) throw error;
 
-  const scoped = Array.isArray(data) ? data : [];
-  const [rawOrders, roundsByOrderId, createdByStaffMap] = await Promise.all([
-    excludeCheckedOutRoomTickets(scoped, hotelSlug),
-    fetchStaffOrderRoundsByOrderIds({ hotelSlug, orderIds: scoped.map(order => order.id) }),
-    getOrderCreatedByStaffMap(supabase, scoped)
-  ]);
+    const scoped = Array.isArray(data) ? data : [];
+    [rawOrders, roundsByOrderId, createdByStaffMap] = await Promise.all([
+      excludeCheckedOutRoomTickets(scoped, hotelSlug),
+      fetchStaffOrderRoundsByOrderIds({ hotelSlug, orderIds: scoped.map(order => order.id) }),
+      getOrderCreatedByStaffMap(supabase, scoped)
+    ]);
+  }
   const orders = attachStaffOrderRounds(rawOrders, roundsByOrderId);
   const includeFinancials = !orderId && canStaffViewOrderFinancials(req);
   const kdsOrders = orders
@@ -3987,30 +4044,36 @@ router.get("/orders", requireStaffAuth, requireStaffFoodModule, async (req, res)
     const range = getStaffOrdersRange(req.query.range);
     const limit = getStaffOrdersLimit(req.query.limit, range);
     const rangeStart = getStaffOrdersRangeStart(range);
-    let query = supabase
-      .from("orders")
-      .select(STAFF_ORDER_LIST_FIELDS)
-      .eq("hotel_slug", hotelSlug)
-      .order("created_at", { ascending: false })
-      .limit(limit);
-
-    if (rangeStart) {
-      query = query.gte("created_at", rangeStart.toISOString());
-    }
-
-    const { data, error } = await timeDatabaseCall(res, query);
-
-    if (error) throw error;
-
-    const safeOrders = data || [];
+    let safeOrders, staffById, rounds;
     const includeFinancials = canStaffViewOrderFinancials(req);
-    const [staffById, rounds] = await timeDatabaseCall(res, () => Promise.all([
-      getOrderCreatedByStaffMap(supabase, safeOrders),
-      fetchStaffOrderRoundsByOrderIds({
-        hotelSlug, orderIds: safeOrders.filter(order => order.order_type === "dine-in" &&
-          order.items?.some?.(item => item.orderRoundSequence)).map(order => order.id)
-      })
-    ]));
+    if (canReadScopedStaffOrders(req)) {
+      ({orders:safeOrders, staffById, rounds} = await timeDatabaseCall(res, () =>
+        readScopedStaffOrders(req, {hotelSlug, limit, rangeStart})));
+    } else {
+      let query = supabase
+        .from("orders")
+        .select(STAFF_ORDER_LIST_FIELDS)
+        .eq("hotel_slug", hotelSlug)
+        .order("created_at", { ascending: false })
+        .limit(limit);
+
+      if (rangeStart) {
+        query = query.gte("created_at", rangeStart.toISOString());
+      }
+
+      const { data, error } = await timeDatabaseCall(res, query);
+
+      if (error) throw error;
+
+      safeOrders = data || [];
+      [staffById, rounds] = await timeDatabaseCall(res, () => Promise.all([
+        getOrderCreatedByStaffMap(supabase, safeOrders),
+        fetchStaffOrderRoundsByOrderIds({
+          hotelSlug, orderIds: safeOrders.filter(order => order.order_type === "dine-in" &&
+            order.items?.some?.(item => item.orderRoundSequence)).map(order => order.id)
+        })
+      ]));
+    }
     const orders = attachStaffOrderRounds(safeOrders, rounds).map((order) =>
       buildStaffOrderResponse(order, staffById, { includeFinancials })
     );
