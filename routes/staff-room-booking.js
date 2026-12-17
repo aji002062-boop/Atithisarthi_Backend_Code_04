@@ -1205,7 +1205,7 @@ router.get("/bookings", async (req, res) => {
         (source === "manual" || source === "website") && page === 1 && sort === "created_desc" &&
         !search && !fromDate && !toDate && !status && !paymentStatus) {
       const scope = require("../utils/tenant-request-context").getTenantRequestScope(req);
-      const projected = !withReceipts && req.dashboardRead?.source === source &&
+      const projected = req.dashboardRead?.withReceipts === withReceipts && req.dashboardRead.source === source &&
         req.dashboardRead.limit === limit && req.dashboardRead.bookings?.[0];
       const first = projected || await require("../utils/room-booking-source")
         .readBookingFirstPage(scope, hotelSlug, source, limit, withReceipts);

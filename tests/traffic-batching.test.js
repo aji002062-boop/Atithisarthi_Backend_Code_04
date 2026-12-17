@@ -163,8 +163,13 @@ test("scoped dashboards select only fixed, compatible queries with validated dat
     assert.match(sql,/decision->>'allowed' = 'true'/);
     assert.match(sql,/AS dashboard_rows FROM auth/);
     if (key==="bookings") {
-      assert(!/room_checkout_receipts|advance_paid|total_amount|payment_status/.test(sql));
-      assert.match(sql,/principal->>'role' = 'staff'/);
+      const privateFields = /room_checkout_receipts|advance_paid|total_amount|payment_status/;
+      const ownerBranch = sql.split("WHEN principal->>'role' = 'owner' THEN ")[1];
+      const [ownerSql, staffSql] = ownerBranch.split("WHEN principal->>'role' = 'staff' THEN ");
+      assert.match(ownerSql,/public.room_checkout_receipts/);
+      assert.match(ownerSql,/b.advance_paid/);
+      assert(staffSql && !privateFields.test(staffSql));
+      assert(!privateFields.test(dashboardSql({...spec,ownerPage:true,withReceipts:true},cap)));
     }
     if (key==="summary") {
       assert.match(sql,/staff_id = .auth.principal->>'principal_id'/);

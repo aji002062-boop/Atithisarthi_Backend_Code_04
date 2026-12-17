@@ -64,6 +64,7 @@ async function checkCurrentAccess(req, res, decoded) {
   await enforceRoutePermission(req, res, () => guard(req, res, () => { granted = true; }));
   if (granted && dashboard && req.staffReadFeatures && decision?.allowed && Array.isArray(dashboard_rows)) {
     req.dashboardRead = {[dashboard.kind]:dashboard_rows,limit:dashboard.limit,source:dashboard.source};
+    if (dashboard.kind === "bookings") req.dashboardRead.withReceipts = principal.role === "owner";
   }
   if (granted && board && req.staffReadFeatures && decision?.allowed && req.staffKdsRole === "kitchen") {
     req.staffActiveTickets = active_tickets;

@@ -562,6 +562,13 @@ function staffAccessSql(claims, capability, operation, timeout, includeFeatures 
       'continuity'::text,'read'::text) END AS continuity` : "";
   const dashboard = operation === "read" && includeFeatures && typeof includeFeatures === "object"
     ? require("./staff-dashboard-read").dashboardSql(includeFeatures,capability) : null;
+  // Role comes from this transaction's validated session. Do not infer
+  // receipt access from a query parameter, scheduling hint or JWT.
+  const rowsFor = select => `ARRAY(SELECT to_jsonb(t) FROM (${select}) t)`;
+  const page = dashboard && includeFeatures.kind === "bookings"
+    ? `CASE WHEN principal->>'role' = 'owner' THEN ${rowsFor(require("./staff-dashboard-read").dashboardSql(includeFeatures, capability, true))}
+            WHEN principal->>'role' = 'staff' THEN ${rowsFor(dashboard)} END`
+    : dashboard && rowsFor(dashboard);
   const scopedRead = order || board || dashboard;
   const projection = includeFeatures ? `, (
       SELECT to_jsonb(f) FROM public.hotel_feature_settings f
@@ -572,8 +579,7 @@ function staffAccessSql(claims, capability, operation, timeout, includeFeatures 
     SELECT principal, decision, features,
       CASE WHEN principal->>'status' = 'active' AND decision->>'allowed' = 'true'
              AND features IS NOT NULL
-             ${includeFeatures.kind === "bookings" ? "AND principal->>'role' = 'staff'" : ""}
-        THEN ARRAY(SELECT to_jsonb(t) FROM (${dashboard}) t)
+        THEN ${page}
       END AS dashboard_rows FROM auth` : board ? `)
     SELECT principal, decision, features,
       CASE WHEN principal->>'status' = 'active' AND decision->>'allowed' = 'true'
@@ -742,9 +748,11 @@ async function readStaffAccess(claims, capability, operation, includeFeatures = 
   const started = performance.now();
   try {
     // Dashboard reads at one property can share a wire round trip.
-    // Keep writes, the live kitchen and unscoped calls on their own.
+    // History can be much larger than the other projections. Start it
+    // immediately so neither another history nor a small read has to
+    // wait for the whole combined response on one database connection.
     const dashboard = includeFeatures && typeof includeFeatures === "object";
-    const results = operation === "read" && (includeFeatures === true || dashboard)
+    const results = operation === "read" && (includeFeatures === true || (dashboard && includeFeatures.kind !== "orders"))
       && claims.tenant_id && claims.property_id
       ? await accessBatch(getTenantPool(), staffAccessBatchKey(claims), sql,
           dashboard ? ["BEGIN","SET","SET","SELECT","COMMIT"] : ["BEGIN","SET","SELECT","COMMIT"])
