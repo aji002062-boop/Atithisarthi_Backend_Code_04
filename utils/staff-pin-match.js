@@ -5,11 +5,21 @@
 // Only PINs and digests for the current comparison cross the thread boundary.
 const { Worker, isMainThread, parentPort, workerData } = require("node:worker_threads");
 const { availableParallelism } = require("node:os");
-const bcrypt = require("bcryptjs");
+// Use the native implementation for standard hashes. The existing JS
+// verifier handles legacy variants and systems without a native binary.
+function verifier() {
+  let native;
+  try { native = require("bcrypt"); } catch { /* portable fallback */ }
+  return (pin, digest) => {
+    if (native && /^\$2[ab]\$/.test(digest)) return native.compareSync(pin, digest);
+    return require("bcryptjs").compareSync(pin, digest);
+  };
+}
 
 if (!isMainThread && workerData === "staff-pin-comparison") {
+  const verify = verifier();
   parentPort.on("message", ({ pin, digest }) => {
-    try { parentPort.postMessage(bcrypt.compareSync(pin, digest)); }
+    try { parentPort.postMessage(verify(pin, digest)); }
     catch { parentPort.postMessage(false); }
   });
 }
@@ -18,9 +28,9 @@ const width = Math.min(4, Math.max(1, availableParallelism()));
 const slots = new Set();
 const waiting = [];
 
-function dispatch() {
-  while (waiting.length) {
-    let slot = Array.from(slots).find(item => !item.task);
+function dispatch(prewarm = false) {
+  while (waiting.length || (prewarm && slots.size < width)) {
+    let slot = waiting.length && Array.from(slots).find(item => !item.task);
     if (!slot) {
       if (slots.size >= width) return;
       let worker;
@@ -49,6 +59,10 @@ function dispatch() {
         dispatch();
       });
     }
+    if (!waiting.length) {
+      slot.worker.unref();
+      continue;
+    }
     slot.task = waiting.shift();
     slot.worker.ref();
     slot.worker.postMessage({ pin:slot.task.pin, digest:slot.task.digest });
@@ -75,4 +89,9 @@ async function matchStaffPin(rows, pin) {
   return null;
 }
 
-module.exports = {matchStaffPin};
+// Prepare threads only. No sample credentials and no shared login state.
+function prepareStaffVerifiers() {
+  if (isMainThread) dispatch(true);
+}
+
+module.exports = {matchStaffPin, prepareStaffVerifiers};

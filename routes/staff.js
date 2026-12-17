@@ -29,7 +29,6 @@ const {
 } = require("../utils/auth");
 const {
   PRINCIPAL_HOTEL_STAFF,
-  createSession,
   getStaffLoginCandidates,
   revokeSession,
   verifyAccessToken,
@@ -888,8 +887,8 @@ function buildStaffRouteTransferResponse(order = {}) {
   };
 }
 
-const { withAuthTransaction } = require("../utils/tenant-database");
-const { loginAccess, projectFeatures } = require("../saas/entitlements");
+const { withAuthTransaction, withTenantTransaction } = require("../utils/tenant-database");
+const { issueStaffLogin, projectFeatures } = require("../saas/entitlements");
 
 function buildStaffUserResponse(staffAccess, features = null) {
   const role = normalizeStaffRole(staffAccess.role);
@@ -3141,6 +3140,10 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
             tenantId: matchedStaffAccess.tenant_id,
             propertyId: matchedStaffAccess.property_id,
             propertySlug: matchedStaffAccess.hotel_slug
+          }, {
+            // Combine only this scoped audit update's transaction setup.
+            transactionRunner: (scope, work, options) =>
+              withTenantTransaction(scope, work, {...options, orderSetup:true})
           })
         : env.authSessionIssuanceEnabled ? null : supabase;
       if (loginAuditDatabase) {
@@ -3165,17 +3168,11 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
       // PIN proof is complete. The audit and scoped feature projection are
       // independent of issuance. Never release a token before authorization.
       const [issued, features] = await Promise.all([
-        withAuthTransaction(async client => {
-          const transaction = work => work(client);
-          const session = await createSession({
-            principalType: PRINCIPAL_HOTEL_STAFF,
-            principalId: matchedStaffAccess.id,
-            userAgent: req.headers["user-agent"] || "",
-            requestId: req.requestId || null
-          }, {transaction});
-          const decision = await loginAccess(session.principal, transaction);
-          return {session, decision};
-        }),
+        withAuthTransaction(client => issueStaffLogin({
+          principalId: matchedStaffAccess.id,
+          userAgent: req.headers["user-agent"] || "",
+          requestId: req.requestId || null
+        }, work => work(client))),
         fetchTenantStaffSessionFeatures({
           tenantId: matchedStaffAccess.tenant_id,
           propertyId: matchedStaffAccess.property_id,

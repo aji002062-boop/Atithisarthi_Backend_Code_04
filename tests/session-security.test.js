@@ -339,3 +339,31 @@ test("staff middleware attaches current canonical context and rejects boundary o
   );
   assert.equal(adminResponse.statusCode, 401);
 });
+
+test("staff login checks continuity on the issued session and fails closed for absent or partial grants", async t => {
+  const {issueStaffLogin} = require("../saas/entitlements");
+  const saved = process.env.TASK8_ENTITLEMENT_ENFORCEMENT_ENABLED;
+  t.after(() => {
+    if (saved === undefined) delete process.env.TASK8_ENTITLEMENT_ENFORCEMENT_ENABLED;
+    else process.env.TASK8_ENTITLEMENT_ENFORCEMENT_ENABLED = saved;
+  });
+  process.env.TASK8_ENTITLEMENT_ENFORCEMENT_ENABLED = "true";
+  const granted = {allowed:true,managed:true,commercialActive:false,capabilities:{pms:true}};
+  for (const decision of [undefined, null, {allowed:true}, {allowed:false}, granted]) {
+    let queries = 0;
+    const result = await issueStaffLogin({principalId:STAFF_ID, userAgent:"test-browser"}, work =>
+      work({query:async (sql,params) => {
+        queries++;
+        assert.match(sql,/WITH issued AS MATERIALIZED/);
+        assert.match(sql,/saas_control\.can_use\(\(result->>'session_id'\)/);
+        assert.match(sql,/'continuity'::text,'read'::text/);
+        assert.equal(params.length,9);
+        const response = await fakeQuery(sql,params);
+        response.rows[0].decision = decision;
+        return response;
+      }}));
+    assert.equal(queries,1);
+    assert.equal(result.decision.allowed, decision === granted);
+    assert.equal(auth.verifyAccessToken(result.session.accessToken).sid,result.session.principal.session_id);
+  }
+});

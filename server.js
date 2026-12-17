@@ -609,6 +609,7 @@ try {
     });
     if (connectedLocal) return; // Leave shared background queues to the hosted workers.
     if (env.tenantRuntimeEnabled && env.authSessionIssuanceEnabled && env.nodeEnv !== "test") {
+      require("./utils/staff-pin-match").prepareStaffVerifiers();
       void require("./utils/tenant-database").prepareStaffPool().catch(() =>
         logger.warn("Staff connection warmup unavailable")
       );

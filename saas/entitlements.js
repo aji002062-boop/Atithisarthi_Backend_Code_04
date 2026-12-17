@@ -128,11 +128,13 @@ function validDecision(decision) {
     (decision.managed === true && !!decision.capabilities && typeof decision.commercialActive === "boolean"));
 }
 
-async function loginAccess(principal, transaction) {
-  if (!readSaasConfig().entitlementEnforcementEnabled) return {allowed:true, managed:false};
-  const decision = await createSaasStore(transaction).canUse({authSession:principal,
-    tenant:{id:principal.tenant_id}, property:{id:principal.property_id}}, "continuity", "read");
-  return validDecision(decision) ? decision : {allowed:false};
+async function issueStaffLogin(input, transaction) {
+  const {createSession, PRINCIPAL_HOTEL_STAFF} = require("../utils/auth-session");
+  const checkStaffAccess = readSaasConfig().entitlementEnforcementEnabled;
+  const session = await createSession({...input, principalType:PRINCIPAL_HOTEL_STAFF},
+    {transaction, checkStaffAccess});
+  const decision = checkStaffAccess ? session.loginDecision : {allowed:true, managed:false};
+  return {session, decision:validDecision(decision) ? decision : {allowed:false}};
 }
 
 function createStaffEntitlementGuard({ config = readSaasConfig, store = createSaasStore() } = {}) {
@@ -168,4 +170,4 @@ function createStaffEntitlementGuard({ config = readSaasConfig, store = createSa
   };
 }
 
-module.exports = { loginAccess, projectFeatures, requirements, canUse, createStaffEntitlementGuard, operationForRequest, capabilityForPermission, CONTINUITY_ROUTES };
+module.exports = { issueStaffLogin, projectFeatures, requirements, canUse, createStaffEntitlementGuard, operationForRequest, capabilityForPermission, CONTINUITY_ROUTES };
