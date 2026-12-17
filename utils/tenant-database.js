@@ -1,6 +1,8 @@
 const fs = require("fs");
 const path = require("path");
 const { Pool } = require("pg");
+const { createReadBatcher } = require("./tenant-read-batch");
+const readBatch = createReadBatcher();
 const logger = require("./logger");
 const { metrics } = require("./operational-metrics");
 
@@ -108,6 +110,13 @@ function createRestrictedRuntimePool(connectionString, options = {}) {
   return pool;
 }
 
+function runtimePoolLimit(dsn, max) {
+  const url = new URL(dsn);
+  const configured = normalizePositiveInteger(max, 10);
+  return url.hostname.endsWith(".pooler.supabase.com") && (url.port || "5432") === "5432"
+    ? Math.min(configured, 8) : configured;
+}
+
 function getTenantPool() {
   const { env } = require("../config/env");
   if (!env.tenantRuntimeEnabled) {
@@ -126,7 +135,9 @@ function getTenantPool() {
 
   if (!tenantPool) {
     tenantPool = createRestrictedRuntimePool(env.tenantDatabaseUrl, {
-      max: env.tenantDatabasePoolMax,
+      // The shared session pool rejected connections above the eight
+      // prewarmed slots during dashboard bursts. Queue excess work locally.
+      max: runtimePoolLimit(env.tenantDatabaseUrl, env.tenantDatabasePoolMax),
       // The owner starts the stream, rooms, notifications and orders
       // together. Keep headroom for worker reads, capped at the same max.
       min: env.authSessionIssuanceEnabled ? 8 : 0,
@@ -294,8 +305,11 @@ async function readStaffSnapshot(scope, slug, select, values = []) {
   const sql = staffSnapshotSql(scope, slug, select, values, getStatementTimeoutMs());
   const started = performance.now();
   try {
-    // Pool.query destroys a client if any part of the batch fails.
-    const results = await getTenantPool().query(sql);
+    // Only group same-property projections. Even identical reads have
+    // separate statements, result objects and transaction-local RLS.
+    const results = await readBatch(getTenantPool(),
+      `read:${scope.tenantId}:${scope.propertyId}:${slug}`, sql,
+      ["BEGIN","SET","DO","SELECT","COMMIT"]);
     if (results[2]?.command !== "DO" || results[3]?.command !== "SELECT" ||
         results[4]?.command !== "COMMIT" || results.length !== 5) {
       throw createConfigError("STAFF_READ_UNVERIFIED", "Staff read did not complete");
@@ -667,7 +681,12 @@ async function readStaffAccess(claims, capability, operation, includeFeatures = 
   const sql = staffAccessSql(claims, capability, operation, getStatementTimeoutMs(), includeFeatures);
   const started = performance.now();
   try {
-    const results = await getTenantPool().query(sql);
+    // Dashboard fan-out can share a wire round trip for a single
+    // session. Never batch mutations or time-sensitive kitchen events.
+    const results = operation === "read" && includeFeatures === true
+      ? await readBatch(getTenantPool(), `access:${claims.sid}:${claims.sub}`, sql,
+          ["BEGIN","SET","SELECT","COMMIT"])
+      : await getTenantPool().query(sql);
     // Optional transaction-local tuning adds a SET before the access query.
     const row = results.at(-2)?.rows?.[0];
     if (results.at(-1)?.command !== "COMMIT" || !row?.principal) {
@@ -730,6 +749,7 @@ module.exports = {
   closeTenantPool,
   createRestrictedRuntimePool,
   getTenantPoolDiagnostics,
+  runtimePoolLimit,
   normalizeTenantContext,
   runAuthTransaction,
   runTenantTransaction,

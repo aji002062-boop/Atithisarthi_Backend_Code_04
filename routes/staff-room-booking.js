@@ -783,11 +783,16 @@ router.get("/rooms", async (req, res) => {
       return;
     }
 
-    const { data, error } = await supabase
-      .from("rooms")
-      .select("*")
-      .eq("hotel_slug", hotelSlug)
-      .order("room_number", { ascending: true });
+    const scope = req.tenantContext && req.staffReadFeatures?.hotelSlug === hotelSlug &&
+      env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled
+      ? require("../utils/tenant-request-context").getTenantRequestScope(req) : null;
+    const {data, error} = scope
+      ? await require("../utils/tenant-database").readStaffSnapshot(scope,hotelSlug,`
+          SELECT to_jsonb(r) AS room FROM public.rooms r
+          WHERE tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3
+          ORDER BY room_number ASC`).then(result => ({data:result.rows.map(row=>row.room)}))
+      : await supabase.from("rooms").select("*").eq("hotel_slug", hotelSlug)
+          .order("room_number", { ascending: true });
 
     if (error) {
       if (isMissingRoomBookingSchemaError(error)) {

@@ -166,6 +166,14 @@ async function requireStaffAuth(req, res, next) {
     return enforceRoutePermission(req, res, () => enforceCommercialAccess(req, res, next));
   } catch (error) {
     if (res.headersSent) return;
+    if (require("../utils/tenant-read-batch").isDatabaseUnavailable(error)) {
+      // A temporary database failure is not evidence that the session
+      // expired. Fail closed without triggering a credential refresh.
+      res.set("Retry-After", "2");
+      return res.status(503).json({
+        success:false, code:"STAFF_ACCESS_BUSY", message:"Staff access is busy. Please try again shortly."
+      });
+    }
     return res.status(401).json({
       success: false,
       code: error?.code || "staff_auth_invalid",

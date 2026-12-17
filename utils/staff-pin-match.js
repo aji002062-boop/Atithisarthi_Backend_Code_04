@@ -76,9 +76,23 @@ function compare(pin,digest) {
   });
 }
 
+let signIns = 0;
 async function matchStaffPin(rows, pin) {
-  for (let i=0; i<rows.length; i+=width) {
-    const batch = rows.slice(i, i+width);
+  signIns++;
+  try {
+    return await compareCandidates(rows, pin);
+  } finally {
+    signIns--;
+  }
+}
+
+async function compareCandidates(rows, pin) {
+  // Share the existing workers when several people sign in together.
+  // Preserve candidate order, bcrypt cost and the original queue bound.
+  for (let i=0; i<rows.length;) {
+    const share = Math.max(1, Math.floor(width / signIns));
+    const batch = rows.slice(i, i+share);
+    i += batch.length;
     if (waiting.length + batch.length > 32) {
       throw Object.assign(new Error("Login queue full"), {code:"STAFF_LOGIN_BUSY"});
     }
