@@ -3060,8 +3060,8 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
     }
     let staffAccessRows;
     if (env.authSessionIssuanceEnabled) {
-      const candidates = await getStaffLoginCandidates(normalizedHotelSlug);
-      staffAccessRows = candidates.map((candidate) => ({
+      // Count this sign-in while the candidate lookup is still in flight.
+      staffAccessRows = getStaffLoginCandidates(normalizedHotelSlug).then(candidates => candidates.map(candidate => ({
         id: candidate.principal_id,
         hotel_slug: candidate.hotel_slug,
         display_name: candidate.display_name,
@@ -3070,7 +3070,7 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
         tenant_id: candidate.tenant_id,
         property_id: candidate.property_id,
         pin_hash: candidate.pin_hash
-      }));
+      })));
     } else {
       const result = await supabase
         .from("hotel_staff_access")
@@ -3089,8 +3089,7 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
       staffAccessRows = result.data;
     }
 
-    const activeAccessRows = Array.isArray(staffAccessRows) ? staffAccessRows : [];
-    const matchedStaffAccess = await matchStaffPin(activeAccessRows, pin);
+    const matchedStaffAccess = await matchStaffPin(staffAccessRows, pin);
 
     if (!matchedStaffAccess) {
       if (env.authSessionIssuanceEnabled) {

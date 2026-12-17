@@ -83,3 +83,43 @@ test("only a negotiated order list compresses and its decoded JSON is identical"
     }
   }
 });
+
+test("verified property selects a queue, every request keeps its own principal and capability",async()=>{
+  const {staffAccessBatchKey,staffAccessSql}=require("../utils/tenant-database");
+  const {randomUUID}=require("node:crypto");
+  const a={tenant_id:randomUUID(),property_id:"4",sid:randomUUID(),sub:"12",principal_type:"hotel_staff"};
+  const b={...a,sid:randomUUID(),sub:"13"};
+  assert.equal(staffAccessBatchKey(a),staffAccessBatchKey(b));
+  assert.notEqual(staffAccessBatchKey(a),staffAccessBatchKey({...a,property_id:"5"}));
+  assert.notEqual(staffAccessBatchKey(a),staffAccessBatchKey({...a,tenant_id:randomUUID()}));
+  assert.throws(()=>staffAccessBatchKey({...a,property_id:"4:5"}));
+  const schedule=createReadBatcher({capacity:2});
+  const commands=["BEGIN","SET","SELECT","COMMIT"];
+  const pool={async query(sql){
+    const parts=sql.split("COMMIT").slice(0,2);
+    return parts.flatMap((part,i)=>{
+      const principal=i?b:a;
+      assert.ok(part.includes(principal.sid));
+      assert.ok(!part.includes((i?a:b).sid));
+      assert.ok(part.includes(i?"'pms'":"'pos'"));
+      return commands.map(command=>({command,rows:command==="SELECT"?[{principal}]:[]}));
+    });
+  }};
+  const results=await Promise.all([a,b].map((c,i)=>schedule(pool,staffAccessBatchKey(c),
+    staffAccessSql(c,i?"pms":"pos","read",5000,true),commands)));
+  assert.deepEqual(results.map(x=>x[2].rows[0].principal),[a,b]);
+});
+
+test("candidate lookup latency or failure cannot mix simultaneous staff sign-ins",async()=>{
+  const {matchStaffPin}=require("../utils/staff-pin-match");
+  const bcrypt=require("bcryptjs");
+  const row={pin_hash:bcrypt.hashSync("fixture",4)};
+  const lookups=await Promise.allSettled([
+    matchStaffPin(Promise.reject(new Error("lookup failed")),"fixture"),
+    matchStaffPin(Promise.resolve([row]),"fixture"),
+    matchStaffPin(Promise.resolve(null),"fixture")
+  ]);
+  assert.equal(lookups[0].status,"rejected");
+  assert.equal(lookups[1].value,row);
+  assert.equal(lookups[2].value,null);
+});

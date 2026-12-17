@@ -80,7 +80,10 @@ let signIns = 0;
 async function matchStaffPin(rows, pin) {
   signIns++;
   try {
-    return await compareCandidates(rows, pin);
+    // Include pending lookups so the first staff member in a login burst
+    // does not immediately occupy every worker with speculative comparisons.
+    const candidates = await rows;
+    return await compareCandidates(Array.isArray(candidates) ? candidates : [], pin);
   } finally {
     signIns--;
   }

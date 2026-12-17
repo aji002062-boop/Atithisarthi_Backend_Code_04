@@ -3,6 +3,7 @@ const path = require("path");
 const { Pool } = require("pg");
 const { createReadBatcher } = require("./tenant-read-batch");
 const readBatch = createReadBatcher();
+const accessBatch = createReadBatcher({delay:8});
 const logger = require("./logger");
 const { metrics } = require("./operational-metrics");
 
@@ -677,14 +678,25 @@ async function readAuthLookup(input) {
   }
 }
 
+function staffAccessBatchKey(claims) {
+  // Verified JWT scope is only a scheduling hint. Each SELECT still calls
+  // task4_validate_auth_session and can_use for its own session. The route
+  // checks the returned principal against every signed identity field.
+  const {tenantId, propertyId} = normalizeTenantContext({
+    tenantId:claims.tenant_id, propertyId:claims.property_id
+  });
+  return `access:${tenantId}:${propertyId}`;
+}
+
 async function readStaffAccess(claims, capability, operation, includeFeatures = false) {
   const sql = staffAccessSql(claims, capability, operation, getStatementTimeoutMs(), includeFeatures);
   const started = performance.now();
   try {
-    // Dashboard fan-out can share a wire round trip for a single
-    // session. Never batch mutations or time-sensitive kitchen events.
+    // Dashboard reads at one property can share a wire round trip.
+    // Keep writes, the live kitchen and unscoped calls on their own.
     const results = operation === "read" && includeFeatures === true
-      ? await readBatch(getTenantPool(), `access:${claims.sid}:${claims.sub}`, sql,
+      && claims.tenant_id && claims.property_id
+      ? await accessBatch(getTenantPool(), staffAccessBatchKey(claims), sql,
           ["BEGIN","SET","SELECT","COMMIT"])
       : await getTenantPool().query(sql);
     // Optional transaction-local tuning adds a SET before the access query.
@@ -741,6 +753,7 @@ module.exports = {
   authLookupSql,
   readAuthLookup,
   staffAccessSql,
+  staffAccessBatchKey,
   orderInputsSql,
   staffSnapshotSql,
   readStaffSnapshot,
