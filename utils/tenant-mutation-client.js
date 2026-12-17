@@ -573,6 +573,11 @@ class TenantRpcBuilder {
 
   async executeOnce() {
     try {
+      if (this.transactionRunner === withTenantTransaction && this.name === "task6_create_order_atomic" &&
+          this.args.p_operation_scope === "staff_table_order_create" && !this.singleMode) {
+        const result = await require("./tenant-database").runTableOrder(this.scope,this.args);
+        return {data:result.rows,error:null,count:result.rows.length};
+      }
       const entries = Object.entries(this.args);
       const bookingAdvance = this.name === "create_room_booking_with_advance";
       const staffRound = this.name === "add_staff_items_to_active_order";

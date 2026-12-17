@@ -308,6 +308,69 @@ async function readStaffSnapshot(scope, slug, select, values = []) {
   }
 }
 
+// PostgreSQL runs extended commands before the same Sync in one implicit
+// transaction. Queue only this fixed pair. The first command establishes
+// transaction-local limits and RLS, the second must independently verify
+// scope before invoking the existing atomic RPC. pg resolves on ReadyForQuery
+// after commit and rolls back on an error. Never retry an ambiguous write.
+class TableOrderQuery extends require("pg").Query {
+  constructor(scope, args, timeout) {
+    const {tenantId, propertyId} = normalizeTenantContext(scope);
+    if (!Number.isSafeInteger(timeout) || timeout < 1 ||
+        args?.p_operation_scope !== "staff_table_order_create" ||
+        !scope.propertySlug || args.p_order?.hotel_slug !== scope.propertySlug) {
+      throw createConfigError("TENANT_CONTEXT_INVALID", "Invalid table order context");
+    }
+    super({
+      text:`SELECT public.task6_create_order_atomic(
+                'staff_table_order_create'::text, $1::text, $2::text, $3::jsonb)
+              AS task6_create_order_atomic
+            FROM pg_catalog.pg_roles
+           WHERE rolname=current_user AND rolname='app_tenant_runtime'
+             AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
+             AND current_setting('app.tenant_id',true) = $4::text
+             AND current_setting('app.property_id',true) = $5::text
+             AND current_setting('statement_timeout')::interval = $6::interval
+             AND ($3::jsonb->>'hotel_slug') = $7::text`,
+      values:[args.p_idempotency_key, args.p_request_fingerprint, JSON.stringify(args.p_order),
+        tenantId, propertyId, timeout+" milliseconds", scope.propertySlug]
+    });
+    this.scopeValues = [tenantId, propertyId, timeout+"ms"];
+  }
+
+  prepare(connection) {
+    // Unnamed portals, no row limit. Only pg's final execute emits Sync.
+    connection.parse({name:"", text:`SELECT
+      set_config('app.tenant_id',$1::text,true) AS tenant_id,
+      set_config('app.property_id',$2::text,true) AS property_id,
+      set_config('statement_timeout',$3::text,true), set_config('jit','off',true)
+      FROM pg_catalog.pg_roles WHERE rolname=current_user AND rolname='app_tenant_runtime'
+        AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls`});
+    connection.bind({statement:"", portal:"", values:this.scopeValues});
+    connection.describe({type:"P", name:""});
+    connection.execute({portal:"",rows:0});
+    super.prepare(connection);
+  }
+}
+
+async function runTableOrder(scope, args, pool = getTenantPool()) {
+  const request = new TableOrderQuery(scope, args, getStatementTimeoutMs());
+  const started = performance.now();
+  try {
+    const result = await pool.query(request);
+    if (result.length !== 2 || result[0]?.rows?.[0]?.tenant_id !== request.scopeValues[0] ||
+        result[0]?.rows?.[0]?.property_id !== request.scopeValues[1] ||
+        result[1]?.command !== "SELECT" || result[1]?.rows?.length !== 1) {
+      throw createConfigError("TENANT_CONTEXT_INVALID", "Unverified table order context");
+    }
+    metrics.database({durationMs:performance.now()-started});
+    return result[1];
+  } catch (error) {
+    metrics.database({durationMs:performance.now()-started,code:error.code || "UNKNOWN"});
+    throw error;
+  }
+}
+
 async function beginRestrictedTransaction(client, readOnly, timeout, orderScope = null) {
   if (!Number.isSafeInteger(timeout) || timeout < 1) {
     throw createConfigError("TENANT_DATABASE_TIMEOUT_INVALID", "Invalid database deadline");
@@ -664,6 +727,7 @@ module.exports = {
   normalizeTenantContext,
   runAuthTransaction,
   runTenantTransaction,
+  runTableOrder,
   withAuthTransaction,
   withTenantTransaction
 };

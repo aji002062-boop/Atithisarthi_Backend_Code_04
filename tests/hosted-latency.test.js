@@ -268,3 +268,36 @@ test("bounded table inputs require an active POS creation decision and never tak
   assert.ok(!requested.includes("LIMIT 65"));
   assert.ok(requested.includes("ANY($4::text[])"));
 });
+
+test("staff table writes bind data, guard scope and finish only on the final sync",async()=>{
+  const {runTableOrder}=require("../utils/tenant-database");
+  const scope={tenantId:randomUUID(),propertyId:"7",propertySlug:"first"};
+  const args={p_operation_scope:"staff_table_order_create", p_order:{hotel_slug:"first",note:"customer text ' $1"},
+    p_request_fingerprint:"digest",p_idempotency_key:"unique-key"};
+  let calls=0,fail=false;
+  const pool={async query(q){
+    calls++;
+    const steps=[],texts=[],binds=[];
+    q.prepare({
+      parse({text}){steps.push("parse");texts.push(text)},
+      bind({values}){steps.push("bind");binds.push(values)},
+      describe(){},execute(){steps.push("execute")},sync(){steps.push("sync")},
+      parsedStatements:{},submittedNamedStatements:{}
+    });
+    assert.deepEqual(steps,["parse","bind","execute","parse","bind","execute","sync"]);
+    assert.equal(binds[0][0],scope.tenantId);
+    assert.equal(binds[1][2],JSON.stringify(args.p_order));
+    assert.ok(!texts.join("").includes("customer text"));
+    for (const sql of texts) assert.match(sql,/NOT rolsuper AND NOT rolbypassrls/);
+    assert.match(texts[1],/current_setting\('app.tenant_id'/);
+    assert.match(texts[1],/current_setting\('app.property_id'/);
+    return [{rows:[{tenant_id:scope.tenantId,property_id:"7"}]},{command:"SELECT",rows:fail?[]:[{task6_create_order_atomic:{ok:true}}]}];
+  }};
+  await assert.rejects(runTableOrder({...scope,propertySlug:"other"},args,pool),{code:"TENANT_CONTEXT_INVALID"});
+  assert.equal(calls,0);
+  const result=await runTableOrder(scope,args,pool);
+  assert.equal(result.rows[0].task6_create_order_atomic.ok,true);
+  fail=true;
+  await assert.rejects(runTableOrder(scope,args,pool),{code:"TENANT_CONTEXT_INVALID"});
+  assert.equal(calls,2);
+});
