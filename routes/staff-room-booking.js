@@ -694,7 +694,7 @@ router.get("/advance-policy", async (req, res) => {
     const hotelSlug = normalizeText(req.staffHotelSlug, 120);
     const readScope = req.tenantContext && env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled
       ? require("../utils/tenant-request-context").getTenantRequestScope(req) : null;
-    const policy = await fetchRoomAdvancePolicy({ supabaseClient: supabase, hotelSlug, readScope });
+    const policy = await fetchRoomAdvancePolicy({ supabaseClient: supabase, hotelSlug, readScope, projected:req.dashboardRead?.policy });
     return res.json({ success: true, policy });
   } catch (error) {
     console.error("Room advance policy fetch error:", error);
@@ -787,10 +787,8 @@ router.get("/rooms", async (req, res) => {
       env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled
       ? require("../utils/tenant-request-context").getTenantRequestScope(req) : null;
     const {data, error} = scope
-      ? await require("../utils/tenant-database").readStaffSnapshot(scope,hotelSlug,`
-          SELECT to_jsonb(r) AS room FROM public.rooms r
-          WHERE tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3
-          ORDER BY room_number ASC`).then(result => ({data:result.rows.map(row=>row.room)}))
+      ? {data:(req.dashboardRead?.rooms || (await require("../utils/tenant-database").readStaffSnapshot(
+          scope,hotelSlug,require("../utils/staff-dashboard-read").roomsSql)).rows).map(row=>row.room)}
       : await supabase.from("rooms").select("*").eq("hotel_slug", hotelSlug)
           .order("room_number", { ascending: true });
 
@@ -848,7 +846,7 @@ router.get("/operations", async (req, res) => {
     if (req.tenantContext && env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled) {
       const scope = require("../utils/tenant-request-context").getTenantRequestScope(req);
       ({rooms, blockingBookings, maintenanceBlockedRoomIds} =
-        await require("../utils/room-availability").readRoomOperations(scope, hotelSlug, checkInDate, checkOutDate));
+        await require("../utils/room-availability").readRoomOperations(scope, hotelSlug, checkInDate, checkOutDate, req.dashboardRead?.operations?.[0]));
     } else {
       let roomsError, bookingResult;
       // Each read is restricted to the same authenticated hotel. Only rows

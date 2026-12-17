@@ -39,9 +39,10 @@ async function checkCurrentAccess(req, res, decoded) {
     String(req.originalUrl || req.url).split("?")[0] === "/api/staff/kds/orders" &&
     req.query?.limit === "120" && req.query.includeServed === "false" && req.query.includeCancelled === "false" &&
     env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled;
-  const projection = board ? "active-kitchen" : stream ? "kitchen-event" :
-    createOrder && env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled ? "table-order" : project;
-  const {principal, decision, features, order_inputs, continuity, active_tickets} =
+  const dashboard = project && require("../utils/staff-dashboard-read").dashboardRead(req,capability,env);
+  const projection = dashboard || (board ? "active-kitchen" : stream ? "kitchen-event" :
+    createOrder && env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled ? "table-order" : project);
+  const {principal, decision, features, order_inputs, continuity, active_tickets, dashboard_rows} =
     await readStaffAccess(decoded, capability, operation, projection);
   if (principal.status !== "active") {
     throw Object.assign(new Error("Inactive staff session"), {
@@ -61,6 +62,9 @@ async function checkCurrentAccess(req, res, decoded) {
   }});
   let granted = false;
   await enforceRoutePermission(req, res, () => guard(req, res, () => { granted = true; }));
+  if (granted && dashboard && req.staffReadFeatures && decision?.allowed && Array.isArray(dashboard_rows)) {
+    req.dashboardRead = {[dashboard.kind]:dashboard_rows,limit:dashboard.limit};
+  }
   if (granted && board && req.staffReadFeatures && decision?.allowed && req.staffKdsRole === "kitchen") {
     req.staffActiveTickets = active_tickets;
   }

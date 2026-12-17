@@ -140,3 +140,47 @@ test("persistent shared pool capacity rejection queues reads on live connections
     assert.deepEqual(pool.options,{min:6,max:6});
   }
 });
+
+test("scoped dashboards select only fixed, compatible queries with validated dates and limits",()=>{
+  const {dashboardRead,dashboardSql}=require("../utils/staff-dashboard-read");
+  const {staffAccessSql}=require("../utils/tenant-database");
+  const env={tenantRuntimeEnabled:true,tenantRuntimeWritesEnabled:true,tenantRuntimeStaffMenuEnabled:true};
+  const dates={checkInDate:"2026-12-17",checkOutDate:"2026-12-18"};
+  const route=(path,query={},method="GET")=>({method,originalUrl:"/api/staff/"+path,query});
+  const claims={sid:require("crypto").randomUUID(),principal_type:"hotel_staff",sub:"12"};
+  for(const [path,key,cap,query] of [
+    ["menu","menu","pos"],["orders","orders","pos",{limit:"40"}],
+    ["room-booking/rooms","rooms","pms"],["room-booking/advance-policy","policy","pms"],
+    ["room-booking/operations","operations","pms",dates]
+  ]) {
+    const spec=dashboardRead(route(path,query),cap,env);
+    assert.equal(spec.kind,key);
+    const sql=staffAccessSql(claims,cap,"read",5000,spec);
+    assert.match(sql,/task4_validate_auth_session/);
+    assert.match(sql,/saas_control.can_use/);
+    assert.match(sql,/decision->>'allowed' = 'true'/);
+    assert.match(sql,/AS dashboard_rows FROM auth/);
+    assert.match(sql,/auth.tid::uuid/);
+    assert.match(sql,/auth.pid::bigint/);
+    assert.match(sql,/auth.principal->>'hotel_slug'/);
+    assert(!/undefined|\$[0-9]/.test(sql));
+    assert(!dashboardRead(route(path,query,"POST"),cap,env));
+    assert(!dashboardRead(route(path,query),cap,{...env,tenantRuntimeWritesEnabled:false}));
+    assert(!staffAccessSql(claims,cap,"create",5000,spec).includes("dashboard_rows"));
+    assert.throws(()=>dashboardSql(spec,cap==="pos"?"pms":"pos"));
+  }
+  assert(!dashboardRead(route("orders",{range:"today"}),"pos",env));
+  assert(!dashboardRead(route("orders",{limit:"100"}),"pos",env));
+  assert(!dashboardRead(route("room-booking/operations",{...dates,checkOutDate:"bad"}),"pms",env));
+  assert.throws(()=>dashboardSql({kind:"operations",start:"bad",end:dates.checkOutDate},"pms"));
+  assert.throws(()=>dashboardSql({kind:"orders",limit:"40"},"pos"));
+});
+
+test("display scheduling preserves bcrypt, principal ordering and credential boundaries", async()=>{
+  const bcrypt=require("bcryptjs");
+  const {matchStaffPin}=require("../utils/staff-pin-match");
+  const rows=["a","b","c","d","e","c"].map((x,i)=>({i,pin_hash:bcrypt.hashSync("fixture-"+x,4)}));
+  const out=await Promise.all(["a","b","c","d","e","x"].map((x,i)=>
+    matchStaffPin(rows,"fixture-"+x,{kitchenDisplay:i>=2})));
+  assert.deepEqual(out.map(x=>x?.i),[0,1,2,3,4,undefined]);
+});

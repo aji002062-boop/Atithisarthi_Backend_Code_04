@@ -1,6 +1,7 @@
 const { z } = require("zod");
 
 const staffLoginSchema = z.object({
+  kitchenDisplay: z.boolean().optional(),
   hotelSlug: z.string().trim().min(2).max(120),
   pin: z.string().trim().min(4).max(80)
 });

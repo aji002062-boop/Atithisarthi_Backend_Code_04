@@ -27,6 +27,20 @@ if (!isMainThread && workerData === "staff-pin-comparison") {
 const width = Math.min(4, Math.max(1, availableParallelism()));
 const slots = new Set();
 const waiting = [];
+// A display opens on the live ticket list. Reserve a short turn for its
+// first comparisons. This does not choose a candidate or change any role.
+// Never let a burst of display requests starve the normal login queue.
+let displayTurns = 0;
+function nextComparison(queue) {
+  const normal = queue.findIndex(task => !task.display);
+  const display = queue.findIndex(task => task.display);
+  if (display >= 0 && (normal < 0 || displayTurns < 4)) {
+    displayTurns = Math.min(4, displayTurns + 1);
+    return queue.splice(display, 1)[0];
+  }
+  displayTurns = 0;
+  return queue.splice(normal, 1)[0];
+}
 
 function dispatch(prewarm = false) {
   while (waiting.length || (prewarm && slots.size < width)) {
@@ -63,43 +77,44 @@ function dispatch(prewarm = false) {
       slot.worker.unref();
       continue;
     }
-    slot.task = waiting.shift();
+    slot.task = nextComparison(waiting);
     slot.worker.ref();
     slot.worker.postMessage({ pin:slot.task.pin, digest:slot.task.digest });
   }
 }
 
-function compare(pin,digest) {
+function compare(pin,digest,display) {
   return new Promise((resolve,reject) => {
-    waiting.push({pin, digest, resolve, reject});
+    waiting.push({pin, digest, display, resolve, reject});
     dispatch();
   });
 }
 
 let signIns = 0;
-async function matchStaffPin(rows, pin) {
+async function matchStaffPin(rows, pin, {kitchenDisplay = false} = {}) {
   signIns++;
   try {
     // Include pending lookups so the first staff member in a login burst
     // does not immediately occupy every worker with speculative comparisons.
     const candidates = await rows;
-    return await compareCandidates(Array.isArray(candidates) ? candidates : [], pin);
+    return await compareCandidates(Array.isArray(candidates) ? candidates : [], pin, kitchenDisplay === true);
   } finally {
     signIns--;
   }
 }
 
-async function compareCandidates(rows, pin) {
+async function compareCandidates(rows, pin, kitchenDisplay) {
   // Share the existing workers when several people sign in together.
   // Preserve candidate order, bcrypt cost and the original queue bound.
   for (let i=0; i<rows.length;) {
-    const share = Math.max(1, Math.floor(width / signIns));
+    const display = kitchenDisplay && i < 4;
+    const share = display ? Math.min(width, 4 - i) : Math.max(1, Math.floor(width / signIns));
     const batch = rows.slice(i, i+share);
     i += batch.length;
     if (waiting.length + batch.length > 32) {
       throw Object.assign(new Error("Login queue full"), {code:"STAFF_LOGIN_BUSY"});
     }
-    const matches = await Promise.all(batch.map(row=>compare(pin, row.pin_hash || "")));
+    const matches = await Promise.all(batch.map(row=>compare(pin, row.pin_hash || "", display)));
     const index = matches.indexOf(true);
     if (index !== -1) return batch[index];
   }

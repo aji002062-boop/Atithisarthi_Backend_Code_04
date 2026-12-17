@@ -3089,7 +3089,9 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
       staffAccessRows = result.data;
     }
 
-    const matchedStaffAccess = await matchStaffPin(staffAccessRows, pin);
+    const matchedStaffAccess = await matchStaffPin(staffAccessRows, pin, {
+      kitchenDisplay: req.validatedBody.kitchenDisplay === true
+    });
 
     if (!matchedStaffAccess) {
       if (env.authSessionIssuanceEnabled) {
@@ -3219,7 +3221,7 @@ router.get(
       const tenantResult = await fetchTenantStaffMenuBundle(
         getTenantRequestScope(req),
         hotelSlug,
-        { readFeatures: req.staffReadFeatures }
+        { readFeatures: req.staffReadFeatures, catalog:req.dashboardRead?.menu?.[0] }
       );
       if (!isHotelFeatureEnabled(tenantResult.featureConfig, "food")) {
         return res
@@ -3441,7 +3443,8 @@ async function readScopedStaffOrders(req, {hotelSlug, limit, rangeStart, kitchen
   const values = rangeStart ? [limit, rangeStart.toISOString()] : [limit];
   const projected = kitchen && activeOnly && limit === 120 && !rangeStart &&
     req.staffKdsRole === "kitchen" && Array.isArray(req.staffActiveTickets);
-  const rows = projected ? req.staffActiveTickets :
+  const history = !kitchen && !rangeStart && req.dashboardRead?.limit === limit && req.dashboardRead.orders;
+  const rows = projected ? req.staffActiveTickets : history ||
     (await require("../utils/tenant-database").readStaffSnapshot(scope, hotelSlug,
       scopedOrdersSql({kitchen, activeOnly, rangeStart}), values)).rows;
   if (!kitchen) {

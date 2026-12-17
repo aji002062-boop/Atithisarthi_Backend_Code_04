@@ -15,21 +15,7 @@ const {
   normalizePropertySlug
 } = require("./tenant-request-context");
 
-const STAFF_MENU_ITEM_JSON_SQL = `
-  jsonb_build_object(
-    'item_id', item.item_id,
-    'item_type', item.item_type,
-    'name', item.name,
-    'description', item.description,
-    'price', item.price,
-    'image', item.image,
-    'alt', item.alt,
-    'badge', item.badge,
-    'tag', item.tag,
-    'category', item.category,
-    'sort_order', item.sort_order
-  )
-`;
+const {menuSql} = require("./staff-dashboard-read");
 
 function createTenantStaffMenuError(code, message) {
   const error = new Error(message);
@@ -90,7 +76,7 @@ async function fetchTenantStaffMenuBundle(
 
   async function load(client) {
     const select = client ? client.query.bind(client)
-      : sql => readStaffSnapshot(scope, scope.propertySlug, sql);
+      : sql => options.catalog ? {rows:[options.catalog]} : readStaffSnapshot(scope, scope.propertySlug, sql);
     const params = [
       scope.tenantId,
       scope.propertyId,
@@ -128,24 +114,7 @@ async function fetchTenantStaffMenuBundle(
     // Keep item and category ordering in their own subqueries. One read
     // gives a consistent menu snapshot, including when either list is empty.
     const {rows:[catalog]} = await select(
-      `SELECT ARRAY(SELECT ${STAFF_MENU_ITEM_JSON_SQL}
-         FROM public.menu_items AS item
-        WHERE item.tenant_id = $1::uuid
-          AND item.property_id = $2::bigint
-          AND item.hotel_slug = $3
-          AND item.is_available = true
-          AND item.is_archived = false
-        ORDER BY item.category ASC,
-                 item.sort_order ASC,
-                 item.item_id ASC) AS items,
-              ARRAY(SELECT to_jsonb(category)
-         FROM public.menu_categories AS category
-        WHERE category.tenant_id = $1::uuid
-          AND category.property_id = $2::bigint
-          AND category.hotel_slug = $3
-        ORDER BY category.display_order ASC,
-                 category.name ASC,
-                 category.id ASC) AS categories`,
+      menuSql,
       params
     );
     const menuItems = catalog.items;
