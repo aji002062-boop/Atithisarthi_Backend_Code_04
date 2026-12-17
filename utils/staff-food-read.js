@@ -9,7 +9,7 @@ function createStaffFoodRead(load) {
 
   function start(req, claims) {
     const path = String(req.originalUrl || req.url).split("?")[0];
-    if (!(req.method === "GET" && /^\/api\/staff\/(?:orders|orders\/table-activity|orders\/active-table|support-requests|kds\/orders|tables\/floor)$/.test(path)) &&
+    if (!(req.method === "GET" && /^\/api\/staff\/(?:orders|orders\/table-activity|orders\/active-table|support-requests|room-booking\/(?:rooms|operations|availability|bookings|advance-policy)|kds\/orders|tables\/floor)$/.test(path)) &&
         !(req.method === "POST" && /^\/api\/staff\/orders(?:\/[1-9]\d*\/items)?$/.test(path))) return;
     const key = JSON.stringify([claims.tenant_id, String(claims.property_id)]);
     const hint = slugs.get(key);

@@ -148,6 +148,14 @@ function isMissingHotelFeatureSchemaError(error) {
   );
 }
 
+// The booking API requires explicit true, even where a legacy UI defaults
+// the feature to the module value. Keep that decision out of JSON responses.
+const bookingFlags = new WeakMap();
+function bookingReadEnabled(config, slug) {
+  if (process.env.SERVEHOTELS_CONNECTED_LOCAL === "true" || config?.hotelSlug !== slug) return undefined;
+  return bookingFlags.get(config);
+}
+
 async function fetchHotelFeatureConfig(supabaseClient, hotelSlug = "") {
   const safeHotelSlug = normalizeHotelSlug(hotelSlug);
 
@@ -164,7 +172,9 @@ async function fetchHotelFeatureConfig(supabaseClient, hotelSlug = "") {
     .maybeSingle();
 
   if (error) throw error;
-  return normalizeHotelFeatureConfig(data || {}, safeHotelSlug);
+  const config = normalizeHotelFeatureConfig(data || {}, safeHotelSlug);
+  bookingFlags.set(config, data?.hotel_slug === safeHotelSlug && data.enable_room_booking === true);
+  return config;
 }
 
 function isHotelFeatureEnabled(config = {}, featureKey = "") {
@@ -201,6 +211,7 @@ module.exports = {
   buildHotelFeatureSettingsRow,
   isMissingHotelFeatureSchemaError,
   fetchHotelFeatureConfig,
+  bookingReadEnabled,
   isHotelFeatureEnabled,
   buildFeatureDisabledPayload
 };

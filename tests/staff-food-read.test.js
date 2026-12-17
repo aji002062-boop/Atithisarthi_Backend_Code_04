@@ -54,11 +54,25 @@ test("denied requests leave no unhandled rejection and a failed read cannot auth
   await food.read(request(),"grand");
   ready = true;
   for (const [method,url] of [["GET","/api/staff/kds/orders"],["GET","/api/staff/tables/floor"],
-    ["GET","/api/staff/support-requests"],["GET","/api/staff/orders/table-activity"],
+    ["GET","/api/staff/room-booking/operations"],["GET","/api/staff/room-booking/rooms"],
+    ["GET","/api/staff/room-booking/bookings"],["GET","/api/staff/support-requests"],["GET","/api/staff/orders/table-activity"],
     ["GET","/api/staff/orders/active-table"],["POST","/api/staff/orders"],["POST","/api/staff/orders/88/items"]]) {
     const req = {...request(),method,url};
     food.start({...req},claims);
     food.start(req,claims);
     await assert.rejects(food.read(req,"grand"),/unavailable/);
+  }
+});
+
+test("booking reads require an explicit flag on this hotel's fresh feature row", async () => {
+  const {bookingReadEnabled,fetchHotelFeatureConfig} = require("../utils/hotel-feature-settings");
+  for (const flag of [true,false,null,undefined]) {
+    const db = {from(){return this},select(){return this},eq(){return this},async maybeSingle(){
+      return {data:{hotel_slug:"grand",enable_room_module:true,enable_room_booking:flag}};
+    }};
+    const config = await fetchHotelFeatureConfig(db,"grand");
+    assert.equal(bookingReadEnabled(config,"grand"),flag===true);
+    assert.equal(bookingReadEnabled(config,"another"),undefined);
+    assert.equal(bookingReadEnabled({...config},"grand"),undefined);
   }
 });

@@ -545,6 +545,32 @@ test("legacy display uses only the linked receipt and never mutates or renumbers
   assert.equal(JSON.stringify(row), original);
 });
 
+
+test("combined checkout reconciles zero and mixed food rates including a single odd paise", async () => {
+  const rates = [[0, 20, 0], [5, 3, 0.15], [12, 10, 1.20]];
+  const orders = rates.map(([gstPercent, subtotal, gst], i) => ({
+    ...roomServiceOrder, id: String(90+i), items:[{ name:"Fixture", price:subtotal, qty:1 }],
+    totals:{subtotal,gstPercent,gst,gstPrecision:2,total:subtotal+gst}
+  }));
+  const rows = makeCheckoutRows({orders});
+  Object.assign(rows.room_bookings.data, {
+    advance_paid:0,balance_amount:100,total_amount:100,room_price:100,tax_amount:0,
+    tax_snapshot:{ gstEnabled:false,invoiceType:"guest_folio",taxableValue:100,supplyType:"intrastate" }
+  });
+  const {bill} = await buildFinalCheckoutSnapshotCandidate({
+    supabaseClient:createFakeDatabase({rows}), hotelSlug:"hotel-a",bookingId:"42",
+    paymentMethod:"cash", issuedAt:"2026-12-17T11:00:00Z"
+  });
+  const {foodBreakdown:f,foodSubtotal,grandTotal}=bill.totals;
+  assert.equal(f.taxableAmount,33);
+  assert.equal(f.totalGst,1.35);
+  assert.equal(f.adjustment,0);
+  assert.equal(foodSubtotal,34.35);
+  assert.equal(grandTotal,134.35);
+  assert.deepEqual(f.taxes.filter(row=>row.amount).map(x=>[x.key,x.rate,x.amount]),
+    [["cgst",2.5,0.08],["sgst",2.5,0.07],["cgst",6,0.6],["sgst",6,0.6]]);
+});
+
 test("room and food GST have separate immutable bases, rates and tax amounts without double taxation", async () => {
   const tea = (id, qty, gst) => ({
     ...roomServiceOrder, id, items:[{ name:"Tea", price:3, qty }],

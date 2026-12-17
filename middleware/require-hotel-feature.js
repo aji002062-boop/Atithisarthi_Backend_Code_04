@@ -63,7 +63,8 @@ function requireHotelFeature(
     }
 
     try {
-      const featureConfig = featureKey === "food" && resolveHotelSlug === resolveStaffHotelSlug && !supabaseClient
+      const featureConfig = (featureKey === "food" || (featureKey === "rooms" && req.method === "GET")) &&
+        resolveHotelSlug === resolveStaffHotelSlug && !supabaseClient
         ? await foodRead.read(req, hotelSlug)
         : await fetchHotelFeatureConfig(supabaseClient || getDefaultSupabaseClient(), hotelSlug);
       req.hotelFeatureConfig = featureConfig;

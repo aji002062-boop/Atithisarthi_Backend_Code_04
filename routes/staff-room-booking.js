@@ -91,6 +91,7 @@ const requireRoomCombinedCheckoutEnabled =
   createRoomCombinedCheckoutFeatureGate({
     isEnabled: () => env.roomCombinedCheckoutEnabled || localOwner?.checkoutEnabled() === true
   });
+const { bookingReadEnabled } = require("../utils/hotel-feature-settings");
 const requireStaffRoomModule = requireHotelFeature("rooms", {
   resolveHotelSlug: resolveStaffHotelSlug
 });
@@ -497,11 +498,10 @@ async function fetchFeatureSettings(hotelSlug = "") {
   };
 }
 
-async function ensureRoomBookingFeatureEnabled(res, hotelSlug = "") {
+async function ensureRoomBookingFeatureEnabled(res, hotelSlug = "", req) {
   try {
-    const settings = await fetchFeatureSettings(hotelSlug);
-
-    if (!settings.roomBookingEnabled) {
+    const current = req?.method === "GET" ? bookingReadEnabled(req.hotelFeatureConfig, hotelSlug) : undefined;
+    if (!(current ?? (await fetchFeatureSettings(hotelSlug)).roomBookingEnabled)) {
       res.status(403).json({
         success: false,
         code: "ROOM_BOOKING_DISABLED",
@@ -777,7 +777,7 @@ router.get("/rooms", async (req, res) => {
       });
     }
 
-    if (!(await ensureRoomBookingFeatureEnabled(res, hotelSlug))) {
+    if (!(await ensureRoomBookingFeatureEnabled(res, hotelSlug, req))) {
       return;
     }
 
@@ -832,7 +832,7 @@ router.get("/operations", async (req, res) => {
       });
     }
 
-    if (!(await ensureRoomBookingFeatureEnabled(res, hotelSlug))) {
+    if (!(await ensureRoomBookingFeatureEnabled(res, hotelSlug, req))) {
       return;
     }
 
@@ -846,30 +846,20 @@ router.get("/operations", async (req, res) => {
     if (roomsError) throw roomsError;
 
     const roomIds = (rooms || []).map((room) => room.id);
-    let blockingBookings = [];
-
-    if (roomIds.length) {
-      const { data, error } = await applyActiveBookingOverlapFilter(
+    const [bookingResult, maintenanceBlockedRoomIds] = await Promise.all([
+      roomIds.length ? applyActiveBookingOverlapFilter(
         supabase
           .from("room_bookings")
           .select("id,room_id,guest_name,check_in_date,check_out_date,booking_status,payment_status,booking_source,created_at,updated_at")
           .eq("hotel_slug", hotelSlug)
           .in("room_id", roomIds),
         { checkInDate, checkOutDate }
-      ).order("check_in_date", { ascending: true });
-
-      if (error) throw error;
-      blockingBookings = data || [];
-    }
-
+      ).order("check_in_date", { ascending: true }) : { data: [] },
+      fetchMaintenanceBlockedRoomIds({supabaseClient:supabase, hotelSlug, roomIds, checkInDate, checkOutDate})
+    ]);
+    if (bookingResult.error) throw bookingResult.error;
+    const blockingBookings = bookingResult.data || [];
     const canViewFinancial = isStaffManager(req);
-    const maintenanceBlockedRoomIds = await fetchMaintenanceBlockedRoomIds({
-      supabaseClient: supabase,
-      hotelSlug,
-      roomIds,
-      checkInDate,
-      checkOutDate
-    });
     const bookingByRoomId = new Map(
       blockingBookings.map((booking) => [String(booking.room_id), booking])
     );
@@ -936,7 +926,7 @@ router.get("/availability", async (req, res) => {
       });
     }
 
-    if (!(await ensureRoomBookingFeatureEnabled(res, hotelSlug))) {
+    if (!(await ensureRoomBookingFeatureEnabled(res, hotelSlug, req))) {
       return;
     }
 
@@ -1108,7 +1098,7 @@ router.get("/bookings", async (req, res) => {
     if (parsedQuery.errors) {
       return res.status(400).json({ success: false, message: "Validation failed", errors: parsedQuery.errors });
     }
-    if (!(await ensureRoomBookingFeatureEnabled(res, hotelSlug))) return;
+    if (!(await ensureRoomBookingFeatureEnabled(res, hotelSlug, req))) return;
 
     const {
       status,
