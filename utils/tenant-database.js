@@ -157,6 +157,28 @@ function getTenantPool() {
   return tenantPool;
 }
 
+// Load relation and policy metadata on the existing startup connections.
+// A constant false condition and LIMIT 0 prevent any row access. No
+// principal, property, token, or credential is needed to plan these reads.
+const staffSchemaWarmup = [
+  "hotel_feature_settings", "hotel_staff_access", "orders", "order_rounds",
+  "room_bookings", "rooms", "room_maintenance", "room_checkout_receipts",
+  "hotel_room_advance_policies", "menu_categories", "menu_items",
+  "hotel_ordering_settings", "notification_events", "notification_card_acknowledgements"
+].map(name => `SELECT 1 FROM public.${name} WHERE FALSE`).join(" UNION ALL ") + " LIMIT 0";
+
+async function prepareStaffConnection(pool) {
+  if (!pool.sharedSessionPool) return pool.query("SELECT 1");
+  try {
+    return await pool.query(staffSchemaWarmup);
+  } catch (error) {
+    // An older schema or a more restricted role may lack an optional
+    // dashboard module. Retain the original connectivity check in that case.
+    if (!["42P01","42501"].includes(error.code)) throw error;
+    return pool.query("SELECT 1");
+  }
+}
+
 // Railway briefly runs both releases. Leave room for the outgoing service,
 // then fill the remaining slots. Never wait for warmup on a user request.
 async function prepareStaffPool(pool = getTenantPool(), pause = ms => new Promise(resolve => {
@@ -175,7 +197,7 @@ async function prepareStaffPool(pool = getTenantPool(), pause = ms => new Promis
     // requesting only the shortfall would keep reusing the same connections.
     const active = pool.totalCount - pool.idleCount;
     const attempts = await Promise.allSettled(Array.from(
-      {length: Math.max(0, target - active)}, () => pool.query("SELECT 1")
+      {length: Math.max(0, target - active)}, () => prepareStaffConnection(pool)
     ));
     lastFailure = attempts.find(result => result.status === "rejected")?.reason;
     if (!lastFailure && pool.totalCount >= minimum) return;

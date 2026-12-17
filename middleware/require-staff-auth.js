@@ -23,6 +23,7 @@ const enforceCommercialAccess = createStaffEntitlementGuard();
 const { readSaasConfig } = require("../saas/config");
 const { startStaffFoodRead } = require("./require-hotel-feature");
 const { readStaffAccess } = require("../utils/tenant-database");
+const { timeDatabaseCall } = require("../utils/request-timing");
 
 // Bind the fresh SQL decision to exactly this request and policy. The
 // application still checks token binding, permissions and all required modules.
@@ -43,7 +44,7 @@ async function checkCurrentAccess(req, res, decoded) {
   const projection = dashboard || (board ? "active-kitchen" : stream ? "kitchen-event" :
     createOrder && env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled ? "table-order" : project);
   const {principal, decision, features, order_inputs, continuity, active_tickets, dashboard_rows} =
-    await readStaffAccess(decoded, capability, operation, projection);
+    await timeDatabaseCall(res, () => readStaffAccess(decoded, capability, operation, projection));
   if (principal.status !== "active") {
     throw Object.assign(new Error("Inactive staff session"), {
       code: principal.status === "revoked" ? "AUTH_SESSION_REVOKED" : "AUTH_SESSION_INVALID"

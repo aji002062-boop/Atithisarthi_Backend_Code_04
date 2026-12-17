@@ -292,3 +292,23 @@ test("negotiated small board and booking lists keep IDs, money and UTF-8 intact"
   assert.equal(headers["Content-Encoding"],"gzip");
   assert.deepEqual(JSON.parse(require("node:zlib").gunzipSync(out)),body);
 });
+
+test("shared pool warms only metadata and supports missing optional modules",async()=>{
+  const {prepareStaffPool}=require("../utils/tenant-database");
+  for(const code of [null,"42P01","42501"]){
+    const sqls=[];
+    const pool={sharedSessionPool:true,options:{min:1},totalCount:0,idleCount:0,waitingCount:0,
+      async query(sql){
+        sqls.push(sql);
+        if(code && sqls.length===1)throw Object.assign(new Error("optional"),{code});
+        this.totalCount=1;
+      }};
+    await prepareStaffPool(pool);
+    const sql=sqls[0];
+    assert(sql.endsWith(" LIMIT 0"));
+    for(const part of sql.slice(0,-8).split(" UNION ALL ")){
+      assert.match(part,/^SELECT 1 FROM public\.[a-z_]+ WHERE FALSE$/);
+    }
+    assert.deepEqual(sqls.slice(1),code?["SELECT 1"]:[]);
+  }
+});
