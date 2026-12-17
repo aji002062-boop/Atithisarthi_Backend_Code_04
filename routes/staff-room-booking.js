@@ -839,22 +839,30 @@ router.get("/operations", async (req, res) => {
     }
 
     const { checkInDate, checkOutDate } = parsedQuery.values;
-    // Each read is restricted to the same authenticated hotel. Only rows
-    // for a room in this inventory can be included in the board below.
-    const [{data: rooms, error: roomsError}, bookingResult, maintenanceBlockedRoomIds] = await Promise.all([
-      supabase.from("rooms").select("*").eq("hotel_slug", hotelSlug)
-        .order("room_number", {ascending: true}),
-      applyActiveBookingOverlapFilter(
-        supabase.from("room_bookings")
-          .select("id,room_id,guest_name,check_in_date,check_out_date,booking_status,payment_status,booking_source,created_at,updated_at")
-          .eq("hotel_slug", hotelSlug).not("room_id", "is", null),
-        { checkInDate, checkOutDate }
-      ).order("check_in_date", { ascending: true }),
-      fetchMaintenanceBlockedRoomIds({supabaseClient:supabase, hotelSlug, allHotelRooms:true, checkInDate, checkOutDate})
-    ]);
-    if (roomsError) throw roomsError;
-    if (bookingResult.error) throw bookingResult.error;
-    const blockingBookings = bookingResult.data || [];
+    let rooms, blockingBookings, maintenanceBlockedRoomIds;
+    if (req.tenantContext && env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled) {
+      const scope = require("../utils/tenant-request-context").getTenantRequestScope(req);
+      ({rooms, blockingBookings, maintenanceBlockedRoomIds} =
+        await require("../utils/room-availability").readRoomOperations(scope, hotelSlug, checkInDate, checkOutDate));
+    } else {
+      let roomsError, bookingResult;
+      // Each read is restricted to the same authenticated hotel. Only rows
+      // for a room in this inventory can be included in the board below.
+      [{data: rooms, error: roomsError}, bookingResult, maintenanceBlockedRoomIds] = await Promise.all([
+        supabase.from("rooms").select("*").eq("hotel_slug", hotelSlug)
+          .order("room_number", {ascending: true}),
+        applyActiveBookingOverlapFilter(
+          supabase.from("room_bookings")
+            .select("id,room_id,guest_name,check_in_date,check_out_date,booking_status,payment_status,booking_source,created_at,updated_at")
+            .eq("hotel_slug", hotelSlug).not("room_id", "is", null),
+          { checkInDate, checkOutDate }
+        ).order("check_in_date", { ascending: true }),
+        fetchMaintenanceBlockedRoomIds({supabaseClient:supabase, hotelSlug, allHotelRooms:true, checkInDate, checkOutDate})
+      ]);
+      if (roomsError) throw roomsError;
+      if (bookingResult.error) throw bookingResult.error;
+      blockingBookings = bookingResult.data || [];
+    }
     const canViewFinancial = isStaffManager(req);
     const bookingByRoomId = new Map(
       blockingBookings.map((booking) => [String(booking.room_id), booking])
@@ -1023,6 +1031,28 @@ router.get("/availability", async (req, res) => {
   }
 });
 
+function sourceCounts(data) {
+  const rows = Array.isArray(data) ? data : [];
+  return rows.reduce(
+    (summary, row) => {
+      const group = ["website", "manual", "legacy"].includes(row.source_group)
+        ? row.source_group
+        : "legacy";
+      summary[group] = {
+        total: Math.max(0, Number(row.total_count || 0) || 0),
+        pending: Math.max(0, Number(row.pending_count || 0) || 0),
+        today: Math.max(0, Number(row.today_count || 0) || 0)
+      };
+      return summary;
+    },
+    {
+      website: { total: 0, pending: 0, today: 0 },
+      manual: { total: 0, pending: 0, today: 0 },
+      legacy: { total: 0, pending: 0, today: 0 }
+    }
+  );
+}
+
 async function fetchRoomBookingSourceSummary(hotelSlug = "", req) {
   const scoped = req?.tenantContext && env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled;
   const rpcResult = scoped
@@ -1031,25 +1061,7 @@ async function fetchRoomBookingSourceSummary(hotelSlug = "", req) {
     : await supabase.rpc("get_room_booking_source_summary", {p_hotel_slug:hotelSlug});
 
   if (!rpcResult.error) {
-    const rows = Array.isArray(rpcResult.data) ? rpcResult.data : [];
-    return rows.reduce(
-      (summary, row) => {
-        const group = ["website", "manual", "legacy"].includes(row.source_group)
-          ? row.source_group
-          : "legacy";
-        summary[group] = {
-          total: Math.max(0, Number(row.total_count || 0) || 0),
-          pending: Math.max(0, Number(row.pending_count || 0) || 0),
-          today: Math.max(0, Number(row.today_count || 0) || 0)
-        };
-        return summary;
-      },
-      {
-        website: { total: 0, pending: 0, today: 0 },
-        manual: { total: 0, pending: 0, today: 0 },
-        legacy: { total: 0, pending: 0, today: 0 }
-      }
-    );
+    return sourceCounts(rpcResult.data);
   }
 
   const rpcCode = String(rpcResult.error?.code || "").toUpperCase();
@@ -1185,10 +1197,20 @@ router.get("/bookings", async (req, res) => {
     }
     query = query.range((page - 1) * limit, page * limit - 1);
 
-    const [{ data, error, count }, sourceSummary] = await Promise.all([
-      query,
-      fetchRoomBookingSourceSummary(hotelSlug, req)
-    ]);
+    let data, error, count, sourceSummary;
+    if (req.staffReadFeatures && req.tenantContext && env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled &&
+        (source === "manual" || source === "website") && page === 1 && sort === "created_desc" &&
+        !search && !fromDate && !toDate && !status && !paymentStatus) {
+      const scope = require("../utils/tenant-request-context").getTenantRequestScope(req);
+      const first = await require("../utils/room-booking-source")
+        .readBookingFirstPage(scope, hotelSlug, source, limit, withReceipts);
+      ({data, count} = first);
+      sourceSummary = sourceCounts(first.counts);
+    } else {
+      [{ data, error, count }, sourceSummary] = await Promise.all([
+        query, fetchRoomBookingSourceSummary(hotelSlug, req)
+      ]);
+    }
     if (error) {
       if (isMissingRoomBookingSchemaError(error)) return buildMissingSchemaResponse(res);
       throw error;

@@ -206,6 +206,10 @@ async function fetchAcknowledgementCursors(context = {}, cardKeys = []) {
     throw error;
   }
 
+  return acknowledgementFromRows(data);
+}
+
+function acknowledgementFromRows(data) {
   return {
     available: true,
     cursors: Object.fromEntries(
@@ -261,6 +265,33 @@ router.get("/stream", requireStaffAuth, async (req, res, next) => {
     next(error);
   }
 });
+// Summary and cursor must describe one staff member at the same instant.
+// Retain only the payload fields used by resolveOrderNotificationCard.
+async function readStaffNotificationSnapshot(req, context, cardKeys) {
+  const eventTypes = getAllowedEventTypes(cardKeys);
+  if (!eventTypes.length) return [[], {available:false, cursors:{}}];
+  const {readStaffSnapshot} = require("../utils/tenant-database");
+  const {rows:[snapshot]} = await readStaffSnapshot(getTenantRequestScope(req), context.hotelSlug, `
+    SELECT ARRAY(
+      SELECT jsonb_build_object('id',id,'created_at',created_at,'event_type',event_type,
+        'payload', CASE WHEN event_type = 'order_created' THEN jsonb_strip_nulls(jsonb_build_object(
+          'orderSource',payload->'orderSource','orderType',payload->'orderType','source',payload->'source',
+          'orderContext',jsonb_build_object('orderSource',payload#>'{orderContext,orderSource}',
+            'orderType',payload#>'{orderContext,orderType}'))) END)
+      FROM public.notification_events
+      WHERE tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3
+        AND event_type = ANY($4::text[])
+      ORDER BY id DESC LIMIT ${NOTIFICATION_EVENT_WINDOW}
+    ) AS events, ARRAY(
+      SELECT jsonb_build_object('card_key',card_key,'acknowledged_through_id',acknowledged_through_id)
+      FROM public.notification_card_acknowledgements
+      WHERE tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3
+        AND staff_id = $5 AND card_key = ANY($6::text[])
+    ) AS cursors`, [eventTypes,context.staffId,cardKeys]);
+  return [snapshot.events.filter(event => cardKeys.includes(resolveNotificationCardKey(event))),
+    acknowledgementFromRows(snapshot.cursors)];
+}
+
 router.get("/summary", requireStaffAuth, async (req, res) => {
   try {
     const context = await getNotificationPermissionContext(req);
@@ -272,10 +303,12 @@ router.get("/summary", requireStaffAuth, async (req, res) => {
     }
 
     const cardKeys = getAllowedNotificationCardKeys(context);
-    const [events, acknowledgement] = await Promise.all([
-      fetchScopedNotificationEvents(context),
-      fetchAcknowledgementCursors(context, cardKeys)
-    ]);
+    const [events, acknowledgement] = req.tenantContext && env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled
+      ? await readStaffNotificationSnapshot(req, context, cardKeys)
+      : await Promise.all([
+        fetchScopedNotificationEvents(context),
+        fetchAcknowledgementCursors(context, cardKeys)
+      ]);
 
     res.set("Cache-Control", "private, no-store");
     return res.json(buildNotificationSummary(context, events, acknowledgement));

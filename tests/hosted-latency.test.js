@@ -200,3 +200,29 @@ test("Usage preserves grant checks and selection, projecting only the business s
   assert.match(q,/IS DISTINCT FROM false AND tid IS NOT NULL/);
   assert.doesNotMatch(read("onboarding"),/WITH ORDINALITY/);
 });
+
+test("dashboard projections keep exclusive stay dates, maintenance boundaries and private receipt visibility", async t => {
+  const db = require("../utils/tenant-database");
+  const {readRoomOperations} = require("../utils/room-availability");
+  const {readBookingFirstPage} = require("../utils/room-booking-source");
+  const scope = {tenantId:randomUUID(),propertyId:"12",propertySlug:"qa-scope"};
+  const runs = [];
+  t.mock.method(db,"readStaffSnapshot",async (s,slug,query,params) => {
+    runs.push(db.staffSnapshotSql(s,slug,query,params,3000));
+    return {rows:[{rooms:[],bookings:[],blocked:["11"],data:[],counts:[],count:0}]};
+  });
+  const board = await readRoomOperations(scope, scope.propertySlug, "2026-11-13", "2026-11-16");
+  assert(board.maintenanceBlockedRoomIds.has("11"));
+  assert.match(runs[0],/check_in_date < '2026-11-16'::date AND check_out_date > '2026-11-13'::date/);
+  assert.match(runs[0],/start_at < [^]+end_at IS NULL OR end_at > /);
+  assert.equal(runs[0].match(/hotel_slug = 'qa-scope'/g).length,3);
+  await readBookingFirstPage(scope,scope.propertySlug,"manual",25,true);
+  await readBookingFirstPage(scope,scope.propertySlug,"website",25,false);
+  assert.match(runs[1],/room_checkout_receipts/);
+  assert.match(runs[1],/b.booking_source = ANY\(ARRAY\['staff'/);
+  assert.match(runs[2],/b.booking_source = ANY\(ARRAY\['online'/);
+  assert.doesNotMatch(runs[2],/room_checkout_receipts|advance_paid|total_amount|payment_status/);
+  await assert.rejects(readBookingFirstPage(scope,scope.propertySlug,"other",25,true));
+  await assert.rejects(readBookingFirstPage(scope,scope.propertySlug,"website",51,true));
+  assert.equal(runs.length,3);
+});

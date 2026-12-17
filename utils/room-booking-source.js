@@ -63,12 +63,7 @@ function buildRoomBookingSourceSummary(rows = []) {
   return summary;
 }
 
-// The hosted restricted role can read its own room bookings. Aggregate all
-// three sources in one read-only transaction instead of probing an optional
-// legacy RPC and falling back to nine HTTP counts.
-async function readBookingSourceCounts(scope, slug, transaction) {
-  if (!slug || scope?.propertySlug !== slug) throw new Error("Room summary scope mismatch");
-  const sql = `SELECT CASE WHEN booking_source = ANY($4::text[]) THEN 'website'
+const SOURCE_COUNTS = `SELECT CASE WHEN booking_source = ANY($4::text[]) THEN 'website'
                    WHEN booking_source = ANY($5::text[]) THEN 'manual'
                    ELSE 'legacy' END AS source_group,
               count(*) AS total_count,
@@ -77,6 +72,52 @@ async function readBookingSourceCounts(scope, slug, transaction) {
          FROM public.room_bookings
         WHERE tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3
         GROUP BY 1`;
+
+// The dashboard's first page and all source badges share one snapshot.
+// Keep search, historical filters and alternative sorts on the list adapter.
+async function readBookingFirstPage(scope, slug, source, limit, withReceipts) {
+  const {readStaffSnapshot} = require("./tenant-database");
+  const sourceCode = source === "manual" ? "$5" : source === "website" ? "$4" : null;
+  if (!sourceCode || !Number.isInteger(limit) || limit < 15 || limit > 50) {
+    throw new Error("Unsupported booking page");
+  }
+  const receipts = withReceipts ? `, b.payment_status,b.total_amount,b.advance_paid,b.balance_amount,
+    ARRAY(SELECT jsonb_build_object('id', c.id, 'booking_id', c.booking_id, 'room_amount', c.room_amount)
+      FROM public.room_checkout_receipts c
+      WHERE c.tenant_id = $1::uuid AND c.property_id = $2::bigint AND c.hotel_slug = $3
+        AND c.booking_id = b.id ORDER BY c.id) AS checkout_amounts` : "";
+  const {rows:[result]} = await readStaffSnapshot(scope, slug, `
+    WITH visible AS MATERIALIZED (
+      SELECT b.id,b.created_at FROM public.room_bookings b
+       JOIN public.rooms r ON r.id = b.room_id
+        AND r.tenant_id = $1::uuid AND r.property_id = $2::bigint AND r.hotel_slug = $3
+      WHERE b.tenant_id = $1::uuid AND b.property_id = $2::bigint AND b.hotel_slug = $3
+        AND b.booking_source = ANY(${sourceCode}::text[])
+    ), first_page AS (
+      SELECT id FROM visible ORDER BY created_at DESC LIMIT $6
+    )
+    SELECT (SELECT count(*) FROM visible) AS count,
+      ARRAY(SELECT to_jsonb(groups) FROM (${SOURCE_COUNTS}) groups) AS counts,
+      ARRAY(SELECT to_jsonb(page) FROM (
+        SELECT b.id,b.room_id,b.guest_name,b.check_in_date,b.check_out_date,b.total_nights,
+          b.adults,b.children,b.booking_status,b.booking_source,b.created_at,b.updated_at,
+          jsonb_build_object('room_number',r.room_number,'title',r.title,
+            'room_type_id',r.room_type_id,'floor',r.floor) AS rooms ${receipts}
+        FROM first_page f JOIN public.room_bookings b ON b.id = f.id
+          JOIN public.rooms r ON r.id = b.room_id
+          AND r.tenant_id = $1::uuid AND r.property_id = $2::bigint AND r.hotel_slug = $3
+        WHERE b.tenant_id = $1::uuid AND b.property_id = $2::bigint AND b.hotel_slug = $3
+        ORDER BY b.created_at DESC
+      ) page) AS data`, [ROOM_BOOKING_SOURCE_GROUPS.website,ROOM_BOOKING_SOURCE_GROUPS.manual,limit]);
+  return result;
+}
+
+// The hosted restricted role can read its own room bookings. Aggregate all
+// three sources in one read-only transaction instead of probing an optional
+// legacy RPC and falling back to nine HTTP counts.
+async function readBookingSourceCounts(scope, slug, transaction) {
+  if (!slug || scope?.propertySlug !== slug) throw new Error("Room summary scope mismatch");
+  const sql = SOURCE_COUNTS;
   const groups = [ROOM_BOOKING_SOURCE_GROUPS.website, ROOM_BOOKING_SOURCE_GROUPS.manual];
   if (!transaction) {
     const {readStaffSnapshot} = require("./tenant-database");
@@ -88,6 +129,7 @@ async function readBookingSourceCounts(scope, slug, transaction) {
 }
 
 module.exports = {
+  readBookingFirstPage,
   readBookingSourceCounts,
   ROOM_BOOKING_SOURCE_GROUPS,
   ROOM_BOOKING_SOURCE_LABELS,

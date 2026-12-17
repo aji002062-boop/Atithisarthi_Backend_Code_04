@@ -127,7 +127,9 @@ function getTenantPool() {
   if (!tenantPool) {
     tenantPool = createRestrictedRuntimePool(env.tenantDatabaseUrl, {
       max: env.tenantDatabasePoolMax,
-      min: env.authSessionIssuanceEnabled ? 6 : 0,
+      // The owner starts the stream, rooms, notifications and orders
+      // together. Keep headroom for worker reads, capped at the same max.
+      min: env.authSessionIssuanceEnabled ? 8 : 0,
       idleTimeoutMillis: env.tenantDatabaseIdleTimeoutMs,
       connectionTimeoutMillis: env.tenantDatabaseConnectionTimeoutMs,
       allowExitOnIdle: env.isDevelopment
