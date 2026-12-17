@@ -164,8 +164,10 @@ test("scoped dashboards select only fixed, compatible queries with validated dat
     assert.match(sql,/AS dashboard_rows FROM auth/);
     if (key==="bookings") {
       const privateFields = /room_checkout_receipts|advance_paid|total_amount|payment_status/;
-      const ownerBranch = sql.split("WHEN principal->>'role' = 'owner' THEN ")[1];
-      const [ownerSql, staffSql] = ownerBranch.split("WHEN principal->>'role' = 'staff' THEN ");
+      assert.equal(sql.split("WITH visible AS MATERIALIZED").length,2);
+      const [common,ownerBranch] = sql.split("WHEN auth.principal->>'role' = 'owner' THEN ");
+      assert(!privateFields.test(common));
+      const [ownerSql, staffSql] = ownerBranch.split("ELSE '{}'::jsonb END");
       assert.match(ownerSql,/public.room_checkout_receipts/);
       assert.match(ownerSql,/b.advance_paid/);
       assert(staffSql && !privateFields.test(staffSql));
@@ -258,34 +260,25 @@ test("compact event rows preserve notification routing, timestamps and unread co
   assert.equal(summary.cards["staff-orders"].latestAt,at);
 });
 
-test("concurrent login and board batches retain separate transactions and fresh results",async()=>{
-  const {authLookupSql,staffAccessSql}=require("../utils/tenant-database");
-  const {randomUUID}=require("node:crypto");
+test("concurrent login batches retain separate transactions and fresh results",async()=>{
+  const {authLookupSql}=require("../utils/tenant-database");
   const logins=createReadBatcher({delay:2,capacity:4});
-  const boards=createReadBatcher({delay:2,capacity:3});
   const sent=[];
   let seq=0;
   const commands=["BEGIN","SET","SELECT","COMMIT"];
-  const live=["BEGIN","SET","SET","SELECT","COMMIT"];
   const pool={async query(sql){
     sent.push(sql);
     return sql.split("COMMIT").slice(0,-1).flatMap(s=>{
-      const kds=s.includes("active_tickets");
-      assert.equal(s.includes("task4_validate_auth_session"),kds);
-      assert.equal(s.includes("task4_get_staff_login_candidates"),!kds);
-      return (kds?live:commands).map(command=>({command,rows:command==="SELECT"?[{seq:++seq}]:[]}));
+      assert(s.includes("task4_get_staff_login_candidates"));
+      return commands.map(command=>({command,rows:command==="SELECT"?[{seq:++seq}]:[]}));
     });
   }};
   const lookup=slug=>logins(pool,slug,authLookupSql({kind:"staff-candidates",slug},5000),commands);
-  const display=()=>boards(pool,"demo",staffAccessSql({sid:randomUUID(),sub:"2",principal_type:"hotel_staff"},
-    "pos","read",5000,"active-kitchen"),live);
-  const groups=await Promise.all([lookup("demo"),display(),lookup("second"),lookup("demo"),display()]);
-  assert.equal(new Set(groups.map(x=>x.at(-2).rows[0].seq)).size,5);
-  assert.equal(sent.length,3);
-  assert.equal(sent.filter(x=>x.includes("task4_get_staff_login_candidates")).length,2);
-  assert.equal(sent.filter(x=>x.includes("active_tickets")).length,1);
+  const groups=await Promise.all([lookup("demo"),lookup("second"),lookup("demo")]);
+  assert.equal(new Set(groups.map(x=>x.at(-2).rows[0].seq)).size,3);
+  assert.equal(sent.length,2);
   await lookup("demo");
-  assert.equal(sent.length,4);
+  assert.equal(sent.length,3);
 });
 
 test("negotiated small board and booking lists keep IDs, money and UTF-8 intact",async()=>{

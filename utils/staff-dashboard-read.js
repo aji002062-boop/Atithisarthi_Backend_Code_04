@@ -136,7 +136,7 @@ function dashboardRead(req, capability, env) {
 
 // Scope comes solely from the freshly validated session. Dates and counts
 // are tightly bounded again at the SQL boundary. No client-provided SQL.
-function dashboardSql(spec, capability, ownerPage = false) {
+function dashboardSql(spec, capability, fromSession = false) {
   const args = ["auth.tid::uuid","auth.pid::bigint","(auth.principal->>'hotel_slug')"];
   let select;
   if (capability === "continuity" && spec.kind === "summary") {
@@ -157,7 +157,7 @@ function dashboardSql(spec, capability, ownerPage = false) {
   if (capability === "pms") {
     if (spec.kind === "bookings") {
       const {bookingPageSql,ROOM_BOOKING_SOURCE_GROUPS:groups} = require("./room-booking-source");
-      select = bookingPageSql(spec.source,spec.limit,ownerPage === true);
+      select = bookingPageSql(spec.source,spec.limit,false,fromSession === true);
       for (const list of [groups.website,groups.manual]) {
         if (!list.every(x=>/^[a-z_-]+$/.test(x))) throw new TypeError("Invalid booking source");
         args.push(`ARRAY['${list.join("','")}']`);

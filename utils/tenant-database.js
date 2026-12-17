@@ -5,7 +5,6 @@ const { createReadBatcher } = require("./tenant-read-batch");
 const readBatch = createReadBatcher();
 const accessBatch = createReadBatcher({delay:12});
 const loginBatch = createReadBatcher({delay:8,capacity:4});
-const ticketBatch = createReadBatcher({delay:4,capacity:3});
 const logger = require("./logger");
 const { metrics } = require("./operational-metrics");
 
@@ -563,16 +562,13 @@ function staffAccessSql(claims, capability, operation, timeout, includeFeatures 
       (principal->>'tenant_id')::uuid,(principal->>'property_id')::bigint,
       'continuity'::text,'read'::text) END AS continuity` : "";
   const dashboard = operation === "read" && includeFeatures && typeof includeFeatures === "object"
-    ? require("./staff-dashboard-read").dashboardSql(includeFeatures,capability) : null;
+    ? require("./staff-dashboard-read").dashboardSql(includeFeatures, capability, true) : null;
   // Role comes from this transaction's validated session. Do not infer
   // receipt access from a query parameter, scheduling hint or JWT.
   // One JSON value avoids escaping each row as a PostgreSQL array
   // element and parsing every nested value again on the event loop.
   const rowsFor = select => `(SELECT coalesce(json_agg(t), '[]'::json) FROM (${select}) t)`;
-  const page = dashboard && includeFeatures.kind === "bookings"
-    ? `CASE WHEN principal->>'role' = 'owner' THEN ${rowsFor(require("./staff-dashboard-read").dashboardSql(includeFeatures, capability, true))}
-            WHEN principal->>'role' = 'staff' THEN ${rowsFor(dashboard)} END`
-    : dashboard && rowsFor(dashboard);
+  const page = dashboard && rowsFor(dashboard);
   const scopedRead = order || board || dashboard;
   const projection = includeFeatures ? `, (
       SELECT to_jsonb(f) FROM public.hotel_feature_settings f
@@ -583,6 +579,7 @@ function staffAccessSql(claims, capability, operation, timeout, includeFeatures 
     SELECT principal, decision, features,
       CASE WHEN principal->>'status' = 'active' AND decision->>'allowed' = 'true'
              AND features IS NOT NULL
+             ${includeFeatures.kind === "bookings" ? "AND principal->>'role' IN ('owner','staff')" : ""}
         THEN ${page}
       END AS dashboard_rows FROM auth` : board ? `)
     SELECT principal, decision, features,
@@ -762,14 +759,11 @@ async function readStaffAccess(claims, capability, operation, includeFeatures = 
     // immediately so neither another history nor a small read has to
     // wait for the whole combined response on one database connection.
     const dashboard = includeFeatures && typeof includeFeatures === "object";
-    // Keep simultaneous live board refreshes off the main dashboard
-    // queue. Each one still revalidates its own principal and permissions.
-    const board = includeFeatures === "active-kitchen" && capability === "pos";
-    const batch = board ? ticketBatch : accessBatch;
-    const smallRead = board || includeFeatures === true || (dashboard && includeFeatures.kind !== "orders");
+    // Send active Kitchen lists immediately, including the login snapshot.
+    const smallRead = includeFeatures === true || (dashboard && includeFeatures.kind !== "orders");
     const results = operation === "read" && smallRead && claims.tenant_id && claims.property_id
-      ? await batch(getTenantPool(), staffAccessBatchKey(claims), sql,
-          dashboard || board ? ["BEGIN","SET","SET","SELECT","COMMIT"] : ["BEGIN","SET","SELECT","COMMIT"])
+      ? await accessBatch(getTenantPool(), staffAccessBatchKey(claims), sql,
+          dashboard ? ["BEGIN","SET","SET","SELECT","COMMIT"] : ["BEGIN","SET","SELECT","COMMIT"])
       : await getTenantPool().query(sql);
     // Optional transaction-local tuning adds a SET before the access query.
     const row = results.at(-2)?.rows?.[0];

@@ -75,16 +75,23 @@ const SOURCE_COUNTS = `SELECT CASE WHEN booking_source = ANY($4::text[]) THEN 'w
 
 // The dashboard's first page and all source badges share one snapshot.
 // Keep search, historical filters and alternative sorts on the list adapter.
-function bookingPageSql(source,limit,withReceipts) {
+function bookingPageSql(source,limit,withReceipts,fromSession = false) {
   const sourceCode = source === "manual" ? "$5" : source === "website" ? "$4" : null;
   if (!sourceCode || !Number.isInteger(limit) || limit < 15 || limit > 50) {
     throw new Error("Unsupported booking page");
   }
-  const receipts = withReceipts ? `, b.payment_status,b.total_amount,b.advance_paid,b.balance_amount,
+  // Keep the scoped first page, counts and room join in one plan. Only
+  // the validated owner branch reads and appends the financial fields.
+  const amounts = `jsonb_build_object('payment_status',b.payment_status,
+    'total_amount',b.total_amount,'advance_paid',b.advance_paid,'balance_amount',b.balance_amount,
+    'checkout_amounts',
     ARRAY(SELECT jsonb_build_object('id', c.id, 'booking_id', c.booking_id, 'room_amount', c.room_amount)
       FROM public.room_checkout_receipts c
       WHERE c.tenant_id = $1::uuid AND c.property_id = $2::bigint AND c.hotel_slug = $3
-        AND c.booking_id = b.id ORDER BY c.id) AS checkout_amounts` : "";
+        AND c.booking_id = b.id ORDER BY c.id))`;
+  const receipts = fromSession
+    ? ` || CASE WHEN auth.principal->>'role' = 'owner' THEN ${amounts} ELSE '{}'::jsonb END`
+    : withReceipts ? ` || ${amounts}` : "";
   return `
     WITH visible AS MATERIALIZED (
       SELECT b.id,b.created_at FROM public.room_bookings b
@@ -97,17 +104,19 @@ function bookingPageSql(source,limit,withReceipts) {
     )
     SELECT (SELECT count(*) FROM visible) AS count,
       ARRAY(SELECT to_jsonb(groups) FROM (${SOURCE_COUNTS}) groups) AS counts,
-      ARRAY(SELECT to_jsonb(page) FROM (
-        SELECT b.id,b.room_id,b.guest_name,b.check_in_date,b.check_out_date,b.total_nights,
-          b.adults,b.children,b.booking_status,b.booking_source,b.created_at,b.updated_at,
-          jsonb_build_object('room_number',r.room_number,'title',r.title,
-            'room_type_id',r.room_type_id,'floor',r.floor) AS rooms ${receipts}
+      ARRAY(SELECT to_jsonb(page)${receipts}
         FROM first_page f JOIN public.room_bookings b ON b.id = f.id
           JOIN public.rooms r ON r.id = b.room_id
           AND r.tenant_id = $1::uuid AND r.property_id = $2::bigint AND r.hotel_slug = $3
+        CROSS JOIN LATERAL (
+          SELECT b.id,b.room_id,b.guest_name,b.check_in_date,b.check_out_date,b.total_nights,
+            b.adults,b.children,b.booking_status,b.booking_source,b.created_at,b.updated_at,
+            jsonb_build_object('room_number',r.room_number,'title',r.title,
+              'room_type_id',r.room_type_id,'floor',r.floor) AS rooms
+        ) page
         WHERE b.tenant_id = $1::uuid AND b.property_id = $2::bigint AND b.hotel_slug = $3
         ORDER BY b.created_at DESC
-      ) page) AS data`;
+      ) AS data`;
 }
 
 async function readBookingFirstPage(scope, slug, source, limit, withReceipts) {
