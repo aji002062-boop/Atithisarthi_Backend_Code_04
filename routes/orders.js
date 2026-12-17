@@ -345,7 +345,7 @@ async function calculateVerifiedOrderPricing({ hotelSlug, items, paymentMethod, 
     requestedItems: items || [],
     menuItemRows: Array.from(menuItemsById.values())
   });
-  const gstPercent = Number(hotel.gst_percent || 5);
+  const gstPercent = Number(hotel.gst_percent ?? 5);
   const deliveryCharge = getDeliveryCharge(hotel, orderContext);
   const upiDiscountPercent = getUpiDiscountPercent(hotel);
   const isUpi = isUpiPaymentMethod(paymentMethod);

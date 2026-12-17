@@ -448,11 +448,14 @@ function getFoodItemName(item = {}, orderId = "") {
   );
 }
 
-function buildFoodLines(foodOrders = []) {
+function buildFoodLines(foodOrders = [], supplyType = "") {
+  const buckets = new Map();
+  let foodBase = 0, foodGst = 0, adjustments = 0, hasOrders = false, complete = true;
   const lines = [];
 
   foodOrders.forEach((order) => {
     if (!order.billable || !order.chargeToRoom) return;
+    hasOrders = true;
     const source = order.source || {};
     const items = Array.isArray(source.items) ? source.items : [];
     let itemCents = 0;
@@ -473,22 +476,38 @@ function buildFoodLines(foodOrders = []) {
       });
     });
 
+    // Use the locked order totals. Rates may have changed between orders.
     const orderCents = toCents(order.totalAmount);
+    const stored = source.totals || {};
+    const rate = getNumberValue(stored.gstPercent);
+    const known = getNumberValue(stored.gst) !== null && getNumberValue(stored.subtotal) !== null;
+    if (!known) complete = false;
+    const gst = known ? toCents(stored.gst) : 0;
+    const base = known ? toCents(stored.subtotal) : (items.length ? itemCents : orderCents);
+    foodBase += base;
+    foodGst += gst;
+    adjustments += orderCents - base - gst;
+    if (known) {
+      const bucket = buckets.get(rate) || { base: 0, gst: 0 };
+      bucket.base += base;
+      bucket.gst += gst;
+      buckets.set(rate, bucket);
+    }
     if (!items.length) {
       lines.push({
         date: source.created_at || order.createdAt || "",
         description: `Room service order ${sanitizeText(order.id, 80)}`,
         quantity: 1,
-        rate: fromCents(orderCents),
-        amount: fromCents(orderCents),
+        rate: fromCents(base),
+        amount: fromCents(base),
         category: "room_service",
         orderId: String(order.id || "")
       });
-    } else if (itemCents !== orderCents) {
-      const adjustment = orderCents - itemCents;
+    } else if (itemCents !== base) {
+      const adjustment = base - itemCents;
       lines.push({
         date: source.created_at || order.createdAt || "",
-        description: "Room service order adjustment",
+        description: "Item subtotal adjustment",
         quantity: 1,
         rate: fromCents(adjustment),
         amount: fromCents(adjustment),
@@ -498,7 +517,29 @@ function buildFoodLines(foodOrders = []) {
     }
   });
 
-  return lines;
+  const taxes = [];
+  for (const [rate, group] of buckets) {
+    const add = (key, percent, amount) => taxes.push({
+      key, rate: percent, amount: fromCents(amount), base: fromCents(group.base),
+      label: key.toUpperCase() + (percent == null ? "" : " @ " + percent + "%")
+    });
+    // On-site food has its own locked rate. Split the actual charged GST,
+    // allocating any residual paise once so the two halves always reconcile.
+    if (supplyType === "intrastate" && rate != null && rate > 0) {
+      const cgst = Math.round(group.gst / 2);
+      add("cgst", rate / 2, cgst);
+      add("sgst", rate / 2, group.gst - cgst);
+    } else {
+      add(supplyType === "interstate" ? "igst" : "gst", rate, group.gst);
+    }
+  }
+  return {
+    lines,
+    breakdown: hasOrders ? {
+      taxableAmount: fromCents(foodBase), taxes, totalGst: fromCents(foodGst),
+      adjustment: fromCents(adjustments), complete
+    } : null
+  };
 }
 
 // One checkout tender settles both room and food. Never count its room
@@ -677,6 +718,7 @@ async function buildLiveBill(source, actor = {}) {
     : toCents(summary.roomCharges.advancePaid || 0);
   const priorFoodCents = Math.max(0, paidCents - checkoutCents - advanceCents);
   const qrDataUrl = await buildQrDataUrl(format);
+  const food = buildFoodLines(foodOrders, taxSnapshot.supplyType);
   const roomDescription = roomType?.name || room?.title || "Room accommodation";
   const lines = [
     {
@@ -687,7 +729,7 @@ async function buildLiveBill(source, actor = {}) {
       amount: fromCents(roomSubtotalCents),
       category: "room"
     },
-    ...buildFoodLines(foodOrders)
+    ...food.lines
   ];
 
   const issuedAt =
@@ -759,6 +801,8 @@ async function buildLiveBill(source, actor = {}) {
     totals: {
       roomSubtotal: fromCents(roomSubtotalCents),
       foodSubtotal: fromCents(foodSubtotalCents),
+      foodBreakdown: food.breakdown,
+      combinedTax: food.breakdown?.complete ? fromCents(taxCents + toCents(food.breakdown.totalGst)) : null,
       additionalCharges: 0,
       discount: fromCents(discountCents),
       serviceCharge: 0,

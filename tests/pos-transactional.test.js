@@ -74,7 +74,7 @@ test("order request fingerprints are canonical and reject changed intent", () =>
   assert.notEqual(changed, original);
 });
 
-test("new POS snapshots use exact minor-unit math with the existing whole-rupee policy", () => {
+test("new POS snapshots preserve whole-rupee UPI discounts and paise GST", () => {
   const snapshot = buildExactOrderFinancialSnapshot({
     items: [{ id: "7", qty: 3, price: "19.99", lineTotal: 999999 }],
     gstPercent: "5",
@@ -91,6 +91,7 @@ test("new POS snapshots use exact minor-unit math with the existing whole-rupee 
   assert.deepEqual(snapshot.totals, {
     subtotal: 59.97,
     gst: 3,
+    gstPrecision: 2,
     deliveryCharge: 10.25,
     gstPercent: 5,
     normalTotal: 73.22,
@@ -101,7 +102,7 @@ test("new POS snapshots use exact minor-unit math with the existing whole-rupee 
   });
 });
 
-test("exact POS math avoids binary accumulation and rounds half-up to a whole rupee", () => {
+test("exact POS math avoids binary accumulation and rounds GST half-up to the nearest paise", () => {
   const fractional = buildExactOrderFinancialSnapshot({
     items: [{ id: "1", qty: 3, price: "0.10" }],
     gstPercent: "0",
@@ -115,8 +116,17 @@ test("exact POS math avoids binary accumulation and rounds half-up to a whole ru
 
   assert.equal(fractional.totals.subtotal, 0.3);
   assert.equal(fractional.totals.total, 0.3);
-  assert.equal(halfRupeeTax.totals.gst, 1);
-  assert.equal(halfRupeeTax.totals.total, 11);
+  assert.equal(halfRupeeTax.totals.gst, 0.5);
+  assert.equal(halfRupeeTax.totals.total, 10.5);
+  for (const [price, rate, tax, total] of [
+    ["6", "5", 0.30, 6.30], ["60", "5", 3, 63], ["0.10", "5", 0.01, 0.11],
+    ["0.09", "5", 0, 0.09], ["6", 0, 0, 6], ["6", "2.75", 0.17, 6.17]
+  ]) {
+    const {totals} = buildExactOrderFinancialSnapshot({items: [{qty:1,price}], gstPercent: rate});
+    assert.equal(totals.gst, tax);
+    assert.equal(totals.total, total);
+    assert.equal(totals.gstPrecision, 2);
+  }
 });
 
 test("order idempotency keys distinguish missing, invalid, and valid values", () => {

@@ -544,3 +544,39 @@ test("legacy display uses only the linked receipt and never mutates or renumbers
   assert.equal(mapSnapshotBill(row, {}, { id: 18, room_amount: 1575 }).totals.checkoutPaid, undefined);
   assert.equal(JSON.stringify(row), original);
 });
+
+test("room and food GST have separate immutable bases, rates and tax amounts without double taxation", async () => {
+  const tea = (id, qty, gst) => ({
+    ...roomServiceOrder, id, items:[{ name:"Tea", price:3, qty }],
+    totals:{ subtotal:3*qty, gstPercent:5, gst, gstPrecision:2, total:3*qty+gst }
+  });
+  for (const supplyType of ["intrastate", "interstate"]) {
+    const rows = makeCheckoutRows({orders:[
+      tea("a",20,3), tea("b",2,0.3), { ...tea("c",3,0.45), status:"cancelled" },
+      { ...tea("d",3,0.45), room_service_charge_to_room:false }
+    ]});
+    Object.assign(rows.room_bookings.data, {
+      advance_paid:500,balance_amount:3175,total_amount:3675,room_price:3500,tax_amount:175,
+      tax_snapshot:{ gstEnabled:true,invoiceType:"tax_invoice",legalBusinessName:"Test",stateCode:"23",
+        gstin:"23TESTX0000X1Z0",sac:"996311",taxableValue:3500,supplyType,
+        components:supplyType === "intrastate" ? {cgst:{rate:2.5,amount:87.5},sgst:{rate:2.5,amount:87.5}} : {igst:{rate:5,amount:175}} }
+    });
+    const {bill} = await buildFinalCheckoutSnapshotCandidate({
+      supabaseClient:createFakeDatabase({rows}), hotelSlug:"hotel-a",bookingId:"42",
+      paymentMethod:"cash",issuedAt:"2026-12-17T11:00:00Z"
+    });
+    const t = bill.totals;
+    assert.equal(t.taxableAmount,3500);
+    assert.equal(t.foodBreakdown.taxableAmount,66);
+    assert.equal(t.foodBreakdown.totalGst,3.30);
+    assert.equal(t.foodBreakdown.adjustment,0);
+    assert.deepEqual(t.foodBreakdown.taxes.map(v=>[v.key,v.rate,v.amount]),supplyType==="intrastate"
+      ? [["cgst",2.5,1.65],["sgst",2.5,1.65]] : [["igst",5,3.30]]);
+    assert.equal(t.foodSubtotal,69.30);
+    assert.equal(t.combinedTax,178.30);
+    assert.equal(t.grandTotal,3744.30);
+    assert.equal(t.checkoutPaid,3244.30);
+    assert.equal(t.balance,0);
+    assert.equal(bill.lines.length,3);
+  }
+});

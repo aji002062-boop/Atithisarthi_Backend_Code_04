@@ -1107,7 +1107,7 @@ async function buildLiveFoodBill(source, actor = {}, formatOverride = null) {
     immutable: false,
     original: !provisional,
     generatedFromStoredBackendTotals: true,
-    roundingRule: "Existing order totals are displayed at two decimal places; stored whole-rupee GST and UPI discount rounding remain authoritative."
+    roundingRule: "Display stored order tax and discounts at two decimal places."
   };
 }
 

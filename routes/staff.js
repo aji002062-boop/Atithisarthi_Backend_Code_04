@@ -73,7 +73,7 @@ const {
   buildOrderItemSnapshots,
   buildComboSummaryLine
 } = require("../utils/order-item-snapshots");
-const { buildExactOrderFinancialSnapshot, decimalToScaledInteger, scaledIntegerToNumber, MONEY_SCALE } = require("../utils/exact-money");
+const { buildExactOrderFinancialSnapshot, decimalToScaledInteger, scaledIntegerToNumber, percentageMinor, MONEY_SCALE } = require("../utils/exact-money");
 const {
   fetchMenuComboPresentationMap,
   isMissingMenuComboSchemaError,
@@ -1050,7 +1050,7 @@ async function calculateStaffTableOrderPricing({ hotelSlug, items }) {
     requestedItems: items || [],
     menuItemRows: Array.from(menuItemsById.values())
   });
-  const gstPercent = Number(hotel.gst_percent || 5);
+  const gstPercent = Number(hotel.gst_percent ?? 5);
   const exactSnapshot = buildExactOrderFinancialSnapshot({
     items: itemSnapshots,
     gstPercent,
@@ -1097,6 +1097,17 @@ function mergeStaffOrderAdditionTotals(existingTotals = {}, deltaTotals = {}) {
   }
   if (merged.total === undefined) merged.total = merged.normalTotal;
   merged.gstPercent = current.gstPercent ?? delta.gstPercent;
+  // Round once for the whole open order, not independently for each round.
+  // Keep the rate and precision locked when the parent order was created.
+  if (merged.gstPercent != null && current.gst != null && current.subtotal != null) {
+    const precision = current.gstPrecision === 2 ? 2 : 0;
+    const tax = percentageMinor(minor(merged.subtotal), merged.gstPercent, precision);
+    const correction = tax - minor(merged.gst);
+    merged.gst = scaledIntegerToNumber(tax, MONEY_SCALE);
+    for (const key of ["normalTotal", "total", "final", "gpayFinalTotal"]) {
+      if (merged[key] != null) merged[key] = scaledIntegerToNumber(minor(merged[key]) + correction, MONEY_SCALE);
+    }
+  }
   merged.deliveryCharge = getStaffMoneyValue(current.deliveryCharge);
   merged.additionRounds = Math.max(1, Number(current.additionRounds || 1)) + 1;
   return merged;

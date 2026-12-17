@@ -68,16 +68,20 @@ function normalizeOrderItemMoney(items = []) {
   });
 }
 
-function wholeCurrencyPercentageMinor(amountMinor, percent) {
+function percentageMinor(amountMinor, percent, precision = MONEY_SCALE) {
   const percentScaled = decimalToScaledInteger(percent, PERCENT_SCALE, "percentage");
   if (percentScaled < 0n || percentScaled > 100n * (10n ** BigInt(PERCENT_SCALE))) {
     throw new RangeError("percentage must be between 0 and 100");
   }
 
-  const denominator =
-    (10n ** BigInt(MONEY_SCALE)) * 100n * (10n ** BigInt(PERCENT_SCALE));
-  const wholeCurrency = roundHalfUp(amountMinor * percentScaled, denominator);
-  return wholeCurrency * (10n ** BigInt(MONEY_SCALE));
+  if (precision !== 0 && precision !== MONEY_SCALE) throw new RangeError("Unsupported currency precision");
+  const unit = 10n ** BigInt(MONEY_SCALE - precision);
+  const denominator = unit * 100n * (10n ** BigInt(PERCENT_SCALE));
+  return roundHalfUp(amountMinor * percentScaled, denominator) * unit;
+}
+
+function wholeCurrencyPercentageMinor(amountMinor, percent) {
+  return percentageMinor(amountMinor, percent, 0);
 }
 
 function buildExactOrderFinancialSnapshot({
@@ -96,7 +100,7 @@ function buildExactOrderFinancialSnapshot({
   const deliveryMinor = decimalToScaledInteger(deliveryCharge, MONEY_SCALE, "delivery charge");
   if (deliveryMinor < 0n) throw new RangeError("delivery charge cannot be negative");
 
-  const gstMinor = wholeCurrencyPercentageMinor(subtotalMinor, gstPercent);
+  const gstMinor = percentageMinor(subtotalMinor, gstPercent);
   const normalTotalMinor = subtotalMinor + gstMinor + deliveryMinor;
   const discountMinor = includeUpiPolicy
     ? wholeCurrencyPercentageMinor(normalTotalMinor, upiDiscountPercent)
@@ -108,6 +112,7 @@ function buildExactOrderFinancialSnapshot({
   const totals = {
     subtotal: scaledIntegerToNumber(subtotalMinor, MONEY_SCALE),
     gst: scaledIntegerToNumber(gstMinor, MONEY_SCALE),
+    gstPrecision: MONEY_SCALE,
     deliveryCharge: scaledIntegerToNumber(deliveryMinor, MONEY_SCALE),
     gstPercent: scaledIntegerToNumber(
       decimalToScaledInteger(gstPercent, PERCENT_SCALE, "GST percentage"),
@@ -142,6 +147,7 @@ module.exports = {
   normalizeOrderItemMoney,
   roundHalfUp,
   scaledIntegerToNumber,
+  percentageMinor,
   wholeCurrencyPercentageMinor
 };
 

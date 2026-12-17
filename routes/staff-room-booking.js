@@ -618,11 +618,13 @@ function getStaffRoomLiveStatus(room = {}, blockingBooking = null) {
   return "available";
 }
 
-function buildStaffBlockingBookingResponse(booking = {}, canViewFinancial = false) {
+function buildStaffBlockingBookingResponse(booking = {}, canViewFinancial = false, roomNumber = "") {
   const response = buildStaffBookingResponse(
     {
       id: booking.id,
       room_id: booking.room_id,
+      room_number: roomNumber,
+      ...(canViewFinancial && booking.booking_status === "checked_in" ? { guest_name: booking.guest_name } : {}),
       check_in_date: booking.check_in_date,
       check_out_date: booking.check_out_date,
       booking_status: booking.booking_status,
@@ -850,7 +852,7 @@ router.get("/operations", async (req, res) => {
       const { data, error } = await applyActiveBookingOverlapFilter(
         supabase
           .from("room_bookings")
-          .select("id,room_id,check_in_date,check_out_date,booking_status,payment_status,booking_source,created_at,updated_at")
+          .select("id,room_id,guest_name,check_in_date,check_out_date,booking_status,payment_status,booking_source,created_at,updated_at")
           .eq("hotel_slug", hotelSlug)
           .in("room_id", roomIds),
         { checkInDate, checkOutDate }
@@ -881,7 +883,7 @@ router.get("/operations", async (req, res) => {
           ? "maintenance"
           : getStaffRoomLiveStatus(room, blockingBooking),
         blockingBooking: blockingBooking
-          ? buildStaffBlockingBookingResponse(blockingBooking, canViewFinancial)
+          ? buildStaffBlockingBookingResponse(blockingBooking, canViewFinancial, room.room_number)
           : null
       };
     });

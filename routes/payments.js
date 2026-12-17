@@ -1,4 +1,5 @@
 const express = require("express");
+const { buildExactOrderFinancialSnapshot } = require("../utils/exact-money");
 const { env } = require("../config/env");
 const { supabase } = require("../utils/supabase");
 const { filterEligibleMenuItems } = require("../utils/menu-categories");
@@ -522,14 +523,15 @@ async function calculateGatewayTotals({ hotelSlug, items, paymentMethod, orderCo
     requestedItems: items,
     menuItemRows: Array.from(menuItemsById.values())
   });
-  const subtotal = normalizedItems.reduce((sum, item) => sum + item.lineTotal, 0);
-  const gstPercent = Number(hotel.gst_percent || 5);
-  const gst = Math.round((subtotal * gstPercent) / 100);
-  const deliveryCharge = getGatewayDeliveryCharge(hotel, orderContext);
-  const normalTotal = subtotal + gst + deliveryCharge;
-  const upiDiscountPercent = getUpiDiscountPercent(hotel);
-  const gpayDiscount = Math.round((normalTotal * upiDiscountPercent) / 100);
-  const gpayFinalTotal = Math.max(0, normalTotal - gpayDiscount);
+  const priced = buildExactOrderFinancialSnapshot({
+    items: normalizedItems,
+    gstPercent: hotel.gst_percent ?? 5,
+    deliveryCharge: getGatewayDeliveryCharge(hotel, orderContext),
+    upiDiscountPercent: getUpiDiscountPercent(hotel),
+    includeUpiPolicy: true,
+    applyUpiDiscount: true
+  });
+  const { subtotal, gstPercent, gst, deliveryCharge, normalTotal, upiDiscountPercent, gpayDiscount, gpayFinalTotal } = priced.totals;
   const gatewayAmount = getGatewayPaymentAmount(
     { normalTotal, gpayFinalTotal },
     paymentMethod
@@ -537,8 +539,9 @@ async function calculateGatewayTotals({ hotelSlug, items, paymentMethod, orderCo
 
   return {
     hotel,
-    items: normalizedItems,
+    items: priced.items,
     totals: {
+      gstPrecision: priced.totals.gstPrecision,
       subtotal,
       gst,
       deliveryCharge,
@@ -568,6 +571,7 @@ function getGatewayPaymentMethodLabel(paymentMethod = "") {
 
 function buildPendingGatewayOrderTotals(totals = {}) {
   return {
+    ...(totals.gstPrecision === 2 ? { gstPrecision: 2 } : {}),
     subtotal: totals.subtotal || 0,
     gst: totals.gst || 0,
     deliveryCharge: totals.deliveryCharge || 0,
