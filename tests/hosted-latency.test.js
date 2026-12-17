@@ -253,3 +253,18 @@ test("startup refills idle slots after temporary database contention and respect
   await prepareStaffPool(pool);
   assert.equal(calls,8);
 });
+
+test("bounded table inputs require an active POS creation decision and never take a body argument", () => {
+  const claims={sid:randomUUID(),sub:"1",principal_type:"hotel_staff"};
+  const sql=staffAccessSql(claims,"pos","create",15000,"table-order");
+  assert.match(sql,/principal->>'status' = 'active' AND decision->>'allowed' = 'true'/);
+  assert.equal(sql.match(/LIMIT 65/g).length,3);
+  assert.equal(sql.match(/hotel_slug = \(auth.principal->>'hotel_slug'\)/g).length,5);
+  assert.ok(!sql.includes("$4"));
+  for(const [cap,op] of [["pos","read"],["pms","create"],["continuity","read"]]){
+    assert.ok(!staffAccessSql(claims,cap,op,15000,"table-order").includes("public.menu_items"));
+  }
+  const requested = require("../utils/tenant-database").orderInputsSql();
+  assert.ok(!requested.includes("LIMIT 65"));
+  assert.ok(requested.includes("ANY($4::text[])"));
+});

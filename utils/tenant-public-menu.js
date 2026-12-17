@@ -1,6 +1,5 @@
 "use strict";
 
-const { withTenantTransaction } = require("./tenant-database");
 const {
   normalizeHotelFeatureConfig
 } = require("./hotel-feature-settings");
@@ -32,18 +31,6 @@ const PUBLIC_MENU_ITEM_JSON_SQL = `
     'sort_order', item.sort_order
   )
 `;
-
-async function runReadOnlyScope(scope, work, options = {}) {
-  const transactionRunner = options.transactionRunner || withTenantTransaction;
-  return transactionRunner(
-    {
-      tenantId: scope.tenantId,
-      propertyId: scope.propertyId
-    },
-    work,
-    { readOnly: true }
-  );
-}
 
 function getPayloads(result) {
   return (Array.isArray(result?.rows) ? result.rows : [])
@@ -101,58 +88,29 @@ async function fetchTenantPublicMenuData(inputScope, requestedSlug, options = {}
 
   let comboPresentationMap = new Map();
   if (comboItemIds.length) {
-    comboPresentationMap = await runReadOnlyScope(scope, async client => {
-      const params = [scope.tenantId, scope.propertyId, scope.propertySlug];
-      const comboParams = [...params, comboItemIds];
-      const comboChildrenResult = await client.query(
-        `SELECT to_jsonb(combo_child) AS payload
-           FROM public.menu_combo_items AS combo_child
-          WHERE combo_child.tenant_id = $1::uuid
-            AND combo_child.property_id = $2::bigint
-            AND combo_child.hotel_slug = $3
-            AND combo_child.combo_item_id::text = ANY($4::text[])
-          ORDER BY combo_child.sort_order ASC, combo_child.id ASC`,
-        comboParams
-      );
-      const comboChildren = getPayloads(comboChildrenResult);
-      const comboSettingsResult = await client.query(
-        `SELECT to_jsonb(combo_settings) AS payload
-           FROM public.menu_combo_settings AS combo_settings
-          WHERE combo_settings.tenant_id = $1::uuid
-            AND combo_settings.property_id = $2::bigint
-            AND combo_settings.hotel_slug = $3
-            AND combo_settings.combo_item_id::text = ANY($4::text[])`,
-        comboParams
-      );
-      const childItemIds = [
-        ...new Set(
-          comboChildren
-            .map((row) => String(row.child_item_id || "").trim())
-            .filter(Boolean)
-        )
-      ];
-      let childMenuItems = [];
-      if (childItemIds.length) {
-        const childItemsResult = await client.query(
-          `SELECT to_jsonb(item) AS payload
-             FROM public.menu_items AS item
-            WHERE item.tenant_id = $1::uuid
-              AND item.property_id = $2::bigint
-              AND item.hotel_slug = $3
-              AND item.item_id::text = ANY($4::text[])`,
-          [...params, childItemIds]
-        );
-        childMenuItems = getPayloads(childItemsResult);
-      }
-
-      return buildMenuComboPresentationMap({
-        hotelSlug: scope.propertySlug,
-        menuItems,
-        comboChildRows: comboChildren,
-        comboSettingsRows: getPayloads(comboSettingsResult),
-        childMenuItems
-      });
-    }, options);
+    // Resolve all three dependencies in one read-only snapshot. Derive
+    // IDs from current rows in the canonical scope, never from URL data.
+    const combos = `SELECT btrim(m.item_id::text) FROM public.menu_items m
+      WHERE m.tenant_id = $1::uuid AND m.property_id = $2::bigint AND m.hotel_slug = $3
+        AND m.is_available AND NOT m.is_archived AND btrim(m.item_type::text) = 'combo'`;
+    const links = `FROM public.menu_combo_items c
+      WHERE c.tenant_id = $1::uuid AND c.property_id = $2::bigint AND c.hotel_slug = $3
+        AND c.combo_item_id::text IN (${combos})`;
+    const [children, settings, items] = await readPublicRows(scope, [
+      `SELECT to_jsonb(c) AS payload ${links} ORDER BY c.sort_order, c.id`,
+      `SELECT to_jsonb(s) AS payload FROM public.menu_combo_settings s
+        WHERE s.tenant_id = $1::uuid AND s.property_id = $2::bigint AND s.hotel_slug = $3
+          AND s.combo_item_id::text IN (${combos})`,
+      `SELECT to_jsonb(i) AS payload FROM public.menu_items i
+        WHERE i.tenant_id = $1::uuid AND i.property_id = $2::bigint AND i.hotel_slug = $3
+          AND i.item_id::text IN (SELECT btrim(c.child_item_id::text) ${links})`
+    ], options);
+    comboPresentationMap = buildMenuComboPresentationMap({
+      hotelSlug:scope.propertySlug, menuItems,
+      comboChildRows:getPayloads(children),
+      comboSettingsRows:getPayloads(settings),
+      childMenuItems:getPayloads(items)
+    });
   }
   return {menuItems, categoryResult:{categories, source:"menu-categories"}, comboPresentationMap};
 }

@@ -391,6 +391,26 @@ async function runAuthTransaction(pool, work, options = {}) {
   }
 }
 
+// Project a bounded catalogue with the validated POS decision. No body
+// arguments enter the auth SQL. A 65th row signals the route to use the
+// separate requested-item query, preserving full menus on larger sites.
+function orderInputsSql(bounded = false) {
+  const where = bounded
+    ? "tenant_id = auth.tid::uuid AND property_id = auth.pid::bigint AND hotel_slug = (auth.principal->>'hotel_slug')"
+    : "tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3";
+  const limit = bounded ? "LIMIT 65" : "";
+  const requested = bounded ? "" : "AND item_id::text = ANY($4::text[])";
+  return `SELECT
+    (SELECT to_jsonb(s) FROM public.hotel_ordering_settings s WHERE ${where}) AS settings,
+    (SELECT jsonb_build_object('hotel_slug',hotel_slug,'hotel_name',hotel_name,'gst_percent',gst_percent)
+       FROM public.hotel_profiles WHERE ${where}) AS hotel,
+    (SELECT jsonb_agg(t) FROM (SELECT * FROM public.restaurant_tables WHERE ${where} ${limit}) t) AS tables,
+    (SELECT jsonb_agg(c) FROM (SELECT category_key,is_active,staff_enabled
+       FROM public.menu_categories WHERE ${where} ${limit}) c) AS categories,
+    (SELECT jsonb_agg(i) FROM (SELECT hotel_slug,item_id,name,price,item_type,category
+       FROM public.menu_items WHERE ${where} AND is_available AND NOT is_archived ${requested} ${limit}) i) AS menu`;
+}
+
 // One PostgreSQL simple-query batch for fresh managed staff access. Only
 // canonical signed identifiers and closed server enums are admitted. Body,
 // path, query, PIN and bearer data never enter this batch. pg Pool.query
@@ -412,23 +432,29 @@ function staffAccessSql(claims, capability, operation, timeout, includeFeatures 
         CASE WHEN principal->>'status'='active' THEN set_config('app.property_id',principal->>'property_id',true) END AS pid
       FROM checked
     )` : "";
+  const order = includeFeatures === "table-order" && capability === "pos" && operation === "create";
   const projection = includeFeatures ? `, (
       SELECT to_jsonb(f) FROM public.hotel_feature_settings f
       WHERE f.tenant_id = scoped.tid::uuid AND f.property_id = scoped.pid::bigint
         AND f.hotel_slug = scoped.principal->>'hotel_slug'
-    ) AS features FROM scoped` : " FROM checked";
+    ) AS features${order ? ", tid, pid" : ""} FROM scoped` : " FROM checked";
+  const extra = order ? `)
+    SELECT principal, decision, features,
+      CASE WHEN principal->>'status' = 'active' AND decision->>'allowed' = 'true'
+        THEN (SELECT to_jsonb(inputs) FROM (${orderInputsSql(true)}) inputs)
+      END AS order_inputs FROM auth` : "";
   return `BEGIN; SET LOCAL statement_timeout = '${timeout}ms';
     WITH checked AS MATERIALIZED (
       SELECT public.task4_validate_auth_session('${sid}'::uuid,'hotel_staff'::text,${BigInt(sub)}::bigint) AS principal
       FROM pg_catalog.pg_roles
       WHERE rolname=current_user AND rolname='app_tenant_runtime'
         AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
-    )${scope}
+    )${scope}${order ? ", auth AS MATERIALIZED (" : ""}
     SELECT principal, CASE WHEN principal->>'status'='active' THEN
       saas_control.can_use((principal->>'session_id')::uuid,(principal->>'version')::bigint,
         (principal->>'tenant_id')::uuid,(principal->>'property_id')::bigint,
         '${capability}'::text,'${operation}'::text)
-      END AS decision${projection};
+      END AS decision${projection}${extra};
     COMMIT`;
 }
 
@@ -618,6 +644,7 @@ module.exports = {
   authLookupSql,
   readAuthLookup,
   staffAccessSql,
+  orderInputsSql,
   staffSnapshotSql,
   readStaffSnapshot,
   readTenantSnapshot: readStaffSnapshot,

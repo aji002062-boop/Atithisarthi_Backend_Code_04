@@ -34,7 +34,8 @@ async function checkCurrentAccess(req, res, decoded) {
   const createOrder = req.method === "POST" && String(req.originalUrl || req.url).split("?")[0] === "/api/staff/orders";
   const project = createOrder || req.method === "GET" && /^\/api\/staff\/(?:orders(?:\/.*)?|orders-reports|orders-item-sales-reports|menu|ordering-settings|kds\/orders|tables\/floor|support-requests|room-booking\/(?:rooms|operations|bookings|advance-policy|availability)|notifications\/(?:summary|stream))$/.test(String(req.originalUrl || req.url).split("?")[0]);
   if (!project) startStaffFoodRead(req, decoded);
-  const {principal, decision, features} = await readStaffAccess(decoded, capability, operation, project);
+  const projection = createOrder && env.tenantRuntimeEnabled && env.tenantRuntimeWritesEnabled ? "table-order" : project;
+  const {principal, decision, features, order_inputs} = await readStaffAccess(decoded, capability, operation, projection);
   if (principal.status !== "active") {
     throw Object.assign(new Error("Inactive staff session"), {
       code: principal.status === "revoked" ? "AUTH_SESSION_REVOKED" : "AUTH_SESSION_INVALID"
@@ -53,6 +54,7 @@ async function checkCurrentAccess(req, res, decoded) {
   }});
   let granted = false;
   await enforceRoutePermission(req, res, () => guard(req, res, () => { granted = true; }));
+  if (granted && createOrder && req.staffOrderFeatures && decision?.allowed) req.staffTableInputs = order_inputs;
   return granted;
 }
 

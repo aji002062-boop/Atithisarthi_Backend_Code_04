@@ -1029,29 +1029,22 @@ async function readTableOrderInputs(req, hotelSlug, items) {
       process.env.SERVEHOTELS_CONNECTED_LOCAL === "true") return null;
   const ids = [...new Set(items.map(item => String(item.id || "")))];
   if (!ids.length || !ids.every(id => /^[a-zA-Z0-9_:.\-]{1,120}$/.test(id))) return null;
-  const scope = getTenantRequestScope(req);
-  const where = "tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3";
-  const {rows} = await require("../utils/tenant-database").readStaffSnapshot(scope, hotelSlug, `
-    SELECT
-      (SELECT to_jsonb(s) FROM public.hotel_ordering_settings s WHERE ${where}) AS settings,
-      (SELECT jsonb_build_object('hotel_slug',hotel_slug,'hotel_name',hotel_name,'gst_percent',gst_percent)
-         FROM public.hotel_profiles WHERE ${where}) AS hotel,
-      (SELECT jsonb_agg(to_jsonb(t)) FROM public.restaurant_tables t WHERE ${where}) AS tables,
-      (SELECT jsonb_agg(jsonb_build_object('category_key',category_key,'is_active',is_active,'staff_enabled',staff_enabled))
-         FROM public.menu_categories WHERE ${where}) AS categories,
-      (SELECT jsonb_agg(jsonb_build_object('hotel_slug',hotel_slug,'item_id',item_id,'name',name,
-         'price',price,'item_type',item_type,'category',category))
-         FROM public.menu_items WHERE ${where} AND is_available AND NOT is_archived
-          AND item_id::text = ANY($4::text[])) AS menu`, [ids]);
-  const data = rows[0];
-  if (!data?.hotel || !data.settings) return null;
+  let data = req.staffTableInputs;
+  // Never use a partial catalogue for pricing. Larger menus take the
+  // normal item-specific read after body and role validation.
+  if (!data || data.menu?.length > 64 || data.tables?.length > 64 || data.categories?.length > 64) {
+    const {readStaffSnapshot, orderInputsSql} = require("../utils/tenant-database");
+    const {rows} = await readStaffSnapshot(getTenantRequestScope(req), hotelSlug, orderInputsSql(), [ids]);
+    data = rows[0];
+  }
+  if (data?.hotel?.hotel_slug !== hotelSlug || data.settings?.hotel_slug !== hotelSlug) return null;
   const allowed = new Set((data.categories || []).filter(c => isCategoryEligible(c, "staff"))
     .map(c => normalizeMenuCategoryKey(c.category_key)).filter(Boolean));
   return {
     orderingSettings:buildHotelOrderingSettings(data.settings, hotelSlug),
     tableRows:data.tables || [],
     hotel:data.hotel,
-    menu:new Map((data.menu || []).filter(i => allowed.has(normalizeMenuCategoryKey(i.category)))
+    menu:new Map((data.menu || []).filter(i => ids.includes(String(i.item_id)) && allowed.has(normalizeMenuCategoryKey(i.category)))
       .map(i => [String(i.item_id), i]))
   };
 }

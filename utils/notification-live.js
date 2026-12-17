@@ -56,7 +56,11 @@ function publishOrderChange(hotelScope, orderId, projection) {
 function deliver(event, orderId, projection) {
   if (!event.eventId || !event.hotelScope || !event.cardKey) return 0;
   let delivered = 0;
-  subscribers.forEach((subscriber) => {
+  // Reserve the first available database connections for the kitchen's
+  // fresh permission and session checks before ordinary dashboard events.
+  const targets = orderId ? Array.from(subscribers).sort((a,b) =>
+    Number(!!b.context?.readKitchenChange) - Number(!!a.context?.readKitchenChange)) : subscribers;
+  targets.forEach((subscriber) => {
     if (
       subscriber.context?.hotelSlug !== event.hotelScope ||
       !isNotificationCardAllowed(event.cardKey, subscriber.context)
@@ -68,7 +72,8 @@ function deliver(event, orderId, projection) {
         if (subscribers.has(subscriber)) subscriber.response.end();
       };
       const read = subscriber.context.readKitchenChange;
-      const change = orderId && read ? Promise.resolve().then(() => read(orderId, projection)).catch(() => null) : null;
+      const change = orderId && read
+        ? (async () => read(orderId, projection))().catch(() => null) : null;
       Promise.all([subscriber.context.stillAuthorized(),change]).then(([current,kitchen]) => {
         if (!current) return close();
         if (!subscribers.has(subscriber)) return;
