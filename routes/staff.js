@@ -3172,10 +3172,14 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
       featureConfig = await fetchHotelFeatureConfig(supabase, matchedStaffAccess.hotel_slug);
     }
 
+    const kitchenBoard = req.validatedBody.kitchenDisplay === true && plan?.managed &&
+      matchedStaffAccess.kds_role === "kitchen" && env.tenantRuntimeWritesEnabled
+      ? await initialKitchenBoard(token,matchedStaffAccess).catch(()=>null) : null;
     res.json({
       success: true,
       message: "Staff login successful",
       token,
+      ...(kitchenBoard ? {kitchenBoard} : {}),
       ...(accessExpiresAt ? { accessExpiresAt } : {}),
       staffUser: {...buildStaffUserResponse(matchedStaffAccess, featureConfig), features:projectFeatures(featureConfig,plan)}
     });
@@ -3569,6 +3573,50 @@ async function readLiveKitchenChange(stream, orderId, projection, onKitchenAcces
   return tickets.length ? {orderId:String(orderId),tickets} : null;
 }
 
+function kitchenBoardResponse(req,hotelSlug,kdsOrders) {
+  return {
+    success: true,
+    hotelSlug,
+    serverTime: new Date().toISOString(),
+    refreshAfterMs: STAFF_KDS_REFRESH_AFTER_MS,
+    capabilities: {
+      role: req.staffKdsRole || "general",
+      canPrepare: canStaffPerformKdsTransition(req, "preparing"),
+      canServe: canStaffPerformKdsTransition(req, "served"),
+      canManage: req.staffCanViewManagerData === true
+    },
+    count: kdsOrders.length,
+    countsByKitchenStatus: getStaffKdsStatusCounts(kdsOrders),
+    orders: kdsOrders
+  };
+}
+
+// Never trust the sign-in hint for access. Use the new token, the same
+// route guards and the same presenter as the default live Kitchen GET.
+// Omit the optional list on denial or a missing projection. The normal
+// guarded client read remains available and the stream reconciles changes.
+async function initialKitchenBoard(token, staff) {
+  const req = {
+    method:"GET",originalUrl:"/api/staff/kds/orders",url:"/api/staff/kds/orders",
+    headers:{authorization:"Bearer "+token},
+    query:{includeServed:"false",includeCancelled:"false",limit:"120"}
+  };
+  const denied = {status(){return this;},set(){return this;},json(){return null;}};
+  let permitted = false;
+  await requireStaffAuth(req,denied,()=>requireStaffFoodModule(req,denied,error=>{
+    if (!error) permitted = true;
+  }));
+  if (!permitted || !req.staffPlan?.managed || req.staffKdsRole !== "kitchen" ||
+      canStaffViewOrderFinancials(req) || !Array.isArray(req.staffActiveTickets) ||
+      req.staffHotelSlug !== staff.hotel_slug || req.tenant?.id !== staff.tenant_id ||
+      String(req.property?.id) !== String(staff.property_id) ||
+      String(req.staffUser?.sub) !== String(staff.id)) return null;
+  const orders = await readKitchenTickets(req,{
+    hotelSlug:req.staffHotelSlug,limit:120,includeCancelled:false,includeServed:false
+  });
+  return kitchenBoardResponse(req,req.staffHotelSlug,orders);
+}
+
 router.get("/kds/orders", requireStaffAuth, requireStaffFoodModule, async (req, res) => {
   try {
     const hotelSlug = String(req.staffHotelSlug || "").trim();
@@ -3588,21 +3636,7 @@ router.get("/kds/orders", requireStaffAuth, requireStaffFoodModule, async (req, 
 
     const kdsOrders = await readKitchenTickets(req, {hotelSlug, limit, includeCancelled, includeServed});
 
-    res.json({
-      success: true,
-      hotelSlug,
-      serverTime: new Date().toISOString(),
-      refreshAfterMs: STAFF_KDS_REFRESH_AFTER_MS,
-      capabilities: {
-        role: req.staffKdsRole || "general",
-        canPrepare: canStaffPerformKdsTransition(req, "preparing"),
-        canServe: canStaffPerformKdsTransition(req, "served"),
-        canManage: req.staffCanViewManagerData === true
-      },
-      count: kdsOrders.length,
-      countsByKitchenStatus: getStaffKdsStatusCounts(kdsOrders),
-      orders: kdsOrders
-    });
+    res.json(kitchenBoardResponse(req,hotelSlug,kdsOrders));
   } catch (error) {
     console.error("Staff KDS orders fetch error:", error);
     res.status(500).json({

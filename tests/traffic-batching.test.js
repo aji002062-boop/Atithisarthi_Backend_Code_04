@@ -194,3 +194,39 @@ test("display scheduling preserves bcrypt, principal ordering and credential bou
     matchStaffPin(rows,"fixture-"+x,{kitchenDisplay:i>=2})));
   assert.deepEqual(out.map(x=>x?.i),[0,1,2,3,4,undefined]);
 });
+
+test("form and JSON login use the same PIN validation and only explicit display hints",()=>{
+  const {staffLoginSchema}=require("../validators/staff");
+  const payload={hotelSlug:"example",pin:"fixture"};
+  assert.deepEqual(staffLoginSchema.parse(payload),payload);
+  for(const value of [true,"true"]){
+    assert.equal(staffLoginSchema.parse({...payload,kitchenDisplay:value}).kitchenDisplay,true);
+  }
+  assert(!staffLoginSchema.safeParse({...payload,kitchenDisplay:"arbitrary"}).success);
+  assert(!staffLoginSchema.safeParse({...payload,kitchenDisplay:"true",pin:""}).success);
+});
+
+test("a login hint alone cannot grant access to the live Kitchen projection",async()=>{
+  const source=require("node:fs").readFileSync(require.resolve("../routes/staff"),"utf8");
+  const staff={id:"12",tenant_id:"A",property_id:"17",hotel_slug:"test"};
+  const valid={staffUser:{sub:"12"},tenant:{id:"A"},property:{id:"17"},staffHotelSlug:"test",
+    staffPlan:{managed:true},staffKdsRole:"kitchen",staffActiveTickets:[]};
+  for(const change of [{},{deny:true},{food:false},{staffUser:{sub:"2"}},{staffPlan:null},
+      {tenant:{id:"B"}},{property:{id:"18"}},{staffHotelSlug:"other"},{staffKdsRole:"expo"},
+      {staffActiveTickets:null},{financial:true}]){
+    let called=false;
+    const ctx={requireStaffAuth:async(req,res,next)=>{
+      assert.equal(req.headers.authorization,"Bearer signed");
+      assert.equal(req.originalUrl,"/api/staff/kds/orders");
+      if(!change.deny){Object.assign(req,valid,change);await next()}
+    },requireStaffFoodModule:(req,res,next)=>{if(change.food!==false)next()},
+    canStaffViewOrderFinancials:()=>change.financial===true,readKitchenTickets:async(req,opts)=>{
+      assert.deepEqual({...opts},{hotelSlug:"test",limit:120,includeCancelled:false,includeServed:false});
+      called=true;return [];
+    },kitchenBoardResponse:()=>true};
+    require("node:vm").runInNewContext(source.slice(source.indexOf("async function initialKitchenBoard("),
+      source.indexOf('router.get("/kds/orders"')),ctx);
+    assert.equal(await ctx.initialKitchenBoard("signed",staff),Object.keys(change).length?null:true);
+    assert.equal(called,!Object.keys(change).length);
+  }
+});
