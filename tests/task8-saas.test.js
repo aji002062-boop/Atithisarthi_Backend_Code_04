@@ -170,3 +170,19 @@ test("successful overview reads have a separate ceiling and failed requests stil
     assert.equal(res.status, i < 59 ? 400 : 429);
   }
 });
+
+test("managed business publication is locked at both proof and execution endpoints",async()=>{
+  const deps=dependencies();
+  let calls=0;
+  deps.store.stepup=deps.store.execute=async()=>{calls++;return {};};
+  const router=createSaasRouter(deps);
+  const cmd={operation:"lifecycle.transition",payload:{tenantId,revision:3,state:"approved_for_test",
+    reason:"Check the development lock",release:{propertyId:"1",action:"publish"}}};
+  for (const [url,fields] of [["/step-up",{password:"test-only-value"}],
+    ["/command",{idempotencyKey:"release-test-locked",stepupToken:"test-only-invalid-proof"}]]) {
+    const result=await request(router,{method:"POST",url,body:{...cmd,...fields}});
+    assert.equal(result.status,403);
+    assert.equal(result.body.code,"TASK8_PRODUCTION_ACTIVATION_FORBIDDEN");
+  }
+  assert.equal(calls,0);
+});
