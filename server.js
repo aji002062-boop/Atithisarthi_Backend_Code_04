@@ -557,6 +557,7 @@ app.use("/api/public/assistant", publicAssistantRoute);
 app.use("/api/auth", authRoute);
 app.use("/api/staff/login", createStaffLoginLimiter());
 app.use("/api/staff", staffReadLimiter, staffMutationLimiter);
+app.use("/api/staff/owner", require("./routes/staff-owner").buildOwnerRouter());
 app.use("/api/staff/catalogue", require("./routes/staff-catalogue").buildCatalogueRouter());
 app.use("/api/staff/promotions", require("./routes/staff-promotions").buildPromotionRouter());
 app.use("/api/staff/team", require("./routes/staff-team").buildTeamRouter());

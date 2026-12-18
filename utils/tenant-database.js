@@ -427,7 +427,7 @@ async function runScopedLogin(scope, text, values, pool = getTenantPool()) {
       !text.includes("current_setting('statement_timeout')::interval = $13::interval")) {
     throw createConfigError("TENANT_CONTEXT_INVALID","Invalid staff login context");
   }
-  const request = new ScopedWriteQuery({text,values:[...values,timeout+" milliseconds"]});
+  const request = new ScopedWriteQuery({text,values:[...values,timeout+" milliseconds",scope.matchedDigest]});
   request.scopeValues = [tenantId,propertyId,timeout+"ms"];
   return runScopedWrite(request,pool);
 }

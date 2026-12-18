@@ -3137,6 +3137,7 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
     if (env.authSessionIssuanceEnabled) {
       const scope = {
         tenantId: matchedStaffAccess.tenant_id,
+        matchedDigest: matchedStaffAccess.pin_hash,
         propertyId: matchedStaffAccess.property_id,
         propertySlug: matchedStaffAccess.hotel_slug
       };

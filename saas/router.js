@@ -149,6 +149,16 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
     await reauthenticate(req, command.password);
     return res.json({ success: true, data: await store.stepup(req, { operation: command.operation, payload: command.payload }) });
   }));
+  router.post("/owner-recovery", stepupLimiter, guarded(async (req,res) => {
+    const {tenantId,propertyId,password} = require("./protocol").recoverySchema.parse(req.body);
+    await reauthenticate(req,password);
+    const code = crypto.randomBytes(24).toString("base64url");
+    const recoveryDigest = crypto.createHash("sha256").update(code).digest("hex");
+    const payload = {tenantId,propertyId,recoveryDigest};
+    const proof = await store.stepup(req,{operation:"owner.assign",payload});
+    const result = await store.issueOwnerRecovery(req,payload,proof.token);
+    return res.json({success:true,data:{expiresAt:result.expiresAt,code}});
+  }));
   router.post("/owners", stepupLimiter, guarded(async (req, res) => {
     const input = ownerSchema.parse(req.body);
     await reauthenticate(req, input.password);

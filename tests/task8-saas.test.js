@@ -186,3 +186,18 @@ test("managed business publication is locked at both proof and execution endpoin
   }
   assert.equal(calls,0);
 });
+
+test("assisted recovery binds step-up to property and digest, fails closed without proof of identity",async()=>{
+  const deps=dependencies();let received;
+  deps.store.issueOwnerRecovery=async(req,payload,token)=>{received={payload,token};return {expiresAt:"test"};};
+  const send=body=>request(createSaasRouter(deps),{method:"POST",url:"/owner-recovery",body});
+  const input={tenantId,propertyId:"1",password:"test-password"};
+  assert.equal((await send(input)).status,400);
+  input.identityChecked=true;
+  const result=await send(input);
+  assert.equal(result.status,200);assert.equal(result.headers["Cache-Control"],"no-store");
+  assert.equal(received.payload.recoveryDigest,require("node:crypto").createHash("sha256").update(result.body.data.code).digest("hex"));
+  assert.equal(received.token,"opaque-proof-token-long");
+  assert(!JSON.stringify(received).includes(input.password));assert(!JSON.stringify(received).includes(result.body.data.code));
+  deps.compare=async()=>false;assert.equal((await send(input)).status,401);
+});

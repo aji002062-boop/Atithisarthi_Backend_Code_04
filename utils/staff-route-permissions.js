@@ -2,6 +2,11 @@
 
 module.exports = Object.freeze([
   "GET /api/staff/me session.read",
+  "GET /api/staff/owner/settings settings.manage",
+  "PATCH /api/staff/owner/settings settings.manage",
+  "GET /api/staff/owner/sessions settings.manage",
+  "POST /api/staff/owner/sessions settings.manage",
+  "POST /api/staff/owner/pin settings.manage",
   "GET /api/staff/catalogue settings.manage",
   "GET /api/staff/catalogue/:kind settings.manage",
   "POST /api/staff/catalogue/:kind settings.manage",

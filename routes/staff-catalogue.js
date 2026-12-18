@@ -172,9 +172,9 @@ async function upload(file,ctx,slug,kind){
     const image=sharp(file.buffer,{limitInputPixels:32000000});
     const meta=await image.metadata();
     if(!["jpeg","png","webp"].includes(meta.format))throw new Error();
-    bytes=await image.rotate().resize({width:kind==="gallery"?1800:1100,withoutEnlargement:true}).webp({quality:84}).toBuffer();
+    bytes=await image.rotate().resize({width:kind==="logo"?512:kind==="banner"?1920:kind==="gallery"?1800:1100,height:kind==="logo"?512:undefined,fit:"inside",withoutEnlargement:true}).webp({quality:84}).toBuffer();
   }catch{fail(400,"Choose a valid JPEG, PNG or WebP photo up to 5 MB and 32 megapixels.");}
-  const path=buildPropertyStoragePath({...ctx,propertySlug:slug},kind==="gallery"?"gallery":"menu",randomUUID()+".webp");
+  const path=buildPropertyStoragePath({...ctx,propertySlug:slug},["logo","banner","gallery"].includes(kind)?kind:"menu",randomUUID()+".webp");
   const bucket=require("../utils/supabase").supabase.storage.from("hotel-assets");
   const result=await bucket.upload(path,bytes,{contentType:"image/webp",cacheControl:"31536000",upsert:false});
   if(result.error)fail(503,"Photo upload failed. Try a smaller photo or use an HTTPS link.");
@@ -249,4 +249,4 @@ function buildCatalogueRouter({auth=requireStaffAuth,transaction=withTenantTrans
   router.delete("/:kind/:id",handle);
   return router;
 }
-module.exports={buildCatalogueRouter,checkRules,parse,mutate,list};
+module.exports={upload,buildCatalogueRouter,checkRules,parse,mutate,list};

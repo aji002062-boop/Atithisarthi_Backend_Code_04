@@ -44,6 +44,9 @@ router.post("/", publicReservationLimiter, validateBody(reservationSchema), asyn
     // (Optional: manual validation can be removed since schema handles it)
 
     const database = getTenantMutationClient(req, supabase);
+    if (await require("../utils/business-hours").closed(database,hotelAccess.slug)) {
+      return res.status(409).json({success:false,message:"New reservations are temporarily paused."});
+    }
     const { data, error, intentPersisted } = await insertPublicNotificationSource({
       databaseClient:database,sourceType:"reservation",record:{
           tenant_id: hotelAccess.tenant_id,

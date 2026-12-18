@@ -267,7 +267,9 @@ async function createSession({ principalType, principalId, userAgent = "", reque
       AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
       AND current_setting('app.tenant_id',true)::uuid = $10::uuid
       AND current_setting('app.property_id',true)::bigint = $11::bigint
-      AND current_setting('statement_timeout')::interval = $13::interval` : "";
+      AND current_setting('statement_timeout')::interval = $13::interval
+      AND EXISTS (SELECT 1 FROM public.hotel_staff_access a WHERE a.id=$3 AND a.tenant_id=$10
+        AND a.property_id=$11 AND a.hotel_slug=$12 AND a.pin_hash=$14 AND a.is_active FOR UPDATE)` : "";
   const create = `SELECT public.task4_create_auth_session(
     $1,$2,$3,$4,$5,$6,$7,$8,$9
   ) AS result${guard}`;

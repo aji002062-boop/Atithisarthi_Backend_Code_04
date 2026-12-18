@@ -306,7 +306,7 @@ async function getAvailableMenuItemsById(hotelSlug, itemIds = [], consumer = "we
   return new Map(eligibleItems.map((item) => [String(item.item_id), item]));
 }
 
-async function calculateVerifiedOrderPricing({ hotelSlug, items, paymentMethod, orderContext }) {
+async function calculateVerifiedOrderPricing({ hotelSlug, items, paymentMethod, orderContext, customerAddress }) {
   const pricingContext = await getHotelPricingContext(hotelSlug);
 
   if (pricingContext.error) {
@@ -358,6 +358,9 @@ async function calculateVerifiedOrderPricing({ hotelSlug, items, paymentMethod, 
     applyUpiDiscount: isUpi
   });
 
+  const error = require("../utils/business-hours").orderError(hotel.theme, exactSnapshot.totals.subtotal,
+    hasDineInTableContext(orderContext), customerAddress);
+  if (error) return {error};
   return {
     hotel,
     items: exactSnapshot.items,
@@ -633,7 +636,8 @@ router.post("/", publicOrderLimiter, validateBody(orderSchema), async (req, res)
       hotelSlug,
       items,
       paymentMethod,
-      orderContext: requestOrderContext
+      orderContext: requestOrderContext,
+      customerAddress
     });
 
     if (verifiedPricing.error) {

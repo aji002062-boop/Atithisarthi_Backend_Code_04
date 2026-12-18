@@ -1263,6 +1263,11 @@ router.post("/init", publicPaymentInitLimiter, validateBody(paymentInitSchema), 
       });
     }
 
+    const restriction = require("../utils/business-hours").orderError(paymentContext.hotel.theme,
+      paymentContext.totals.subtotal, safeOrderContext?.orderType==="dine-in" && !!safeOrderContext.tableNumber,
+      orderDraft.customerAddress);
+    if (restriction) return res.status(409).json({success:false,message:restriction});
+
     const config = getPaymentGatewayConfig();
     const tenantScope = getTenantRequestScope(req);
     let gatewayResolution = await resolvePaymentGateway({

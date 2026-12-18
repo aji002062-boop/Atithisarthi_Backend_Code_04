@@ -144,7 +144,7 @@ async function requireStaffAuth(req, res, next) {
       }
       if (readSaasConfig().entitlementEnforcementEnabled && process.env.SERVEHOTELS_CONNECTED_LOCAL !== "true") {
         const granted = await checkCurrentAccess(req, res, decoded);
-        if (granted) return next();
+        if (granted) return require("../routes/owner-settings").guardExisting(req,res,next);
         return;
       }
       const principal = await validateSession(decoded);

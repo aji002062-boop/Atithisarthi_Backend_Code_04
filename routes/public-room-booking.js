@@ -904,6 +904,9 @@ router.post(
         });
       }
 
+      if (await require("../utils/business-hours").closed(publicClient,canonicalSlug)) {
+        return res.status(409).json({success:false,message:"New bookings are temporarily paused."});
+      }
       const roomResult = await fetchPublicBookableRoom({
         publicClient,
         hotelSlug: canonicalSlug,

@@ -46,6 +46,8 @@ function createSaasStore(transaction = require("../utils/tenant-database").withA
     },
     stepup: (req, command) => call("SELECT saas_control.issue_stepup($1::uuid,$2::bigint,$3::text,$4::jsonb) AS result",
       [...identity(req), command.operation, JSON.stringify(command.payload)]),
+    issueOwnerRecovery: (req, input, proof) => call("SELECT saas_control.issue_owner_recovery($1,$2,$3,$4,$5,$6) AS result",
+      [...identity(req),input.tenantId,input.propertyId,input.recoveryDigest,proof]),
     registerOwner: (req, input) => call("SELECT saas_control.register_owner($1::uuid,$2::bigint,$3::uuid,$4::bigint,$5::text,$6::text,$7::text,$8::text,$9::text) AS result",
       [...identity(req), input.tenantId, input.propertyId, input.displayName, input.credentialDigest, input.bcryptHash, input.idempotencyKey, input.stepupToken]),
     canUse: (req, capability, operation) => call("SELECT saas_control.can_use($1::uuid,$2::bigint,$3::uuid,$4::bigint,$5::text,$6::text) AS result",

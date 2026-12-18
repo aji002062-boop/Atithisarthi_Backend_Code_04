@@ -84,7 +84,8 @@ const quota = z.object({enabled:z.boolean(), limit:quantity}).strict();
 const inheritedQuota = quota.extend({limit:quantity.nullable()});
 const release = z.discriminatedUnion("action", [
   z.object({action:z.literal("permissions"), propertyId:id, rules:z.object({
-    items:quota, categories:quota, combos:quota, gallery:quota, rooms:inheritedQuota, staff:inheritedQuota
+    items:quota, categories:quota, combos:quota, gallery:quota, rooms:inheritedQuota, staff:inheritedQuota,
+    settings:z.object(Object.fromEntries(["profile","hours","restaurant","hotel","website","billing","advance"].map(k=>[k,z.boolean()]))).strict().optional()
   }).strict()}).strict(),
   z.object({action:z.literal("website"), propertyId:id, site:website}).strict(),
   z.object({action:z.literal("promotions"), propertyId:id, allow:z.boolean()}).strict(),
@@ -156,4 +157,6 @@ function parseCommand(input, { stepup = false } = {}) {
 const ownerSchema = z.object({ tenantId: uuid, propertyId: id, displayName: word,
   newPin: z.string().regex(/^[0-9]{6,12}$/), password: z.string().min(8).max(256), idempotencyKey: key }).strict();
 
-module.exports = { operations, parseCommand, ownerSchema, READ_OPERATIONS, SENSITIVE_OPERATIONS };
+const recoverySchema = z.object({tenantId:uuid,propertyId:id,password:z.string().min(8).max(256),identityChecked:z.literal(true)}).strict();
+
+module.exports = { recoverySchema, operations, parseCommand, ownerSchema, READ_OPERATIONS, SENSITIVE_OPERATIONS };

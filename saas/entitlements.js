@@ -11,6 +11,8 @@ const staffPolicies = require("../utils/staff-route-permissions");
 // financial-sounding suffix must not acquire a commercial bypass.
 const CONTINUITY_ROUTES = Object.freeze({
   "POST /api/staff/logout": "security",
+  "POST /api/staff/owner/pin": "security",
+  "POST /api/staff/owner/sessions": "security",
   "PATCH /api/staff/kds/orders/:id/kitchen-status": "complete",
   "PATCH /api/staff/kds/orders/:id/rounds/:sequence/kitchen-status": "complete",
   "PATCH /api/staff/reservations/:id/status": "complete",

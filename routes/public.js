@@ -174,16 +174,17 @@ function isMissingPopupNotificationsRelationError(error) {
   );
 }
 
-function mapPublicOrderingSettings(settings = {}) {
+function mapPublicOrderingSettings(settings = {}, theme) {
+  const accepting = require("../utils/business-hours").accepting(theme);
   const normalizedSettings =
     settings && typeof settings === "object" && !Array.isArray(settings)
       ? settings
       : {};
 
   return {
-    customerOrderingEnabled: normalizedSettings.customerOrderingEnabled !== false,
+    customerOrderingEnabled: accepting && normalizedSettings.customerOrderingEnabled !== false,
     staffOrderingEnabled: normalizedSettings.staffOrderingEnabled !== false,
-    whatsappOrderingEnabled: normalizedSettings.whatsappOrderingEnabled !== false,
+    whatsappOrderingEnabled: accepting && normalizedSettings.whatsappOrderingEnabled !== false,
     secureOnlinePaymentEnabled: normalizedSettings.secureOnlinePaymentEnabled !== false,
     cashOnDeliveryEnabled: normalizedSettings.cashOnDeliveryEnabled !== false,
     manualUpiPaymentEnabled: normalizedSettings.manualUpiPaymentEnabled !== false,
@@ -221,7 +222,7 @@ router.get("/hotel/:slug", async (req, res) => {
         ...cachedPayload,
         hotel: {
           ...cachedPayload.hotel,
-          ordering: mapPublicOrderingSettings(orderingSettings)
+          ordering: mapPublicOrderingSettings(orderingSettings, cachedPayload.hotel.theme)
         }
       };
       res.set("Cache-Control", PUBLIC_ROUTE_CACHE_CONTROL);
@@ -261,7 +262,7 @@ router.get("/hotel/:slug", async (req, res) => {
       success: true,
       hotel: {
         ...data,
-        ordering: mapPublicOrderingSettings(orderingSettings)
+        ordering: mapPublicOrderingSettings(orderingSettings, data.theme)
       }
     };
 
