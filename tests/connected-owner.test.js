@@ -80,6 +80,7 @@ test("private flow uses admin reauthentication, separate owner PIN, RBAC and liv
         is(){return this},async maybeSingle(){return {data:this.data[0]}},
         eq(field,value){if(field==="hotel_slug")assert.equal(value,slug);
           else this.data=this.data.filter(row=>String(row[field])===String(value));return this},
+        neq(field,value){this.data=this.data.filter(row=>String(row[field])!==String(value));return this},
         in(field,ids){this.data=this.data.filter(row=>ids.map(String).includes(String(row[field])));return this}};
     }
     if (name==="tenants") return {select:()=>({eq:()=>({maybeSingle:async()=>({data:{status:"active"}})})})};

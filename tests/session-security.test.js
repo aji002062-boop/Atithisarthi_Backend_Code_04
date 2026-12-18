@@ -20,6 +20,7 @@ process.env.AUTH_REFRESH_TOKEN_TTL_SECONDS = "604800";
 process.env.AUTH_TOKEN_ISSUER = "task4-test-api";
 process.env.AUTH_TOKEN_AUDIENCE = "task4-test-web";
 process.env.AUTH_RBAC_ENFORCEMENT_ENABLED = "false";
+process.env.AUTH_REFRESH_ENABLED = "true";
 process.env.AUTH_REFRESH_COOKIE_SECURE = "true";
 process.env.AUTH_REFRESH_COOKIE_SAME_SITE = "none";
 process.env.FRONTEND_URL = "https://hotel.example.com";
@@ -37,6 +38,8 @@ const state = {
 
 function resetState() {
   state.sessions.clear();
+  state.logoutWrites = 0;
+  state.failWrite = false;
   state.history.length = 0;
   state.staff.clear();
   state.staff.set(STAFF_ID, {
@@ -109,6 +112,9 @@ async function fakeQuery(sql, params) {
   if (sql.includes("task4_validate_auth_session")) {
     return { rows: [{ result: validateFakeSession(params[0], params[1], params[2]) }] };
   }
+  if (state.failWrite && /task4_(rotate_auth_refresh|revoke_auth_session)/.test(sql)) {
+    throw Object.assign(new Error("test database unavailable"), {code:"08001"});
+  }
   if (sql.includes("task4_rotate_auth_refresh")) {
     const [id, type, principalId, presentedHash, nextHash] = params;
     const validation = validateFakeSession(id, type, principalId);
@@ -128,7 +134,10 @@ async function fakeQuery(sql, params) {
   }
   if (sql.includes("task4_revoke_auth_session")) {
     const session = state.sessions.get(String(params[0]));
-    if (session) session.revoked = String(params[3]);
+    if (session) {
+      state.logoutWrites++;
+      session.revoked = String(params[3]);
+    }
     return { rows: [{ result: !!session }] };
   }
   if (sql.includes("task4_record_auth_security_event")) {
@@ -205,6 +214,127 @@ test("valid access is accepted; expired and invalid-signature tokens are rejecte
     audience: process.env.AUTH_TOKEN_AUDIENCE
   });
   assert.throws(() => auth.verifyAccessToken(invalid), /signature/i);
+});
+
+const { staffSessionLogout, refreshHandler } = require("../utils/auth-session-controller");
+const staffRefresh = refreshHandler(auth.PRINCIPAL_HOTEL_STAFF);
+
+function agedStaffToken(login, overrides = {}, key = process.env.ACCESS_TOKEN_SECRET) {
+  const now = Math.floor(Date.now() / 1000);
+  const claims = {...auth.verifyAccessToken(login.accessToken), iat:now-901, exp:now-1, ...overrides};
+  if (claims.exp === undefined) delete claims.exp;
+  return jwt.sign(claims, key, {algorithm:"HS256"});
+}
+
+async function handleStaffMutation(token, cookie, { refresh = false, origin = process.env.FRONTEND_URL,
+  intent = refresh ? "session-refresh" : "session-logout" } = {}) {
+  const req = { requestId:"test", headers: {
+    origin, "x-auth-intent":intent, authorization:"Bearer " + token,
+    cookie:cookie && "__Secure-atithi_staff_refresh=" + encodeURIComponent(cookie)
+  }};
+  const res = {
+    statusCode:200, cleared:[], cookies:[],
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+    cookie(name, value) { this.cookies.push(name); },
+    clearCookie(name, opts) { this.cleared.push([name, opts.path]); }
+  };
+  await (refresh ? staffRefresh : staffSessionLogout)(req, res, () => { res.next = true; });
+  return res;
+}
+
+test("an expired staff token can only surrender its session, with no token rotation or new access", async () => {
+  const login = await loginStaff();
+  const expired = agedStaffToken(login);
+  const decoded = auth.verifyAccessToken(login.accessToken);
+  assert.throws(() => auth.verifyAccessToken(expired), /expired/i);
+  const response = { status(code) { this.code = code; return this; }, json() {} };
+  await requireStaffAuth({headers:{authorization:"Bearer " + expired}}, response, () => assert.fail("expired staff access"));
+  assert.equal(response.code, 401);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await handleStaffMutation(expired, login.refreshCredential);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.next, undefined);
+    assert.deepEqual(res.body, {success:true, message:"Logged out"});
+    assert.deepEqual(res.cleared, [["__Secure-atithi_staff_refresh", "/api/staff"]]);
+    assert.equal(res.cookies.length, 0);
+  }
+  assert.equal(state.history.length, 0);
+  assert.equal(state.logoutWrites, 1);
+  await assert.rejects(auth.validateSession(decoded), {code:"AUTH_SESSION_REVOKED"});
+  const refresh = await handleStaffMutation(expired, login.refreshCredential, {refresh:true});
+  assert.equal(refresh.statusCode, 401);
+  assert.equal(refresh.body.token, undefined);
+});
+
+test("surrender without cookies or with another tab's cookie never affects the other session", async () => {
+  for (const kind of ["none", "malformed", "another"]) {
+    const first = await loginStaff();
+    const other = await loginStaff();
+    const cookie = kind === "another" ? other.refreshCredential : kind === "malformed" ? "broken" : "";
+    const res = await handleStaffMutation(kind === "none" ? agedStaffToken(first) : first.accessToken, cookie);
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.cleared, []);
+    await assert.rejects(auth.validateSession(auth.verifyAccessToken(first.accessToken)), {code:"AUTH_SESSION_REVOKED"});
+    const live = await auth.validateSession(auth.verifyAccessToken(other.accessToken));
+    assert.equal(live.status, "active");
+    assert.equal(live.version, 1);
+    const rotated = await handleStaffMutation(agedStaffToken(other), other.refreshCredential, {refresh:true});
+    assert.equal(rotated.statusCode, 200);
+    assert.equal(auth.verifyAccessToken(rotated.body.token).sid, live.session_id);
+  }
+});
+
+test("wrong cookie cannot switch sessions on refresh, and rejected origins cannot remove cookies", async () => {
+  const first = await loginStaff();
+  const other = await loginStaff();
+  for (const options of [{refresh:true}, {origin:"https://denied.invalid",refresh:true},
+    {origin:"https://denied.invalid"}, {intent:""}]) {
+    const res = await handleStaffMutation(agedStaffToken(first), other.refreshCredential, options);
+    assert.equal(res.statusCode, options.refresh && !options.origin ? 401 : 403);
+    assert.equal(res.cookies.length + res.cleared.length, 0);
+    assert.equal(res.body.token, undefined);
+  }
+  assert.equal(state.history.length, 0);
+  assert.equal(state.logoutWrites, 0);
+});
+
+test("signature, lifetime, issuer, type, staff identity and tenant are mandatory for surrender", async () => {
+  const login = await loginStaff();
+  const now = Math.floor(Date.now()/1000);
+  for (const token of [
+    agedStaffToken(login, {}, "different-signing-secret-that-is-long-enough"),
+    ...[{iss:"other"}, {aud:"other"}, {typ:"refresh"}, {ver:1}, {role:"owner"},
+      {principal_type:"platform_admin"}, {tenant_id:TENANT_B}, {property_id:"8"},
+      {sub:"77"}, {sid:crypto.randomUUID()}, {exp:now + 3600}, {iat:now-604801, exp:now-604000},
+      {exp:undefined}, {iat:now+10, exp:now+910}].map(claims => agedStaffToken(login, claims))
+  ]) {
+    const res = await handleStaffMutation(token, login.refreshCredential);
+    assert.equal(res.statusCode, 401);
+    assert.equal(res.next, undefined);
+    assert.equal(res.cookies.length + res.cleared.length, 0);
+  }
+  assert.equal(state.logoutWrites, 0);
+  assert.equal((await auth.validateSession(auth.verifyAccessToken(login.accessToken))).status, "active");
+  for (const token of ["", "legacy"]) {
+    const res = await handleStaffMutation(token, login.refreshCredential);
+    assert.equal(res.next, true, "legacy middleware must still authenticate");
+    assert.equal(res.body, undefined);
+  }
+});
+
+test("a failed database write never confirms logout or deletes the retry cookie", async () => {
+  const login = await loginStaff();
+  state.failWrite = true;
+  for (const refresh of [true,false]) {
+    const res = await handleStaffMutation(login.accessToken, login.refreshCredential, {refresh});
+    assert.equal(res.statusCode, 503);
+    assert.equal(res.body.success, false);
+    assert.equal(res.cleared.length, 0);
+  }
+  state.failWrite = false;
+  assert.equal((await handleStaffMutation(login.accessToken, login.refreshCredential)).statusCode, 200);
+  assert.equal(state.logoutWrites,1);
 });
 
 test("unknown and revoked sessions are rejected", async () => {

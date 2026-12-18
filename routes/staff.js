@@ -35,7 +35,7 @@ const {
   recordSecurityEvent,
   setRefreshCookie
 } = require("../utils/auth-session");
-const { logoutHandler, refreshHandler } = require("../utils/auth-session-controller");
+const { logoutHandler, refreshHandler, staffSessionLogout } = require("../utils/auth-session-controller");
 const { PERMISSIONS, hasPermission } = require("../utils/permissions");
 const { requireStaffAuth, requireStaffManagerAccess } = require("../middleware/require-staff-auth");
 const {
@@ -3206,6 +3206,7 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
 router.post("/refresh", refreshHandler(PRINCIPAL_HOTEL_STAFF));
 router.post(
   "/logout",
+  staffSessionLogout,
   requireStaffAuth,
   logoutHandler(PRINCIPAL_HOTEL_STAFF)
 );

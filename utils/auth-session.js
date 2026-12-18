@@ -8,6 +8,7 @@ const { getConfiguredTenantAliasOrigins } = require("./public-hotel-access");
 
 const ACCESS_TOKEN_VERSION = 2;
 const ACCESS_TOKEN_ALGORITHM = "HS256";
+const MAX_ACCESS_TTL_SECONDS = 1200;
 const PRINCIPAL_PLATFORM_ADMIN = "platform_admin";
 const PRINCIPAL_HOTEL_STAFF = "hotel_staff";
 const REFRESH_INTENT_HEADER = "x-auth-intent";
@@ -45,7 +46,7 @@ function assertSessionConfig() {
   }
   positiveInteger(env.authAccessTokenTtlSeconds, "AUTH_ACCESS_TOKEN_TTL_SECONDS", {
     min: 60,
-    max: 1200
+    max: MAX_ACCESS_TTL_SECONDS
   });
   positiveInteger(env.authRefreshTokenTtlSeconds, "AUTH_REFRESH_TOKEN_TTL_SECONDS", {
     min: 300,
@@ -154,6 +155,10 @@ function verifyAccessToken(token) {
     issuer: env.authTokenIssuer,
     audience: env.authTokenAudience
   });
+  return checkAccessClaims(decoded);
+}
+
+function checkAccessClaims(decoded) {
   if (
     decoded?.ver !== ACCESS_TOKEN_VERSION ||
     decoded?.typ !== "access" ||
@@ -173,6 +178,59 @@ function verifyAccessToken(token) {
   decoded.principal_type = normalizePrincipalType(decoded.principal_type);
   decoded.sub = normalizePrincipalId(decoded.sub);
   return decoded;
+}
+
+// A client can surrender a previously issued session without renewing it.
+// Never pass this reference to an access guard or mint tokens from it.
+// Authentication on all protected routes still uses verifyAccessToken.
+function staffSessionReference(token) {
+  assertSessionConfig();
+  const claims = checkAccessClaims(jwt.verify(token, env.accessTokenSecret, {
+    algorithms: [ACCESS_TOKEN_ALGORITHM],
+    issuer: env.authTokenIssuer,
+    audience: env.authTokenAudience,
+    ignoreExpiration: true,
+    maxAge: env.authRefreshTokenTtlSeconds
+  }));
+  if (claims.principal_type !== PRINCIPAL_HOTEL_STAFF ||
+      !Number.isSafeInteger(claims.iat) || claims.iat > Math.floor(Date.now() / 1000) ||
+      !Number.isSafeInteger(claims.exp) || claims.exp <= claims.iat || claims.exp - claims.iat > MAX_ACCESS_TTL_SECONDS ||
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(claims.sid)) {
+    throw securityError("AUTH_ACCESS_TOKEN_INVALID", "Invalid staff session reference");
+  }
+  return claims;
+}
+
+function matchesStaffCookie(claims, credential) {
+  if (!credential) return false;
+  try {
+    const parsed = parseRefreshCredential(credential);
+    return parsed.sessionId === claims.sid && parsed.principalId === claims.sub &&
+      parsed.principalType === PRINCIPAL_HOTEL_STAFF;
+  } catch {
+    return false;
+  }
+}
+
+function isStaffRefreshBound(token, credential) {
+  return matchesStaffCookie(staffSessionReference(token), credential);
+}
+
+async function surrenderStaffSession(token, credential, requestId) {
+  const claims = staffSessionReference(token);
+  // The signed bearer selects exactly one row. A shared cookie never selects
+  // a session to revoke, including when a different tab has just signed in.
+  try {
+    const principal = await validateSession(claims);
+    assertAccessPrincipalBinding(claims, principal);
+    if (await revokeSession(claims, "logout", requestId) !== true) {
+      throw securityError("AUTH_SESSION_INVALID", "Session could not be closed");
+    }
+  } catch (error) {
+    // A retry after a lost response must not create another logout event.
+    if (error.code !== "AUTH_SESSION_REVOKED") throw error;
+  }
+  return { clearCookie: matchesStaffCookie(claims, credential) };
 }
 
 function assertAccessPrincipalBinding(decoded, principal) {
@@ -478,6 +536,7 @@ module.exports = {
   getRefreshCookie,
   getStaffLoginCandidates,
   hashRefreshCredential,
+  isStaffRefreshBound,
   isVersionTwoAccessToken,
   parseRefreshCredential,
   recordSecurityEvent,
@@ -486,6 +545,7 @@ module.exports = {
   rotateRefreshCredential,
   setRefreshCookie,
   signAccessToken,
+  surrenderStaffSession,
   validateSession,
   verifyAccessToken
 };

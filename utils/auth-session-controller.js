@@ -1,16 +1,21 @@
 "use strict";
 
+const { JsonWebTokenError } = require("jsonwebtoken");
 const { env } = require("../config/env");
 const {
   LOGOUT_INTENT_VALUE,
+  PRINCIPAL_HOTEL_STAFF,
   REFRESH_INTENT_VALUE,
   clearRefreshCookie,
   getRefreshCookie,
+  isStaffRefreshBound,
+  isVersionTwoAccessToken,
   parseRefreshCredential,
   requireAuthMutationIntent,
   revokeSession,
   rotateRefreshCredential,
-  setRefreshCookie
+  setRefreshCookie,
+  surrenderStaffSession
 } = require("./auth-session");
 
 function refreshHandler(expectedPrincipalType) {
@@ -25,9 +30,15 @@ function refreshHandler(expectedPrincipalType) {
       }
       requireAuthMutationIntent(req, REFRESH_INTENT_VALUE);
       const currentCredential = getRefreshCookie(req, expectedPrincipalType);
+      // Older clients may omit the bearer. When present, bind the refresh
+      // to its signed session before touching the shared browser cookie.
+      if (expectedPrincipalType === PRINCIPAL_HOTEL_STAFF && req.headers.authorization &&
+          !isStaffRefreshBound(staffBearer(req), currentCredential)) {
+        return res.status(401).json({ success: false, code: "AUTH_REFRESH_REJECTED", message: "Session refresh was rejected" });
+      }
       const parsed = parseRefreshCredential(currentCredential);
       if (parsed.principalType !== expectedPrincipalType) {
-        throw new Error("Refresh credential principal mismatch");
+        return res.status(401).json({ success: false, code: "AUTH_REFRESH_REJECTED", message: "Session refresh was rejected" });
       }
       const rotated = await rotateRefreshCredential(currentCredential, req.requestId || null);
       setRefreshCookie(res, expectedPrincipalType, rotated.refreshCredential);
@@ -37,7 +48,19 @@ function refreshHandler(expectedPrincipalType) {
         accessExpiresAt: rotated.accessExpiresAt.toISOString()
       });
     } catch (error) {
-      clearRefreshCookie(res, expectedPrincipalType);
+      if (expectedPrincipalType === PRINCIPAL_HOTEL_STAFF) {
+        if (error.code === "AUTH_MUTATION_ORIGIN_REJECTED") {
+          return res.status(403).json({ success: false, code: error.code, message: "Refresh request was rejected" });
+        }
+        if (!(error instanceof JsonWebTokenError) && !/^AUTH_(REFRESH_(INVALID|REPLAY|REJECTED)|ACCESS_TOKEN|PRINCIPAL)/.test(error.code || "")) {
+          return res.status(503).json({ success: false, code: "AUTH_REFRESH_BUSY", message: "Please retry refresh" });
+        }
+        if (["AUTH_REFRESH_REPLAY", "AUTH_REFRESH_REJECTED"].includes(error.code)) {
+          clearRefreshCookie(res, expectedPrincipalType);
+        }
+      } else {
+        clearRefreshCookie(res, expectedPrincipalType);
+      }
       return res.status(401).json({
         success: false,
         code: error?.code || "auth_refresh_rejected",
@@ -45,6 +68,37 @@ function refreshHandler(expectedPrincipalType) {
       });
     }
   };
+}
+
+// Terminal for hosted staff sessions. Legacy tokens and the connected local
+// owner retain their existing authentication middleware and scope checks.
+async function staffSessionLogout(req, res, next) {
+  const token = staffBearer(req);
+  if (process.env.SERVEHOTELS_CONNECTED_LOCAL === "true" || !isVersionTwoAccessToken(token)) {
+    return next();
+  }
+  try {
+    requireAuthMutationIntent(req, LOGOUT_INTENT_VALUE);
+    const result = await surrenderStaffSession(
+      token, getRefreshCookie(req, PRINCIPAL_HOTEL_STAFF), req.requestId || null
+    );
+    if (result.clearCookie) clearRefreshCookie(res, PRINCIPAL_HOTEL_STAFF);
+    return res.json({ success: true, message: "Logged out" });
+  } catch (error) {
+    if (error.code === "AUTH_MUTATION_ORIGIN_REJECTED") {
+      return res.status(403).json({ success: false, code: error.code, message: "Logout request was rejected" });
+    }
+    if (error instanceof JsonWebTokenError ||
+        /^AUTH_(ACCESS_TOKEN|SESSION_INVALID|PRINCIPAL|TENANT_CLAIM)/.test(error.code || "")) {
+      return res.status(401).json({ success: false, code: "AUTH_LOGOUT_INVALID", message: "Invalid logout request" });
+    }
+    return res.status(503).json({ success: false, code: "AUTH_LOGOUT_BUSY", message: "Please retry logout" });
+  }
+}
+
+function staffBearer(req) {
+  const header = String(req.headers.authorization || "");
+  return header.startsWith("Bearer ") ? header.slice(7).trim() : "";
 }
 
 function logoutHandler(expectedPrincipalType) {
@@ -64,11 +118,10 @@ function logoutHandler(expectedPrincipalType) {
           req.requestId || null
         );
       }
-      if (process.env.SERVEHOTELS_CONNECTED_LOCAL !== "true" ||
-          !require("../saas/private-owner").current(req.staffHotelSlug)) clearRefreshCookie(res, expectedPrincipalType);
+      if (expectedPrincipalType !== PRINCIPAL_HOTEL_STAFF) clearRefreshCookie(res, expectedPrincipalType);
       return res.json({ success: true, message: "Logged out" });
     } catch (error) {
-      clearRefreshCookie(res, expectedPrincipalType);
+      if (expectedPrincipalType !== PRINCIPAL_HOTEL_STAFF) clearRefreshCookie(res, expectedPrincipalType);
       return res.status(403).json({
         success: false,
         code: error?.code || "auth_logout_rejected",
@@ -78,4 +131,4 @@ function logoutHandler(expectedPrincipalType) {
   };
 }
 
-module.exports = { logoutHandler, refreshHandler };
+module.exports = { logoutHandler, refreshHandler, staffSessionLogout };
