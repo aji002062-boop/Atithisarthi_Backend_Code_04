@@ -2,6 +2,10 @@
 
 module.exports = Object.freeze([
   "GET /api/staff/me session.read",
+  "GET /api/staff/promotions content.read",
+  "POST /api/staff/promotions content.manage",
+  "PATCH /api/staff/promotions/:id content.manage",
+  "DELETE /api/staff/promotions/:id content.manage",
   "GET /api/staff/team settings.manage",
   "POST /api/staff/team settings.manage",
   "PATCH /api/staff/team/:id settings.manage",

@@ -8,6 +8,21 @@ const reason = z.string().trim().min(8).max(500);
 const word = z.string().trim().min(1).max(160);
 const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const tenant = z.object({ tenantId: uuid }).strict();
+const sectionIds = ["about","menu","rooms","reservation","events","gallery","testimonials","contact"];
+const colorIds = ["primary","primaryLight","primaryDark","background","backgroundAlt","text","textMuted"];
+const copy = z.string().trim().max(160).regex(/^[^<>\u0000-\u001f\u007f]*$/);
+const website = z.object({
+  brand:copy, tagline:copy, headline:copy, layout:z.enum(["default","split","stacked"]),
+  colors:z.object(Object.fromEntries(colorIds.map(k=>[k,z.string().regex(/^#[0-9a-f]{6}$/i).optional()]))).strict(),
+  sections:z.object({...Object.fromEntries(sectionIds.map(k=>[k,z.boolean()])),
+    order:z.array(z.enum(sectionIds)).length(sectionIds.length).refine(v=>new Set(v).size===sectionIds.length)
+  }).strict()
+}).strict();
+const release = z.discriminatedUnion("action", [
+  z.object({action:z.literal("website"), propertyId:id, site:website}).strict(),
+  z.object({action:z.literal("promotions"), propertyId:id, allow:z.boolean()}).strict(),
+  ...["review","withdraw","publish"].map(action=>z.object({action:z.literal(action),propertyId:id}).strict())
+]);
 const privateOperations = z.object({
   propertyId: id, etag: z.string().regex(/^[a-f0-9]{64}$/),
   settings: z.object({
@@ -27,8 +42,8 @@ const operations = Object.freeze({
     values: z.record(z.string().max(80), z.json()) }).strict(),
   "readiness.get": tenant,
   "lifecycle.transition": z.object({ tenantId: uuid, revision, state: z.enum(["draft", "configuring", "ready_for_review", "approved_for_test", "blocked", "suspended", "archived"]), reason,
-    operations: privateOperations.optional() }).strict().refine(input =>
-      input.operations === undefined || input.state === "approved_for_test"),
+    operations: privateOperations.optional(), release: release.optional() }).strict().refine(input =>
+      (!input.operations && !input.release) || (input.state === "approved_for_test" && !(input.operations && input.release))),
   "owner.assign": z.object({ tenantId: uuid, propertyId: id, ownerId: id, reason }).strict(),
   "plans.list": z.object({}).strict(),
   "plans.create": z.object({ code: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,49}$/), name: z.string().trim().min(2).max(120), amountMinor: z.number().int().min(0).max(1000000000000),

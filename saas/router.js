@@ -111,9 +111,18 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
   }));
   router.post("/command", guarded(async (req, res) => {
     const command = parseCommand(req.body);
+    if (command.payload.release?.action === "publish" && config().productionActivationEnabled !== true) {
+      throw task8Error("TASK8_PRODUCTION_ACTIVATION_FORBIDDEN",403);
+    }
     // Payment evidence must pass the signed test-only adapter below.
     if (command.operation === "payments.record") throw task8Error("TASK8_SIGNED_EVIDENCE_REQUIRED");
     const data = await store.execute(req, command);
+    if (command.operation === "lifecycle.transition" && data?.propertySlug) {
+      const {invalidateCachedPublicRoutePrefix} = require("../utils/public-route-cache");
+      for (const kind of ["hotel","menu","gallery","testimonials","popup-notification","rooms"]) {
+        invalidateCachedPublicRoutePrefix(kind+":"+data.propertySlug+":");
+      }
+    }
     if (command.operation === "lifecycle.transition" && command.payload.operations && data?.settingsSlug) {
       require("../utils/hotel-ordering-settings").invalidateHotelOrderingSettings(data.settingsSlug);
     }
@@ -134,6 +143,9 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
   }));
   router.post("/step-up", stepupLimiter, guarded(async (req, res) => {
     const command = parseCommand(req.body, { stepup: true });
+    if (command.payload.release?.action === "publish" && config().productionActivationEnabled !== true) {
+      throw task8Error("TASK8_PRODUCTION_ACTIVATION_FORBIDDEN",403);
+    }
     await reauthenticate(req, command.password);
     return res.json({ success: true, data: await store.stepup(req, { operation: command.operation, payload: command.payload }) });
   }));
