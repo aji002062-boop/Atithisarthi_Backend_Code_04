@@ -97,3 +97,43 @@ test("pending checkout has no provisional bill and cannot issue a snapshot",asyn
     maybeSingle(){return {data:this.table==="orders"?{status:"payment_pending",totals:quote}:null}}};
   assert.equal(await getFoodOrderBill({supabaseClient:db,hotelSlug:"fixture",orderId:1}),null);
 });
+
+test("website payment init persists a versioned snapshot before capture, including the tracking fallback", async () => {
+  for (const fallback of [true,false]) {
+    const writes = [];
+    const db = {from(){return this}, insert(rows){writes.push(...rows); return this}, select(){return this},
+      single(){return fallback && writes.length===1 ? {error:{code:"missingTracking"}} : {data:{id:1}}}};
+    const ctx = {supabase:db, appliedOrderTotals, getPaymentGatewayConfig:()=>({provider:"razorpay",currency:"INR"}),
+      getGatewayPaymentMethodLabel:()=>"Online Payment",getGatewayOrderContextColumns:()=>({order_source:"website"}),
+      isMissingOrderTrackingColumnsError:e=>e.code==="missingTracking", getOrderTrackingColumns:()=>({tracking_token:"fixture"}),
+      logger:{warn(){}},buildOrderTrackingReference:()=>null };
+    vm.runInNewContext(payments.slice(payments.indexOf("function omitTrackingColumns("),payments.indexOf("function applyOrderNotYetPaidFilter(")),ctx);
+    vm.runInNewContext(payments.slice(payments.indexOf("function buildPendingGatewayOrderTotals("),
+      payments.indexOf("function getSafePaymentMetadata("))+payments.slice(
+      payments.indexOf("async function createPendingGatewayLinkedOrder("),
+      payments.indexOf("async function markLinkedOrderPaidFromVerifiedGateway(")),ctx);
+    const result = await ctx.createPendingGatewayLinkedOrder({hotelSlug:"fixture",paymentContext:{
+      hotel:{},items:[{price:30,qty:1,lineTotal:30}],totals:quote},orderDraft:{},gatewayOrder:{amount:31.5,amountMinor:3150}});
+    assert.equal(result.created,true);
+    assert.equal(writes.length,fallback?2:1);
+    for (const row of writes) {
+      assert.equal(row.financial_snapshot_version,1);
+      assert.equal(row.totals.total,31.5);
+      assert.equal(row.status,"payment_pending");
+      assert.equal(row.payment_amount,31.5);
+      assert.equal(row.payment_status,"unpaid");
+    }
+  }
+});
+
+test("disabled Route is not presented as a pending transfer, real transfer evidence survives",()=>{
+  const ctx = {getSafeJsonRecord:o=>o||{}};
+  vm.runInNewContext(staff.slice(staff.indexOf("function buildStaffRouteTransferResponse("),
+    staff.indexOf("const { withAuthTransaction }",staff.indexOf("function buildStaffRouteTransferResponse("))),ctx);
+  const order={payment_metadata:{route:{transferStatus:"global_disabled",transferRequested:false}}};
+  assert.equal(Object.keys(ctx.buildStaffRouteTransferResponse(order)).length,0);
+  for(const gateway_transfer_status of ["processed","failed"]) {
+    const result=ctx.buildStaffRouteTransferResponse({...order,gateway_transfer_status});
+    assert.equal(result.transferStatus,gateway_transfer_status);
+  }
+});

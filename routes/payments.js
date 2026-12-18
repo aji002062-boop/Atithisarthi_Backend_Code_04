@@ -804,6 +804,9 @@ async function createPendingGatewayLinkedOrder({
     payment_method: getGatewayPaymentMethodLabel(paymentMethod),
     note: orderDraft.note || "",
     items: paymentContext.items,
+    // Same exact-money snapshot contract as task6_create_order_atomic.
+    // Set at creation, as captured rows are immutable even before invoicing.
+    financial_snapshot_version: 1,
     totals: buildPendingGatewayOrderTotals(paymentContext.totals),
     whatsapp_message: orderDraft.whatsappMessage || "",
     status: "payment_pending"

@@ -817,6 +817,11 @@ function buildStaffRouteTransferResponse(order = {}) {
     routeMetadata.transfer_error ||
     "";
 
+  // A disabled Route feature is not a pending transfer. Preserve actual
+  // provider transfer signals, including historical failures or settlements.
+  if (!transferId && !order.gateway_transfer_status && !settlementStatus && !transferError &&
+      routeMetadata.transferRequested === false && transferStatus === "global_disabled") return {};
+
   return {
     transferId,
     transferStatus,
