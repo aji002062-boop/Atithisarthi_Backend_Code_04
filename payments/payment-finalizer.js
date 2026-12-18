@@ -4,6 +4,11 @@ const { digestJson, validateCapturedEvidence } = require("./payment-domain");
 
 async function finalizeProviderPayment({ intent, paymentId, adapter, store, source, evidenceContext = {} }) {
   const evidence = await adapter.getPaymentStatus(paymentId);
+  return finalizeCapturedEvidence({ intent, evidence, store, source, evidenceContext });
+}
+
+// Called with the bound adapter's server-side response, never the webhook payload.
+async function finalizeCapturedEvidence({ intent, evidence, store, source, evidenceContext = {} }) {
   const evidenceDigest = digestJson({
     ...evidenceContext,
     provider: evidence.provider,
@@ -32,4 +37,4 @@ async function finalizeProviderPayment({ intent, paymentId, adapter, store, sour
   return { evidence, finalization };
 }
 
-module.exports = { finalizeProviderPayment };
+module.exports = { finalizeProviderPayment, finalizeCapturedEvidence };

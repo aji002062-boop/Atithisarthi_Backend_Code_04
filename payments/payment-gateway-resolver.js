@@ -236,7 +236,7 @@ async function resolvePaymentGateway({
 
 function validWebhookHmac(secret, rawBody, signature) {
   const normalizedSignature = String(signature || "").trim();
-  if (!secret || !rawBody || !/^[a-fA-F0-9]+$/.test(normalizedSignature)) return false;
+  if (!secret || !rawBody || !/^[a-fA-F0-9]{64}$/.test(normalizedSignature)) return false;
   const expected = crypto.createHmac("sha256", String(secret)).update(rawBody).digest();
   const actual = Buffer.from(normalizedSignature, "hex");
   return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
@@ -260,6 +260,11 @@ async function authenticatePropertyWebhook({
   for (const candidate of candidates) {
     if (validWebhookHmac(candidate.webhook_secret, rawBody, signature)) {
       if (matched) {
+        // The RPC returns the active version first. Rotating API keys can
+        // retain the same webhook secret for this exact property account.
+        const sameBinding = ["tenant_id", "property_id", "gateway_account_id", "merchant_ref"]
+          .every(key => matched[key] && matched[key] === candidate[key]);
+        if (sameBinding && matched.webhook_secret === candidate.webhook_secret) continue;
         throw new GatewayResolutionError("WEBHOOK_SECRET_AMBIGUOUS", "Webhook authentication is ambiguous", 409);
       }
       matched = candidate;

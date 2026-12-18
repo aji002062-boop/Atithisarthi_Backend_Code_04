@@ -180,7 +180,7 @@ class PaymentIntentStore {
   async findForVerification({ intentId = "", hotelSlug = "", businessOrderId = "", providerOrderId = "" }) {
     let query = this.db.from("payment_intents").select("*");
     if (intentId) query = query.eq("id", intentId);
-    else query = query.eq("provider_order_id", providerOrderId);
+    if (providerOrderId || !intentId) query = query.eq("provider_order_id", providerOrderId);
     if (hotelSlug) query = query.eq("hotel_slug", hotelSlug);
     if (businessOrderId) query = query.eq("business_order_id", businessOrderId);
     const { data, error } = await query.maybeSingle();
@@ -230,11 +230,19 @@ class PaymentIntentStore {
 
   async applyNonFinalState(intent, providerStatus, providerPaymentId = null) {
     const status = String(providerStatus || "").toLowerCase() === "authorized" ? "AUTHORIZED" : "FAILED";
+    // A late failed attempt cannot cancel a different authorization.
+    const sameAuthorization = intent.status === "AUTHORIZED" && providerPaymentId &&
+      intent.provider_payment_id === providerPaymentId;
     const query = this.db.from("payment_intents").update({
       status, provider_status: String(providerStatus || "").toLowerCase(),
       ...(providerPaymentId ? { provider_payment_id: providerPaymentId } : {}),
       updated_at: new Date().toISOString()
-    }).eq("id", intent.id).in("status", ["CREATED", "PENDING", "AUTHORIZED"]);
+    }).eq("id", intent.id);
+    if (sameAuthorization) {
+      query.eq("status", "AUTHORIZED").eq("provider_payment_id", providerPaymentId);
+    } else {
+      query.in("status", status === "AUTHORIZED" ? ["CREATED", "PENDING", "FAILED"] : ["CREATED", "PENDING"]);
+    }
     const { data, error } = await query.select("*").maybeSingle();
     if (error) throw error;
     return data || intent;

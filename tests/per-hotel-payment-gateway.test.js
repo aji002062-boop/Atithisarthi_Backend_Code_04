@@ -479,3 +479,20 @@ test("gateway RBAC is owner-only and excluded from platform/KDS boundaries", () 
   assert.equal(kds.has("gateway.manage"), false);
   assert.equal(platform.has("gateway.manage"), false);
 });
+
+test("API key rotation with an unchanged webhook secret retains the active account binding only", async () => {
+  const rawBody = Buffer.from('{"event":"payment.captured"}');
+  const active = { tenant_id: TENANT_A, property_id: 101, gateway_account_id: ACCOUNT_A,
+    merchant_ref: MERCHANT_A, webhook_secret: "same-secret", webhook_secret_ref: "current" };
+  const previous = { ...active, webhook_secret_ref: "previous" };
+  const signature = crypto.createHmac("sha256", active.webhook_secret).update(rawBody).digest("hex");
+  const check = (prior, sig = signature) => authenticatePropertyWebhook({
+    webhookRef: "rwh_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rawBody, signature: sig,
+    repository: new Repository({ candidates: [active, prior] })
+  });
+  assert.equal((await check(previous)).webhookSecretRef, "current");
+  await expectCode(check(previous, signature + "c"), "WEBHOOK_SIGNATURE_INVALID");
+  for (const change of [{tenant_id:TENANT_B}, {property_id:202}, {gateway_account_id:ACCOUNT_B}, {merchant_ref:MERCHANT_B}]) {
+    await expectCode(check({ ...previous, ...change }), "WEBHOOK_SECRET_AMBIGUOUS");
+  }
+});

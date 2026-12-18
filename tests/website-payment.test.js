@@ -160,3 +160,41 @@ test("website sends safe refusal once and on replay, but preserves uncertain cla
     }
   }
 });
+
+function declineFixture(payments) {
+  const writes = [], routes = {};
+  const intent = { id:"original", hotel_slug:"fixture", status:"PENDING", currency:"INR",
+    provider_order_id:"order_1", expected_amount_minor:3150 };
+  const scope = {
+    router:{post:(name,_,fn)=>{routes[name]=fn;}}, validateBody:()=>{}, paymentReconcileSchema:{},paymentFailureSchema:{},
+    getPaymentLogMeta:()=>({}),getPaymentGatewayConfig:()=>({}),ensurePublicHotelAccess:async()=>true,
+    PURPOSES:{RECONCILE:"reconcile"},resolvePaymentGateway:async()=>({adapter:{getOrderPayments:async()=>payments}}),
+    normalizeOptionalText:value=>value, paymentIntentStore:{findForVerification:async()=>intent,
+      applyNonFinalState:async (row,status,id)=>{writes.push([status,id]);return {...row,status:"FAILED",provider_payment_id:id};}},
+    markLinkedOrderPaymentFailed:async body=>{writes.push(body.gatewayPaymentId);return {updated:true,reason:"updated"};}
+  };
+  vm.runInNewContext(source.slice(source.indexOf("function findCapturedGatewayPayment("),
+    source.indexOf("async function createPendingGatewayLinkedOrder(")) +
+    source.slice(source.indexOf("async function reconcileGatewayOrder("),source.indexOf("module.exports")),scope);
+  return {writes,send:async (route)=>{
+    const res={json:body=>{res.body=body;}};
+    await routes[route]({validatedBody:{hotelSlug:"fixture",orderId:"101",gatewayOrderId:"order_1",gatewayPaymentId:"client_claim"}},res);
+    return res.body;
+  }};
+}
+const failed = {id:"real_attempt",order_id:"order_1",currency:"INR",amount:3150,status:"failed",captured:false};
+test("failed payment is reconciled to the provider ID for current and older browser clients",async()=>{
+  for (const route of ["/fail","/reconcile"]) {
+    const fixture=declineFixture([failed]);
+    assert.equal((await fixture.send(route)).payment.status,"failed");
+    assert.deepEqual(fixture.writes,[["failed","real_attempt"],"real_attempt"]);
+  }
+});
+test("browser failure cannot settle other orders, mismatches, missing or in-progress attempts",async()=>{
+  for(const payments of [[],[{...failed,amount:1}],[{...failed,currency:"USD"}],[{...failed,order_id:"other"}],
+    [failed,{...failed,status:"authorized"}],[failed,{...failed,status:"created"}]]) {
+    const fixture=declineFixture(payments);
+    assert.ok(["pending","authorized"].includes((await fixture.send("/fail")).payment.status));
+    assert.deepEqual(fixture.writes,[]);
+  }
+});

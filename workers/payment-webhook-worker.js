@@ -5,7 +5,7 @@ const { env } = require("../config/env");
 const logger = require("../utils/logger");
 const { metrics } = require("../utils/operational-metrics");
 const { supabase } = require("../utils/supabase");
-const { finalizeProviderPayment } = require("../payments/payment-finalizer");
+const { finalizeCapturedEvidence } = require("../payments/payment-finalizer");
 const { PaymentIntentStore } = require("../payments/payment-intent-store");
 const { WebhookInboxStore } = require("../payments/webhook-inbox-store");
 const { notifyPaidOrderAfterFinalization } = require("../payments/paid-order-notification");
@@ -119,22 +119,29 @@ async function processInboxRecord({
     paymentId = String(payments.find((item) => item?.captured === true || String(item?.status).toLowerCase() === "captured")?.id || "");
   }
   if (!paymentId) throw Object.assign(new Error("Provider payment id is missing"), { code: "PROVIDER_PAYMENT_MISSING" });
-  if (eventType === "payment.captured" || eventType === "order.paid") {
-    const { finalization } = await finalizeProviderPayment({
-      intent, paymentId, adapter: effectiveAdapter, store: intents, source: "WEBHOOK",
+  const evidence = await effectiveAdapter.getPaymentStatus(paymentId);
+  if (evidence.providerPaymentId !== paymentId) {
+    throw Object.assign(new Error("Provider payment id mismatch"), { code: "PROVIDER_BINDING_MISMATCH" });
+  }
+  // Late authorization and failure notifications may already be captured.
+  if (eventType === "payment.captured" || eventType === "order.paid" || evidence.status === "captured" || evidence.captured === true) {
+    const { finalization } = await finalizeCapturedEvidence({
+      intent, evidence, store: intents, source: "WEBHOOK",
       evidenceContext: { providerEventId: record.provider_event_id }
     });
-    if (finalization?.orderUpdated) {
-      await notifyPaidOrder({ db, intent });
-    }
+    if (finalization?.orderUpdated) await notifyPaidOrder({ db, intent });
     return { paymentIntentId: intent.id };
   }
-
-  const evidence = await effectiveAdapter.getPaymentStatus(paymentId);
-  if (evidence.providerOrderId !== intent.provider_order_id || evidence.merchantRef !== intent.merchant_ref) {
+  if (evidence.providerOrderId !== intent.provider_order_id || evidence.merchantRef !== intent.merchant_ref ||
+      evidence.credentialRef !== intent.credential_ref || evidence.amountMinor !== Number(intent.expected_amount_minor) ||
+      evidence.currency !== intent.currency) {
     throw Object.assign(new Error("Provider evidence binding failed"), { code: "PROVIDER_BINDING_MISMATCH" });
   }
-  await intents.applyNonFinalState(intent, eventType === "payment.authorized" ? "authorized" : "failed", paymentId);
+  if (["authorized", "failed"].includes(evidence.status)) {
+    await intents.applyNonFinalState(intent, evidence.status, paymentId);
+  } else if (evidence.status === "created") {
+    throw Object.assign(new Error("Payment status is pending"), { code: "PROVIDER_STATUS_PENDING" });
+  }
   return { paymentIntentId: intent.id };
 }
 

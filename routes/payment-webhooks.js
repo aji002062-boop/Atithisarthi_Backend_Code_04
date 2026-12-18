@@ -128,6 +128,9 @@ router.post(["/", "/:provider/:webhookRef"], async (req, res) => {
     });
   } catch (error) {
     if (error instanceof GatewayResolutionError) {
+      logger.warn("Property payment webhook rejected", {
+        correlationId, paymentEvent: "webhook_rejected", errorCode: error.code
+      });
       return res.status(error.httpStatus).json({ success: false, code: error.code, message: error.message });
     }
     if (error?.code === "WEBHOOK_EVENT_PAYLOAD_CONFLICT") {

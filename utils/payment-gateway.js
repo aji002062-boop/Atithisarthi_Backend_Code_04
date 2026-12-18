@@ -150,7 +150,7 @@ function providerRequestError(response, fallbackCode) {
 function verifyHmac({ secret, content, signature }) {
   const normalizedSecret = String(secret || "");
   const normalizedSignature = String(signature || "").trim();
-  if (!normalizedSecret || !content || !/^[a-fA-F0-9]+$/.test(normalizedSignature)) return false;
+  if (!normalizedSecret || !content || !/^[a-fA-F0-9]{64}$/.test(normalizedSignature)) return false;
   const expected = crypto.createHmac("sha256", normalizedSecret).update(content).digest();
   const actual = Buffer.from(normalizedSignature, "hex");
   return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
@@ -340,7 +340,7 @@ function verifyRazorpaySignature({ gatewayOrderId, gatewayPaymentId, gatewaySign
   const paymentId = String(gatewayPaymentId || "").trim();
   const signature = String(gatewaySignature || "").trim();
 
-  if (!orderId || !paymentId || !signature) {
+  if (!orderId || !paymentId || !/^[a-fA-F0-9]{64}$/.test(signature)) {
     return false;
   }
 
@@ -364,7 +364,7 @@ function verifyRazorpayWebhookSignature({ rawBody, gatewaySignature } = {}) {
   const webhookSecret = String(config.razorpay.webhookSecret || "").trim();
   const signature = String(gatewaySignature || "").trim();
 
-  if (!webhookSecret || !rawBody || !signature) {
+  if (!webhookSecret || !rawBody || !/^[a-fA-F0-9]{64}$/.test(signature)) {
     return false;
   }
 

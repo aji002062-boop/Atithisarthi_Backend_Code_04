@@ -754,11 +754,20 @@ function findCapturedGatewayPayment(payments = []) {
   )) || null;
 }
 
-function findFailedGatewayPayment(payments = []) {
-  return payments.find((payment) => (
-    payment &&
-    String(payment.status || "").trim().toLowerCase() === "failed"
-  )) || null;
+function findFailedGatewayPayment(payments, intent) {
+  // An older failure can coexist with a newer, still processing attempt.
+  if (!payments.length || !["CREATED", "PENDING", "AUTHORIZED", "FAILED"].includes(intent.status)) return null;
+  if (!payments.every(payment =>
+    payment?.status === "failed" && payment.captured !== true &&
+    typeof payment.id === "string" && payment.id.trim() &&
+    payment.order_id === intent.provider_order_id &&
+    Number.isSafeInteger(payment.amount) && payment.amount === Number(intent.expected_amount_minor) &&
+    payment.currency === intent.currency
+  )) return null;
+  if (intent.status === "AUTHORIZED" || intent.status === "FAILED") {
+    return payments.find(payment => payment.id === intent.provider_payment_id) || null;
+  }
+  return payments[0];
 }
 
 function getGatewayPaymentFailureReason(payment = {}) {
@@ -1674,7 +1683,7 @@ router.post("/verify", validateBody(paymentVerifySchema), async (req, res) => {
   }
 });
 
-router.post("/reconcile", validateBody(paymentReconcileSchema), async (req, res) => {
+async function reconcileGatewayOrder(req, res) {
   let paymentLogMeta = getPaymentLogMeta({
     requestId: req.requestId || ""
   });
@@ -1764,9 +1773,13 @@ router.post("/reconcile", validateBody(paymentReconcileSchema), async (req, res)
         orderUpdated: false, orderUpdateReason: "payment_not_captured_yet"
       });
     }
-    const failedPayment = findFailedGatewayPayment(providerPayments);
+    const failedPayment = findFailedGatewayPayment(providerPayments, paymentIntent);
 
     if (failedPayment) {
+      const updatedIntent = await paymentIntentStore.applyNonFinalState(paymentIntent, "failed", failedPayment.id);
+      if (updatedIntent.status !== "FAILED" || updatedIntent.provider_payment_id !== failedPayment.id) {
+        throw new PaymentIntegrityError("PAYMENT_STATE_CONFLICT", "Payment status changed. Recheck this order.", 409);
+      }
       const orderUpdate = await markLinkedOrderPaymentFailed({
         hotelSlug,
         orderId,
@@ -1831,9 +1844,14 @@ router.post("/reconcile", validateBody(paymentReconcileSchema), async (req, res)
       message: "Failed to reconcile payment"
     });
   }
-});
+}
+
+router.post("/reconcile", validateBody(paymentReconcileSchema), reconcileGatewayOrder);
 
 router.post("/fail", validateBody(paymentFailureSchema), async (req, res) => {
+  // Older browsers send a failure notification. Only the bound provider
+  // can confirm it. Dismissals without a payment ID remain metadata-only.
+  if (req.validatedBody.gatewayPaymentId) return reconcileGatewayOrder(req, res);
   let paymentLogMeta = getPaymentLogMeta({
     requestId: req.requestId || ""
   });

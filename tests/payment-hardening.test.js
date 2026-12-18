@@ -273,7 +273,7 @@ test("crash recovery contracts preserve retryability before and after financial 
   const worker = fs.readFileSync(path.join(__dirname, "../workers/payment-webhook-worker.js"), "utf8");
   const sql = fs.readFileSync(path.join(__dirname, "../scripts/create-payment-correctness-hardening.sql"), "utf8");
   assert.match(sql, /status = 'PROCESSING' and lease_until < now\(\)/i);
-  assert.match(worker, /finalizeProviderPayment[\s\S]*inbox\.complete/);
+  assert.match(worker, /await effectiveAdapter\.getPaymentStatus[\s\S]*await finalizeCapturedEvidence[\s\S]*await processInboxRecord[\s\S]*await inbox\.complete/);
   assert.match(sql, /if v_intent\.provider_payment_id = p_provider_payment_id[\s\S]*idempotent/i);
 });
 
@@ -307,4 +307,37 @@ test("production safety guards remain present", () => {
   assert.match(route, /intentBeforeProviderOrder:\s*true/);
   assert.match(route, /finality:\s*"CAPTURED_PROVIDER_EVIDENCE"/);
   assert.match(route, /worker:\s*\{[\s\S]*enabled:\s*!!env\.paymentWebhookWorkerEnabled[\s\S]*intervalMs:\s*env\.paymentWebhookWorkerIntervalMs/);
+});
+
+test("webhook checks current payment state even if a delayed notification describes a failure", async () => {
+  const target = intent(), store = new AtomicStore(), adapter = capturedAdapter();
+  store.findForVerification = async () => target;
+  const record = { provider: target.provider, merchant_ref: target.merchant_ref,
+    event_type:"payment.failed", provider_event_id:"delayed-failure",
+    payload:{payload:{payment:{entity:{id:"pay_ok",order_id:target.provider_order_id}}}} };
+  const run = () => processInboxRecord({record, db:{}, adapter, intentStore:store, notifyPaidOrder:async()=>{}});
+  await run();
+  await run();
+  assert.equal(target.status,"PAID");
+  assert.equal(store.effects,1);
+});
+
+test("failed event with different currency or amount cannot mutate the intent", async () => {
+  const target = intent(), adapter = capturedAdapter();
+  const record = {provider:target.provider,merchant_ref:target.merchant_ref,event_type:"payment.failed",
+    payload:{payload:{payment:{entity:{id:"pay_fail",order_id:target.provider_order_id}}}}};
+  for(const mismatch of [{currency:"USD"},{amountMinor:1}]) {
+    adapter.addPayment({id:"pay_fail",orderId:target.provider_order_id,amountMinor:14900,status:"failed",...mismatch});
+    await expectCode(processInboxRecord({record,db:{},adapter,
+      intentStore:{findForVerification:async()=>target}}),"PROVIDER_BINDING_MISMATCH");
+  }
+});
+
+test("a notification ahead of the provider result remains retryable",async()=>{
+  const target=intent(),adapter=capturedAdapter();
+  adapter.addPayment({id:"pay_wait",orderId:target.provider_order_id,amountMinor:14900,status:"created"});
+  const record={provider:target.provider,merchant_ref:target.merchant_ref,event_type:"payment.authorized",
+    payload:{payload:{payment:{entity:{id:"pay_wait",order_id:target.provider_order_id}}}}};
+  await expectCode(processInboxRecord({record,db:{},adapter,
+    intentStore:{findForVerification:async()=>target}}),"PROVIDER_STATUS_PENDING");
 });
