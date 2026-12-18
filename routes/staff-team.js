@@ -118,6 +118,9 @@ function buildTeamRouter({auth=requireStaffAuth,transaction=withTenantTransactio
       const result=await transaction(context,client=>manage(client,identity,parsed?.data,id),{readOnly:!parsed});
       return res.status(result.status).json(result.body);
     } catch(error) {
+      if (error?.message==="TASK8_OWNER_RESOURCE_DISABLED") {
+        return res.status(403).json(deny(403,"Adding or reactivating staff is disabled by the platform administrator.").body);
+      }
       if (error?.message==="TASK8_RESOURCE_LIMIT_REACHED") {
         return res.status(409).json(deny(409,"Staff limit reached. Deactivate a staff member or review the plan.").body);
       }

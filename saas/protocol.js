@@ -79,7 +79,13 @@ const website = z.object({
     order:z.array(z.enum(sectionIds)).length(sectionIds.length).refine(v=>new Set(v).size===sectionIds.length)
   }).strict()
 }).strict();
+const quantity = z.number().int().min(0).max(1000000);
+const quota = z.object({enabled:z.boolean(), limit:quantity}).strict();
+const inheritedQuota = quota.extend({limit:quantity.nullable()});
 const release = z.discriminatedUnion("action", [
+  z.object({action:z.literal("permissions"), propertyId:id, rules:z.object({
+    items:quota, categories:quota, combos:quota, gallery:quota, rooms:inheritedQuota, staff:inheritedQuota
+  }).strict()}).strict(),
   z.object({action:z.literal("website"), propertyId:id, site:website}).strict(),
   z.object({action:z.literal("promotions"), propertyId:id, allow:z.boolean()}).strict(),
   ...["review","withdraw","publish","restore"].map(action=>z.object({action:z.literal(action),propertyId:id}).strict())

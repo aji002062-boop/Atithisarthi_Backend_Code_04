@@ -221,6 +221,10 @@ async function ensureReferences(hotelSlug, { floorId, roomTypeId, roomId, bookin
 }
 
 function handleKnown(res, error) {
+  if (error?.message==="TASK8_OWNER_RESOURCE_DISABLED")
+    return res.status(403).json({success:false,message:"Room creation is disabled for this business."});
+  if (error?.message==="TASK8_RESOURCE_LIMIT_REACHED")
+    return res.status(409).json({success:false,message:"Room limit reached. Ask the platform administrator to review this business limit."});
   const message = String(error?.message || "");
   const conflictMessages = {
     ROOM_MAINTENANCE_CONFLICT: "The extra nights overlap a maintenance block. Choose an earlier checkout date or a different room.",
