@@ -701,6 +701,13 @@ async function getIntentLinkedOrder(intent) {
   return data || null;
 }
 
+function sendCreationRejected(res) {
+  return res.status(503).json({
+    success: false, code: "PAYMENT_INIT_REJECTED",
+    message: "Online payment is unavailable. No order was placed. Please contact the hotel or try later."
+  });
+}
+
 function buildIdempotentPaymentResponse(intent, order, fallbackContext, adapter) {
   if (!adapter?.publicKeyId || adapter.merchantRef !== intent.merchant_ref ||
       adapter.credentialRef !== intent.credential_ref) {
@@ -1341,6 +1348,10 @@ router.post("/init", publicPaymentInitLimiter, validateBody(paymentInitSchema), 
     let paymentIntent = intentResult.intent;
 
     if (intentResult.reused) {
+      if (paymentIntent.status === "FAILED" && !paymentIntent.provider_order_id &&
+          !paymentIntent.business_order_id && paymentIntent.last_error_code === "PROVIDER_ORDER_REJECTED") {
+        return sendCreationRejected(res);
+      }
       gatewayResolution = await resolvePaymentGateway({
         tenantId: paymentIntent.tenant_id,
         propertyId: paymentIntent.property_id,
@@ -1378,10 +1389,19 @@ router.post("/init", publicPaymentInitLimiter, validateBody(paymentInitSchema), 
         );
       }
     } catch (providerError) {
-      if (providerError?.uncertain || providerError?.code === "PROVIDER_TIMEOUT") {
-        paymentIntent = await paymentIntentStore.markReconciliationRequired(
-          paymentIntent.id, providerError.code, providerError.message
-        );
+      const rejected = providerError?.code === "PROVIDER_ORDER_REJECTED";
+      if (rejected && await paymentIntentStore.markCreationRejected(paymentIntent)) {
+        logger.warn("Gateway declined order creation", {
+          ...paymentLogMeta, paymentStage: "provider_create", providerStatus: providerError.providerStatus
+        });
+        return sendCreationRejected(res);
+      }
+      if (rejected || providerError?.uncertain || providerError?.code === "PROVIDER_TIMEOUT") {
+        if (!rejected) {
+          await paymentIntentStore.markReconciliationRequired(
+            paymentIntent.id, providerError.code, providerError.message
+          );
+        }
         return res.status(202).json({
           success: true,
           pending: true,

@@ -92,3 +92,71 @@ test("future LIVE setup requires explicit confirmation, online checkout off and 
   assert.equal(calls.length,2);assert.equal(calls[0],"auth");assert.equal(calls[1][1][1],"LIVE");
   assert.equal(calls[1][1][8],null);
 });
+
+test("only definite provider refusals allow a new checkout attempt", async t => {
+  const { createRazorpayCredentialAdapter } = require("../utils/payment-gateway");
+  const adapter = createRazorpayCredentialAdapter({ keyId: "rzp_test_fixture", keySecret: "fixture",
+    merchantRef: "merchant", credentialRef: "v1", apiBaseUrl: "https://example.invalid" });
+  const create = () => adapter.createPaymentOrder({ amountMinor: 3150, receipt: "fixture" });
+  const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("private"); });
+  await assert.rejects(create(), { code: "PROVIDER_NETWORK_ERROR", uncertain: true });
+  for (const status of [400, 401, 403, 422, 429, 408, 502, 200]) {
+    fetch.mock.mockImplementation(async () => ({ status, ok: status === 200,
+      json: async () => ({ error: "private" }) }));
+    const refused = [400, 401, 403, 422, 429].includes(status);
+    await assert.rejects(create(), error => {
+      assert.equal(error.code, refused ? "PROVIDER_ORDER_REJECTED" : "PROVIDER_OUTCOME_UNKNOWN");
+      assert.equal(!!error.uncertain, !refused);
+      assert.doesNotMatch(error.message, /private/);
+      return true;
+    });
+  }
+  fetch.mock.mockImplementation(async () => ({ ok: true, status: 200, json: async () => ({id:"order_ok"}) }));
+  assert.equal((await create()).gatewayOrderId, "order_ok");
+});
+
+test("a refusal can only close a pending unlinked intent in the same property", async () => {
+  const { PaymentIntentStore } = require("../payments/payment-intent-store");
+  const filters = {};
+  let changes;
+  const query = { update(v){ changes=v;return this; }, eq(k,v){ filters[k]=v;return this; },
+    is(k,v){return this.eq(k,v)}, select(){return this}, maybeSingle:async()=>({data:null}) };
+  const store = new PaymentIntentStore({from:table=>{assert.equal(table,"payment_intents");return query}});
+  assert.equal(await store.markCreationRejected({id:1,hotel_slug:"alpha"}), false);
+  assert.equal(changes.status,"FAILED");
+  assert.equal(changes.last_error_code,"PROVIDER_ORDER_REJECTED");
+  assert.deepEqual(filters,{id:1,hotel_slug:"alpha",status:"PENDING",provider_order_id:null,
+    business_order_id:null,provider_payment_id:null,requires_reconciliation:false});
+});
+
+test("website sends safe refusal once and on replay, but preserves uncertain claims",async()=>{
+  const start = source.indexOf("let paymentIntent = intentResult.intent;");
+  const end = source.indexOf("paymentIntent = await paymentIntentStore.attachProviderOrder",start);
+  assert.ok(start>0 && end>start);
+  for (const scenario of ["rejected","replayed","timeout","raced"]) {
+    const calls=[];
+    const intent={id:1,hotel_slug:"alpha"};
+    const replay=scenario==="replayed";
+    if(replay) Object.assign(intent,{status:"FAILED",last_error_code:"PROVIDER_ORDER_REJECTED"});
+    const scope = {
+      intentResult:{intent,reused:replay}, config:{currency:"INR"},amountMinor:3150,receipt:"fixture",
+      paymentNotes:{},paymentRouteTransfer:{},paymentLogMeta:{},logger:{warn(){}},
+      res:{status(code){this.code=code;return this},json(body){return {code:this.code,body}}},
+      paymentIntentStore:{claimProviderCreation:async()=>intent,
+        markCreationRejected:async()=>{calls.push("reject");return scenario!=="raced"},
+        markReconciliationRequired:async()=>{calls.push("hold")}},
+      adapter:{createPaymentOrder:async()=>{calls.push("create");throw Object.assign(new Error("private"),
+        {code:scenario==="timeout"?"PROVIDER_TIMEOUT":"PROVIDER_ORDER_REJECTED"})}}
+    };
+    const result=await vm.runInNewContext(source.slice(source.indexOf("function sendCreationRejected("),
+      source.indexOf("function buildIdempotentPaymentResponse("))+
+      "(async()=>{"+source.slice(start,end).trimEnd().replace(/try\s*\{$/,"")+"})()",scope);
+    assert.deepEqual(calls,replay?[]:scenario==="timeout"?["create","hold"]:["create","reject"]);
+    assert.doesNotMatch(JSON.stringify(result), /private/);
+    if (scenario==="timeout" || scenario==="raced") {
+      assert.equal(result.code,202);assert.equal(result.body.requiresReconciliation,true);
+    } else {
+      assert.equal(result.code,503);assert.equal(result.body.code,"PAYMENT_INIT_REJECTED");
+    }
+  }
+});

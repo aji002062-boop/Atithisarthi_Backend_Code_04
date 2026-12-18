@@ -153,6 +153,19 @@ class PaymentIntentStore {
     return Array.isArray(data) ? data[0] : data;
   }
 
+  async markCreationRejected(intent) {
+    // A negative create response is only final for this still-unlinked claim.
+    const { data, error } = await this.db.from("payment_intents").update({
+      status: "FAILED", last_error_code: "PROVIDER_ORDER_REJECTED",
+      last_error_message: "Payment provider rejected order creation",
+      updated_at: new Date().toISOString()
+    }).eq("id", intent.id).eq("hotel_slug", intent.hotel_slug).eq("status", "PENDING")
+      .is("provider_order_id", null).is("business_order_id", null).is("provider_payment_id", null)
+      .eq("requires_reconciliation", false).select("id").maybeSingle();
+    if (error) throw error;
+    return Boolean(data);
+  }
+
   async markReconciliationRequired(id, errorCode, errorMessage) {
     const { data, error } = await this.db.from("payment_intents").update({
       status: "PENDING", requires_reconciliation: true,

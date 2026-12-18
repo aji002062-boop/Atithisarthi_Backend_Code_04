@@ -47,7 +47,10 @@ async function fetchWithProviderTimeout(url, options, timeoutMs) {
       timeoutError.uncertain = true;
       throw timeoutError;
     }
-    throw error;
+    const networkError = new Error("Payment provider connection interrupted");
+    networkError.code = "PROVIDER_NETWORK_ERROR";
+    networkError.uncertain = true;
+    throw networkError;
   } finally {
     clearTimeout(timer);
   }
@@ -460,7 +463,21 @@ function createRazorpayCredentialAdapter({
       }
     }, options.timeoutMs);
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw providerRequestError(response, "PROVIDER_LOOKUP_FAILED");
+    if (!response.ok) {
+      const creating = path === "/orders" && requestOptions.method === "POST";
+      const error = providerRequestError(response, creating ? "PROVIDER_ORDER_REJECTED" : "PROVIDER_LOOKUP_FAILED");
+      if (creating && ![400, 401, 403, 422, 429].includes(response.status)) {
+        error.code = "PROVIDER_OUTCOME_UNKNOWN";
+        error.uncertain = true;
+      }
+      throw error;
+    }
+    if (path === "/orders" && (typeof data?.id !== "string" || !data.id.trim())) {
+      const error = new Error("Provider returned no order reference");
+      error.code = "PROVIDER_OUTCOME_UNKNOWN";
+      error.uncertain = true;
+      throw error;
+    }
     return data;
   }
 
