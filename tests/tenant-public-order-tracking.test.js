@@ -164,3 +164,18 @@ test("tracking lookup rejects missing opaque evidence before database use", asyn
   );
   assert.equal(runnerCalled, false);
 });
+
+test("public tracking includes only whitelisted kitchen progress for website orders", () => {
+  const source = require("node:fs").readFileSync(require.resolve("../routes/order-tracking"),"utf8");
+  const vm = require("node:vm");
+  const ctx = { getSafePublicOrderItems:()=>[], getSafePublicTotals:()=>({}), buildPublicAddonOrder:()=>({}) };
+  vm.runInNewContext(source.slice(source.indexOf("function buildPublicTrackingOrder("),
+    source.indexOf("async function fetchTrackedOrder(")), ctx);
+  const order = { id:1, status:"new", order_source:"website", kitchen_status:"ready" };
+  const result = ctx.buildPublicTrackingOrder(order);
+  assert.equal(result.kitchenStatus, "ready");
+  assert.equal(result.status, "new");
+  assert.equal(ctx.buildPublicTrackingOrder({...order, kitchen_status:"internal"}).kitchenStatus,undefined);
+  assert.equal(ctx.buildPublicTrackingOrder({...order, order_source:"qr"}).kitchenStatus,undefined);
+  assert.match(require("../utils/tenant-public-order-tracking").TRACKING_ORDER_JSON_SQL,/target\.kitchen_status/);
+});

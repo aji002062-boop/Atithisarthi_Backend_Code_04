@@ -98,6 +98,7 @@ const TRACKING_SELECT_FULL = [
   "payment_method",
   "payment_status",
   "billing_status",
+  "kitchen_status",
   "bill_number",
   "room_id",
   "room_booking_id",
@@ -122,6 +123,7 @@ const TRACKING_SELECT_CORE = [
 ].join(",");
 
 const OPTIONAL_TRACKING_PUBLIC_COLUMNS = [
+  "kitchen_status",
   "order_type",
   "table_number",
   "order_source",
@@ -691,6 +693,8 @@ function buildPublicTrackingOrder(order = {}, actions = {}, addOns = []) {
     tableNumber: order.table_number || "",
     orderSource: order.order_source || "",
     status: order.status || "new",
+    ...(order.order_source === "website" && ["accepted", "preparing", "ready"].includes(order.kitchen_status)
+      ? { kitchenStatus: order.kitchen_status } : {}),
     paymentMethod: order.payment_method || "",
     paymentStatus: order.payment_status || "",
     billingStatus: order.billing_status || "",

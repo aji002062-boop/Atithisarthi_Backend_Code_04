@@ -20,6 +20,7 @@ const TRACKING_ORDER_JSON_SQL = `
     'payment_method', target.payment_method,
     'payment_status', target.payment_status,
     'billing_status', target.billing_status,
+    'kitchen_status', target.kitchen_status,
     'bill_number', target.bill_number,
     'room_id', target.room_id,
     'room_booking_id', target.room_booking_id,
