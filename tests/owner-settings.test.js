@@ -55,6 +55,16 @@ test("owner PIN rejects weak credentials, shared staff grants do not include con
     }
   }
 });
+test("the full manager preset grants no owner settings or credential permissions",()=>{
+  const {presets}=require("../utils/staff-jobs");
+  const grants=getEffectivePermissions({role:"staff",principal_type:"hotel_staff",access_profile:{job:"manager",rights:presets.manager}});
+  assert(grants.has("reports.read"));
+  for(const [method,path] of [["GET","settings"],["PATCH","settings"],["POST","pin"],["POST","sessions"],["GET","sessions"]]){
+    const permission=resolveRoutePermission(method,"/api/staff/owner/"+path);
+    assert.equal(permission,"settings.manage");
+    assert(!grants.has(permission));
+  }
+});
 test("security continuity passes the managed decision to owner handlers without requiring commercial access",async()=>{
   const req={method:"POST",originalUrl:"/api/staff/owner/pin",tenant:{id:"t"},property:{id:"1"},authSession:{},
     authPrincipal:{role:"owner",principal_type:"hotel_staff",tenant_id:"t",property_id:"1"}};

@@ -24,11 +24,25 @@ test("post-commit SSE failure leaves the durable source result successful",async
 function routeFixture(type,options={}){
  const x=sourceFixture(options),handlers=[];const files={reservation:"reservations",inquiry:"inquiries",contact_submission:"contact-submissions"};const noop=()=>{};
  const deps={express:{Router(){return{post(...args){handlers.push(args.at(-1));}};}},"../utils/supabase":{supabase:x.database},"../middleware/public-rate-limiters":{publicReservationLimiter:noop,publicInquiryLimiter:noop,publicContactSubmissionLimiter:noop},"../utils/notifications":{createNotificationEventSafely(input){x.state.legacy.push(input);}},"../utils/public-notification-source":x.api,"../utils/public-hotel-access":{async ensurePublicHotelAccess(){return options.denied?null:{tenant_id:T,id:"10",slug:"fixture-hotel"};}},"../utils/tenant-route-database":{getTenantMutationClient(){return x.database;}},"../middleware/require-hotel-feature":{async ensureHotelFeatureEnabled(){return !options.featureDenied;}},"../validators/common":{validateBody(){return noop;}},"../validators/public":{}};
+ deps["../utils/business-hours"]=require("../utils/business-hours");
+ const from=x.database.from.bind(x.database);
+ x.database.from=table=>table!=="hotel_profiles"?from(table):{
+   select(columns){assert.equal(columns,"theme");return this;},
+   eq(key,slug){assert.equal(key,"hotel_slug");assert.equal(slug,"fixture-hotel");return this;},
+   async maybeSingle(){return {data:{theme:{business:{hours:{closed:options.closed===true}}}}};}
+ };
  const module={exports:{}};vm.runInNewContext(fs.readFileSync(path.join(__dirname,"../routes/"+files[type]+".js"),"utf8"),{module,exports:module.exports,require(name){if(!(name in deps))throw new Error("UNAPPROVED_ROUTE_DEPENDENCY");return deps[name];},console:{error(){}}});
  const validatedBody={hotelName:"Fixture Hotel",hotelSlug:"fixture-hotel",name:"Guest",phone:"9000000000",date:"2026-12-12",time:"18:30",guests:4,note:"",eventType:"Wedding",specialRequirements:"Quiet",email:"guest@example.test",subject:null,message:"Synthetic message",googleSheetStatus:null,googleSheetResponse:{ok:true}};
  const response={statusCode:200,status(code){this.statusCode=code;return this;},json(body){this.body=body;return this;}};
  return{...x,response,async run(change={}){await handlers[0]({validatedBody:{...validatedBody,...change}},response);return response;}};
 }
+test("temporary closure blocks reservations before an insert or notification",async()=>{
+ for(const enabled of [false,true]){
+   const x=routeFixture("reservation",{enabled,closed:true});
+   assert.equal((await x.run()).statusCode,409);
+   assert.equal(x.state.inserted.length+x.state.rpcs.length+x.state.legacy.length+x.state.published.length,0);
+ }
+});
 test("all three default-off routes preserve 201 response and legacy notification payload",async()=>{
  for(const type of ["reservation","inquiry","contact_submission"]){const x=routeFixture(type);const res=await x.run();assert.equal(res.statusCode,201);assert.equal(res.body.success,true);assert.equal(x.state.inserted.length,1);assert.equal(x.state.legacy.length,1);assert.equal(x.state.legacy[0].sourceType,type);if(type==="inquiry")assert.equal(x.state.legacy[0].payload.eventType,"Wedding");if(type==="contact_submission"){assert.equal(res.body.contactSubmission.email,"guest@example.test");assert.equal(x.state.legacy[0].payload.googleSheetStatus,"not_attempted");}}
 });
