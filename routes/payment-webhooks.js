@@ -85,6 +85,8 @@ router.post(["/", "/:provider/:webhookRef"], async (req, res) => {
     const result = await inbox.enqueue({
       provider: authenticated.provider,
       merchantRef: authenticated.merchantRef,
+      tenantId: authenticated.tenantId,
+      propertyId: authenticated.propertyId,
       gatewayAccountId: authenticated.gatewayAccountId,
       webhookSecretRef: authenticated.webhookSecretRef,
       providerEventId,

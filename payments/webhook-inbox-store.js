@@ -11,12 +11,23 @@ class WebhookInboxStore {
       provider_event_id: event.providerEventId, payload_digest: event.payloadDigest,
       event_type: event.eventType, payload: event.payload, status: "RECEIVED"
     };
-    const result = await this.db.from("payment_webhook_inbox").insert([row]).select("*").single();
+    if (event.gatewayAccountId && (!event.tenantId || !Number.isSafeInteger(event.propertyId) ||
+        event.propertyId <= 0 || !event.webhookSecretRef)) {
+      throw Object.assign(new Error("Property webhook scope missing"), { code: "PROPERTY_WEBHOOK_SCOPE_REQUIRED" });
+    }
+    const result = event.gatewayAccountId
+      ? await this.db.rpc("enqueue_property_payment_webhook", {
+          p_tenant_id: event.tenantId, p_property_id: event.propertyId, p_event: row
+        })
+      : await this.db.from("payment_webhook_inbox").insert([row]).select("*").single();
     if (!result.error) return { event: result.data, duplicate: false };
     if (String(result.error.code) !== "23505") throw result.error;
-    const existing = await this.db.from("payment_webhook_inbox").select("*")
+    const lookup = this.db.from("payment_webhook_inbox").select("id,status,payload_digest")
       .eq("provider", event.provider).eq("merchant_ref", event.merchantRef)
-      .eq("provider_event_id", event.providerEventId).maybeSingle();
+      .eq("provider_event_id", event.providerEventId);
+    const existing = await (event.gatewayAccountId
+      ? lookup.eq("gateway_account_id", event.gatewayAccountId)
+      : lookup.is("gateway_account_id", null)).maybeSingle();
     if (existing.error) throw existing.error;
     if (!existing.data) throw result.error;
     if (existing.data.payload_digest !== event.payloadDigest) {
