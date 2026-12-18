@@ -55,6 +55,14 @@ test("owner PIN rejects weak credentials, shared staff grants do not include con
     }
   }
 });
+test("security continuity passes the managed decision to owner handlers without requiring commercial access",async()=>{
+  const req={method:"POST",originalUrl:"/api/staff/owner/pin",tenant:{id:"t"},property:{id:"1"},authSession:{},
+    authPrincipal:{role:"owner",principal_type:"hotel_staff",tenant_id:"t",property_id:"1"}};
+  const decision={allowed:true,managed:true};
+  const guard=require("../saas/entitlements").createStaffEntitlementGuard({
+    config:()=>({entitlementEnforcementEnabled:true}),store:{canUse:()=>decision}});
+  assert.equal(await guard(req,{},()=>true),true);assert.equal(req.staffPlan,decision);
+});
 test("HTTP settings and sessions deny stale, foreign, over-posted and non-owner requests",async t=>{
   const express=require("express"),app=express(),tenantId=randomUUID(),sid=randomUUID();
   let role="owner",property=1,grant=false;

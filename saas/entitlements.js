@@ -155,7 +155,10 @@ function createStaffEntitlementGuard({ config = readSaasConfig, store = createSa
           }
           return store.canUse(req, feature, operation);
         } });
-      if (operation === "security" && decision?.allowed === true) return next();
+      if (operation === "security" && decision?.allowed === true) {
+        req.staffPlan = decision;
+        return next();
+      }
       // Financial routes use continuity for owners. Delegated room work also needs PMS.
       if (["roomPay","roomCheckout"].includes(req.staffTask)) alsoRequired.push("pms");
       if (validDecision(decision) && (!decision.managed || alsoRequired.every(key => decision.capabilities[key] === true))) {
