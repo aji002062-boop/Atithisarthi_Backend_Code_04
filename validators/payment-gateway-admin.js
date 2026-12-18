@@ -9,19 +9,22 @@ const keyIdSchema = z.string().trim().min(10).max(160)
 const writeOnlySecretSchema = z.string().min(8).max(500)
   .refine((value) => !/[\u0000-\u001f\u007f]/.test(value), "Secret contains invalid control characters");
 
-const gatewayTestConnectionSchema = z.object({
+const gatewayTestConnectionSchema = z.union([z.object({
+  useSavedTestAccount: z.literal(true)
+}).strict(), z.object({
   provider: providerSchema,
   mode: modeSchema,
   keyId: keyIdSchema,
   keySecret: writeOnlySecretSchema
-});
+}).strict()]);
 
 const gatewayConfigureSchema = z.object({
   provider: providerSchema,
   mode: modeSchema,
   keyId: keyIdSchema,
   keySecret: writeOnlySecretSchema,
-  webhookSecret: writeOnlySecretSchema
+  webhookSecret: writeOnlySecretSchema,
+  confirmLive: z.literal(true).optional()
 });
 
 const gatewayEnabledSchema = z.object({ enabled: z.boolean() });

@@ -1,0 +1,94 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const source = fs.readFileSync(path.join(__dirname, "../routes/payments.js"), "utf8");
+const ctx = {
+  getPaymentGatewayConfig: () => ({ razorpay: { keyId: "global" } }),
+  buildOrderTrackingReference: () => null,
+  PaymentIntegrityError: require("../payments/payment-domain").PaymentIntegrityError
+};
+vm.runInNewContext(source.slice(source.indexOf("function buildIdempotentPaymentResponse("),
+  source.indexOf("function findCapturedGatewayPayment(")), ctx);
+
+test("checkout retry uses the original property's public key and never the platform key", () => {
+  const adapter = { merchantRef: "property", credentialRef: "original", publicKeyId: "property-key" };
+  const intent = { merchant_ref: "property", credential_ref: "original", provider_order_id: "order_original",
+    hotel_slug: "fixture", expected_amount_minor: 2450, currency: "INR", status: "PENDING" };
+  const result = ctx.buildIdempotentPaymentResponse(intent, { id: 1 }, {}, adapter);
+  assert.equal(result.payment.keyId, "property-key");
+  assert.equal(result.payment.gatewayOrderId, "order_original");
+  assert.equal(result.payment.amountMinor, 2450);
+  for (const changed of [{ merchantRef: "other" }, { credentialRef: "rotated" }, { publicKeyId: "" }]) {
+    assert.throws(() => ctx.buildIdempotentPaymentResponse(intent, { id: 1 }, {}, { ...adapter, ...changed }),
+      { code: "PAYMENT_GATEWAY_BINDING_MISMATCH" });
+  }
+});
+
+const gatewaySource = fs.readFileSync(path.join(__dirname, "../routes/staff-payment-gateway.js"), "utf8");
+const {gatewayTestConnectionSchema} = require("../validators/payment-gateway-admin");
+function gatewayFixture(overrides = {}) {
+  const routes={}, calls=[];
+  const current = {configured:true, resolution_mode:"PER_PROPERTY", mode:"TEST", account_status:"ACTIVE",
+    credential_ref:"v1", merchant_ref:"hotel", gateway_account_id:"merchant" };
+  const scope={tenantId:"tenant", propertyId:12, propertySlug:"fixture"};
+  const router = { use(){}, ...Object.fromEntries(["get","put","post","patch"].map(method=>[method,
+    (url,...handlers)=>{routes[method+url]=handlers.at(-1)}]))};
+  const ctx = {router, supabase:{}, env:{isProduction:false},readSaasConfig:()=>({productionActivationEnabled:false}),
+    getTenantRequestScope:()=>scope,validateBody:()=>{},gatewayTestConnectionSchema,
+    gatewayConfigureSchema:{},gatewayEnabledSchema:{},gatewayResolutionSchema:{},PURPOSES:{NEW_PAYMENT:"new"},
+    withTenantTransaction:async (s,fn)=>fn({query:async(sql,args)=>{
+      if(sql.includes("get_property_gateway_status")) return {rows:[current]};
+      calls.push([sql,args]);return {rows:[]};
+    }}),
+    resolvePaymentGateway:async ({tenantId,propertyId})=>{
+      assert.equal(tenantId,scope.tenantId);assert.equal(propertyId,12);
+      return {kind:"PER_PROPERTY",mode:"TEST",adapter:{merchantRef:"hotel",credentialRef:"v1",
+        testConnection:async()=>calls.push("read")}};
+    },
+    getPaymentGatewayConfig:()=>({razorpay:{}}),
+    createRazorpayCredentialAdapter:()=>({testConnection:async()=>calls.push("auth")}),
+    classifyGatewayAdminError:e=>({code:e.code,status:e.httpStatus||500}),...overrides};
+  vm.runInNewContext(gatewaySource.slice(gatewaySource.indexOf("function firstRow("),gatewaySource.indexOf("module.exports")),ctx);
+  return {ctx,current,calls,send: async (route,body)=>{
+    const res={code:200,status(n){this.code=n;return this},json(data){this.body=data;return this}};
+    await routes[route]({validatedBody:body},res); return res;
+  }};
+}
+test("saved TEST uses the authenticated property, returns no secrets or account data and cannot fall back",async()=>{
+  const {current,calls,send}=gatewayFixture();
+  const check=()=>send("post/test-connection",{useSavedTestAccount:true});
+  const ok=await check(); assert.equal(ok.code,200);
+  assert.deepEqual(Object.keys(ok.body).sort(),["checkedAt","mode","provider","success"]);
+  assert.deepEqual(calls,["read"]);
+  for(const [key,value] of [["mode","LIVE"],["account_status","DISABLED"],["resolution_mode","LEGACY_GLOBAL"],["credential_ref","changed"]]){
+    const old=current[key];current[key]=value;
+    assert.equal((await check()).code,409);current[key]=old;
+  }
+  assert.deepEqual(calls,["read"]);
+  assert(!gatewayTestConnectionSchema.safeParse({useSavedTestAccount:true,propertyId:23}).success);
+});
+test("LIVE remains blocked with activation off even if the host runs production software",async()=>{
+  for(const production of [false,true]){
+    const {send,calls}=gatewayFixture({env:{isProduction:production}});
+    const body={mode:"LIVE",keyId:"rzp_live_fixture",keySecret:"example-value",webhookSecret:"another-value"};
+    assert.equal((await send("put/",body)).code,409);
+    assert.equal(body.keySecret,"");assert.equal(body.webhookSecret,"");assert.equal(calls.length,0);
+  }
+});
+test("future LIVE setup requires explicit confirmation, online checkout off and a separate account",async()=>{
+  let on=true;
+  const {send,calls}=gatewayFixture({env:{isProduction:true},readSaasConfig:()=>({productionActivationEnabled:true}),
+    fetchHotelOrderingSettings:async()=>({secureOnlinePaymentEnabled:on})});
+  const payload=()=>({mode:"LIVE",keyId:"rzp_live_fixture",keySecret:"example-value",webhookSecret:"another-value",provider:"razorpay"});
+  assert.equal((await send("put/",{...payload(),confirmLive:true})).code,409);
+  on=false;
+  assert.equal((await send("put/",payload())).code,409);
+  assert.equal(calls.length,0);
+  assert.equal((await send("put/",{...payload(),confirmLive:true})).code,200);
+  assert.equal(calls.length,2);assert.equal(calls[0],"auth");assert.equal(calls[1][1][1],"LIVE");
+  assert.equal(calls[1][1][8],null);
+});

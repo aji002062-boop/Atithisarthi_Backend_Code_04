@@ -701,7 +701,12 @@ async function getIntentLinkedOrder(intent) {
   return data || null;
 }
 
-function buildIdempotentPaymentResponse(intent, order, fallbackContext = {}) {
+function buildIdempotentPaymentResponse(intent, order, fallbackContext, adapter) {
+  if (!adapter?.publicKeyId || adapter.merchantRef !== intent.merchant_ref ||
+      adapter.credentialRef !== intent.credential_ref) {
+    throw new PaymentIntegrityError("PAYMENT_GATEWAY_BINDING_MISMATCH",
+      "The original payment account could not be verified.", 409);
+  }
   const context = intent?.context && typeof intent.context === "object" ? intent.context : fallbackContext;
   return {
     success: true,
@@ -710,7 +715,7 @@ function buildIdempotentPaymentResponse(intent, order, fallbackContext = {}) {
     paymentIntentId: intent.id,
     payment: {
       provider: intent.provider,
-      keyId: getPaymentGatewayConfig().razorpay.keyId,
+      keyId: adapter.publicKeyId,
       gatewayOrderId: intent.provider_order_id,
       gatewayStatus: intent.provider_status || String(intent.status || "").toLowerCase(),
       amount: Number(intent.expected_amount_minor) / 100,
@@ -1347,7 +1352,7 @@ router.post("/init", publicPaymentInitLimiter, validateBody(paymentInitSchema), 
       const existingOrder = await getIntentLinkedOrder(paymentIntent);
       if (paymentIntent.provider_order_id || paymentIntent.provider_creation_started_at) {
         return res.status(paymentIntent.provider_order_id ? 200 : 202)
-          .json(buildIdempotentPaymentResponse(paymentIntent, existingOrder, intentContext));
+          .json(buildIdempotentPaymentResponse(paymentIntent, existingOrder, intentContext, adapter));
       }
     }
 
@@ -1355,7 +1360,7 @@ router.post("/init", publicPaymentInitLimiter, validateBody(paymentInitSchema), 
     if (paymentIntent.provider_order_id || paymentIntent.requires_reconciliation) {
       const existingOrder = await getIntentLinkedOrder(paymentIntent);
       return res.status(paymentIntent.provider_order_id ? 200 : 202)
-        .json(buildIdempotentPaymentResponse(paymentIntent, existingOrder, intentContext));
+        .json(buildIdempotentPaymentResponse(paymentIntent, existingOrder, intentContext, adapter));
     }
 
     let gatewayOrder;
@@ -1726,6 +1731,15 @@ router.post("/reconcile", validateBody(paymentReconcileSchema), async (req, res)
       });
     }
 
+    // A failed attempt can precede a newer authorization on the same order.
+    // Wait for capture before assigning a final state.
+    if (providerPayments.some(item => String(item?.status).toLowerCase() === "authorized")) {
+      return res.json({
+        success: true, message: "Payment is authorized and awaiting capture",
+        payment: { provider: adapter.provider, gatewayOrderId, status: "authorized", captured: false, reconciled: true },
+        orderUpdated: false, orderUpdateReason: "payment_not_captured_yet"
+      });
+    }
     const failedPayment = findFailedGatewayPayment(providerPayments);
 
     if (failedPayment) {

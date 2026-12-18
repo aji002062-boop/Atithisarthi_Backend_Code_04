@@ -150,7 +150,9 @@ async function resolvePaymentGateway({
 
   if (normalizedPurpose === PURPOSES.NEW_PAYMENT) {
     const policy = await repository.getPropertyPolicy(scope, normalizedProvider);
-    if (!policy && env.perHotelPaymentGatewayRequireExplicitPolicy) {
+    // The policy RPC represents an absent row as LEGACY_GLOBAL with null mode.
+    if (env.perHotelPaymentGatewayRequireExplicitPolicy &&
+        (!policy || (policy.resolution_mode === "LEGACY_GLOBAL" && !policy.mode))) {
       throw new GatewayResolutionError(
         "PROPERTY_GATEWAY_POLICY_REQUIRED",
         "Online payment is not configured for this property",

@@ -2,6 +2,9 @@
 
 const express = require("express");
 const { env } = require("../config/env");
+const { readSaasConfig } = require("../saas/config");
+const { supabase } = require("../utils/supabase");
+const { fetchHotelOrderingSettings } = require("../utils/hotel-ordering-settings");
 const { requireStaffAuth } = require("../middleware/require-staff-auth");
 const { validateBody } = require("../validators/common");
 const {
@@ -12,6 +15,7 @@ const {
 } = require("../validators/payment-gateway-admin");
 const { getTenantRequestScope } = require("../utils/tenant-request-context");
 const { withTenantTransaction } = require("../utils/tenant-database");
+const { resolvePaymentGateway, PURPOSES } = require("../payments/payment-gateway-resolver");
 const {
   createRazorpayCredentialAdapter,
   getPaymentGatewayConfig
@@ -39,6 +43,10 @@ function clearSubmittedSecrets(req) {
   }
 }
 
+function liveConfigurationAllowed() {
+  return env.isProduction === true && readSaasConfig().productionActivationEnabled === true;
+}
+
 function assertModeAllowed(mode, keyId) {
   const normalizedMode = String(mode || "").toUpperCase();
   if ((normalizedMode === "TEST" && !String(keyId).startsWith("rzp_test_")) ||
@@ -48,8 +56,8 @@ function assertModeAllowed(mode, keyId) {
     error.httpStatus = 400;
     throw error;
   }
-  if (normalizedMode === "LIVE" && !env.isProduction) {
-    const error = new Error("Live credentials are disabled outside production");
+  if (normalizedMode === "LIVE" && !liveConfigurationAllowed()) {
+    const error = new Error("Live credentials require production approval");
     error.code = "LIVE_GATEWAY_REFUSED";
     error.httpStatus = 409;
     throw error;
@@ -84,7 +92,7 @@ function safeStatus(row = {}) {
     perHotelFeatureEnabled: env.perHotelPaymentGatewayEnabled === true,
     explicitPolicyRequired:
       env.perHotelPaymentGatewayRequireExplicitPolicy === true,
-    liveConfigurationAllowed: env.isProduction === true,
+    liveConfigurationAllowed: liveConfigurationAllowed(),
     webhookPath: row.webhook_ref
       ? `/api/payments/webhook/razorpay/${row.webhook_ref}`
       : null
@@ -117,6 +125,24 @@ router.get("/", async (req, res) => {
 
 router.post("/test-connection", validateBody(gatewayTestConnectionSchema), async (req, res) => {
   try {
+    if (req.validatedBody.useSavedTestAccount) {
+      const scope = getTenantRequestScope(req);
+      const current = await readInternalStatus(scope);
+      const unavailable = () => res.status(409).json({
+        success: false, code: "PROPERTY_TEST_NOT_READY",
+        message: "Select an active property TEST gateway before checking the saved connection."
+      });
+      if (current?.resolution_mode !== "PER_PROPERTY" || current.mode !== "TEST" ||
+          current.account_status !== "ACTIVE" || !current.credential_ref) return unavailable();
+      const { kind, mode, adapter } = await resolvePaymentGateway({
+        tenantId: scope.tenantId, propertyId: scope.propertyId,
+        provider: "razorpay", purpose: PURPOSES.NEW_PAYMENT
+      });
+      if (kind !== "PER_PROPERTY" || mode !== "TEST" || adapter.credentialRef !== current.credential_ref ||
+          adapter.merchantRef !== current.merchant_ref) return unavailable();
+      await adapter.testConnection();
+      return res.json({ success: true, mode, provider: "razorpay", checkedAt: new Date().toISOString() });
+    }
     const { mode, keyId, keySecret } = req.validatedBody;
     assertModeAllowed(mode, keyId);
     await transientAdapter({ keyId, keySecret }).testConnection();
@@ -138,7 +164,22 @@ router.put("/", validateBody(gatewayConfigureSchema), async (req, res) => {
     const scope = getTenantRequestScope(req);
     const { provider, mode, keyId, keySecret, webhookSecret } = req.validatedBody;
     assertModeAllowed(mode, keyId);
+    if (webhookSecret === keySecret || webhookSecret === keyId) {
+      return res.status(400).json({ success: false, message: "Use a separate webhook secret." });
+    }
     const existing = await readInternalStatus(scope);
+    const switching = existing?.configured && existing.mode !== mode;
+    if (switching && mode !== "LIVE") {
+      return res.status(409).json({ success: false, message: "A live account cannot be replaced with test keys." });
+    }
+    if (mode === "LIVE") {
+      const settings = await fetchHotelOrderingSettings(scope.propertySlug, { supabaseClient: supabase });
+      if (settings.secureOnlinePaymentEnabled !== false || !req.validatedBody.confirmLive ||
+          existing?.resolution_mode !== "PER_PROPERTY" || existing.account_status !== "ACTIVE") {
+        return res.status(409).json({ success: false,
+          message: "Verify property routing, turn off Secure Online Payment and confirm the live account first." });
+      }
+    }
     const adapter = transientAdapter({
       keyId,
       keySecret,
@@ -148,7 +189,9 @@ router.put("/", validateBody(gatewayConfigureSchema), async (req, res) => {
     await adapter.testConnection();
 
     let continuityVerified = false;
-    if (existing?.configured && existing?.credential_ref) {
+    // TEST and LIVE have separate account rows. Only a rotation within the
+    // same environment may use an earlier order as proof of continuity.
+    if (!switching && existing?.configured && existing?.credential_ref) {
       const continuity = await withTenantTransaction(scope, async (client) => firstRow(await client.query(
         `select provider_order_id
            from public.payment_intents
@@ -179,8 +222,8 @@ router.put("/", validateBody(gatewayConfigureSchema), async (req, res) => {
       )`,
       [
         provider, mode, keyId, keySecret, webhookSecret, actorRef(req),
-        "TEST_CONNECTION_OK", continuityVerified,
-        existing?.credential_ref || null
+        mode + "_CONNECTION_OK", continuityVerified,
+        switching ? null : existing?.credential_ref || null
       ]
     ));
     const updated = await readInternalStatus(scope);

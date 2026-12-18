@@ -232,6 +232,10 @@ test("an unconfigured property fails closed when explicit-policy mode is enabled
       purpose: PURPOSES.NEW_PAYMENT,
       repository: new Repository({ policy: null })
     }), "PROPERTY_GATEWAY_POLICY_REQUIRED");
+    await expectCode(resolvePaymentGateway({
+      tenantId: TENANT_B, propertyId: 202, purpose: PURPOSES.NEW_PAYMENT,
+      repository: { getPropertyPolicy: async () => ({ resolution_mode: "LEGACY_GLOBAL", mode: null }) }
+    }), "PROPERTY_GATEWAY_POLICY_REQUIRED");
   } finally {
     env.perHotelPaymentGatewayRequireExplicitPolicy = false;
   }
@@ -451,7 +455,8 @@ test("hotel owner UI keeps credentials write-only and cutover explicit", () => {
   assert.doesNotMatch(html, /value="rzp_(?:test|live)_/);
   assert.match(script, /clearStaffGatewaySecretInputs/);
   assert.match(script, /payment-gateway\/resolution/);
-  assert.match(script, /mode: "TEST"/);
+  assert.match(script, /mode: gatewayEntryMode\(\)/);
+  assert.match(html, /id="staffGatewayLiveChoice" hidden/);
 });
 
 test("gateway RBAC is owner-only and excluded from platform/KDS boundaries", () => {
