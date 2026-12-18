@@ -382,6 +382,15 @@ test("gateway admin diagnostics expose only allowlisted markers and safe SQLSTAT
   );
 });
 
+test("gateway diagnostics separate authentication, access and provider downtime without leaking responses", () => {
+  for (const [providerStatus, code] of [[401, "GATEWAY_AUTH_REJECTED"], [403, "GATEWAY_ACCESS_DENIED"],
+    [429, "GATEWAY_RATE_LIMITED"], [502, "GATEWAY_PROVIDER_UNAVAILABLE"], [400, "PROVIDER_LOOKUP_FAILED"]]) {
+    const result = classifyGatewayAdminError({ code: "PROVIDER_LOOKUP_FAILED", providerStatus, message: "private" });
+    assert.equal(result.code, code);
+    assert.doesNotMatch(JSON.stringify(result), /private/);
+  }
+});
+
 test("hotel-facing route is write-only for secrets and ignores client credential selection", () => {
   const fs = require("node:fs");
   const route = fs.readFileSync(path.join(__dirname, "../routes/staff-payment-gateway.js"), "utf8");

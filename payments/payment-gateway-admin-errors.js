@@ -43,6 +43,30 @@ function classifyGatewayAdminError(error = {}) {
   const exactMessage = String(error.message || "");
   let code = "GATEWAY_OPERATION_FAILED";
 
+  // The owner may need to fix credentials or access restrictions. Never echo
+  // provider payloads or advise rotating keys for a temporary outage.
+  if (suppliedCode === "PROVIDER_LOOKUP_FAILED") {
+    switch (error.providerStatus) {
+      case 401:
+        return { status: 400, code: "GATEWAY_AUTH_REJECTED",
+          message: "Razorpay rejected authentication. Check the key pair and mode in the same merchant account." };
+      case 403:
+        return { status: 403, code: "GATEWAY_ACCESS_DENIED",
+          message: "Razorpay denied API access. Check account permissions and IP restrictions." };
+      case 429:
+        return { status: 429, code: "GATEWAY_RATE_LIMITED",
+          message: "Razorpay is limiting requests. Wait before trying again." };
+      default:
+        if (error.providerStatus >= 500) {
+          return { status: 503, code: "GATEWAY_PROVIDER_UNAVAILABLE",
+            message: "Razorpay is temporarily unavailable. Try again later." };
+        }
+    }
+  }
+  if (suppliedCode === "PROVIDER_TIMEOUT" || suppliedCode === "PROVIDER_NETWORK_ERROR") {
+    return { status: 503, code: suppliedCode, message: "Could not reach Razorpay. Try again later." };
+  }
+
   if (SAFE_GATEWAY_CODES.has(suppliedCode)) {
     code = suppliedCode;
   } else if (SAFE_GATEWAY_CODES.has(exactMessage)) {
@@ -66,7 +90,7 @@ function classifyGatewayAdminError(error = {}) {
 
   let message = "Payment gateway operation could not be completed";
   if (code === "PROVIDER_LOOKUP_FAILED") {
-    message = "Razorpay rejected the submitted TEST credential";
+    message = "Razorpay could not verify the account. Check the key pair, mode and API access.";
   } else if (code === "TASK5_DATABASE_PERMISSION_DENIED") {
     message = "Database gateway permissions rejected the operation";
   } else if (code.startsWith("TASK5_DATABASE_")) {

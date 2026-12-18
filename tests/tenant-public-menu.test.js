@@ -174,7 +174,8 @@ test("tenant public menu loads combo dependencies inside one scoped transaction"
       rows: [{
         payload: {
           hotel_slug: SCOPE.propertySlug,
-          combo_item_id: "combo-1"
+          combo_item_id: "combo-1",
+          end_date: "2001-01-01"
         }
       }]
     },
@@ -192,13 +193,20 @@ test("tenant public menu loads combo dependencies inside one scoped transaction"
     }
   ]);
 
-  await fetchTenantPublicMenuData(
+  const data = await fetchTenantPublicMenuData(
     SCOPE,
     SCOPE.propertySlug,
     { transactionRunner: fake.runner }
   );
 
   const queries = fake.calls.filter((call) => call.type === "query");
+  const combo = data.comboPresentationMap.get("combo-1");
+  assert.equal(combo.comboItems[0].name, "Child");
+  assert.equal(combo.endDate, "2001-01-01");
+  assert.deepEqual(buildPublicMenuPayload(data).menu, {});
+  assert.deepEqual(buildPublicMenuPayload(data).categories, []);
+  combo.endDate = "";
+  assert.equal(buildPublicMenuPayload(data).menu.combos[0].savings, 20);
   assert.equal(queries.length, 5);
   for (const query of queries.slice(2)) {
     assert.equal(query.params[0], SCOPE.tenantId);

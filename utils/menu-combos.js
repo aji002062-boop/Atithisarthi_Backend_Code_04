@@ -190,7 +190,11 @@ function buildMenuComboPresentationMap({
   }, new Map());
 
   return comboMenuItems.reduce((accumulator, comboMenuItem) => {
-    const comboLookupKey = getMenuComboLookupKey(comboMenuItem.hotel_slug, comboMenuItem.item_id);
+    const comboLookupKey = getMenuComboLookupKey(
+      // The tenant public menu projection omits hotel_slug. Its scope was
+      // already checked by the caller, and related rows are keyed by slug.
+      comboMenuItem.hotel_slug || normalizedHotelSlug, comboMenuItem.item_id
+    );
     const childItems = (comboChildRowsByKey.get(comboLookupKey) || []).map((comboChildRow) => {
       const childMenuItem = childMenuItemMap.get(
         getMenuComboLookupKey(comboChildRow.hotel_slug, comboChildRow.child_item_id)
