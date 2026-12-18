@@ -228,6 +228,22 @@ class PaymentIntentStore {
     if (error && String(error.code) !== "23505") throw error;
   }
 
+  async applyWebhookDecline(intent, paymentId) {
+    const current = await this.applyNonFinalState(intent, "failed", paymentId);
+    if (current.status !== "FAILED" || current.provider_payment_id !== paymentId ||
+        !current.business_order_id || !current.tenant_id || !current.property_id) return;
+    // Retry this step even when a previous attempt wrote the intent and
+    // stopped. Never demote a capture or reopen a settled/cancelled order.
+    const { error } = await this.db.from("orders").update({
+      status: "payment_failed", gateway_status: "failed", gateway_payment_id: paymentId
+    }).eq("id", current.business_order_id).eq("hotel_slug", current.hotel_slug)
+      .eq("tenant_id", current.tenant_id).eq("property_id", current.property_id)
+      .eq("payment_gateway", current.provider).eq("gateway_order_id", current.provider_order_id)
+      .eq("payment_status", "unpaid").eq("status", "payment_pending")
+      .is("payment_verified_at", null);
+    if (error) throw error;
+  }
+
   async applyNonFinalState(intent, providerStatus, providerPaymentId = null) {
     const status = String(providerStatus || "").toLowerCase() === "authorized" ? "AUTHORIZED" : "FAILED";
     // A late failed attempt cannot cancel a different authorization.

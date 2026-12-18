@@ -341,3 +341,41 @@ test("a notification ahead of the provider result remains retryable",async()=>{
   await expectCode(processInboxRecord({record,db:{},adapter,
     intentStore:{findForVerification:async()=>target}}),"PROVIDER_STATUS_PENDING");
 });
+
+test("a webhook alone records a verified decline but not one superseded by another attempt",async()=>{
+  const target=intent(), adapter=new MockRazorpayAdapter(), updates=[];
+  const record={provider:target.provider,merchant_ref:target.merchant_ref,event_type:"payment.failed",
+    payload:{payload:{payment:{entity:{id:"pay_declined",order_id:target.provider_order_id}}}}};
+  const run=()=>processInboxRecord({record,db:{},adapter,intentStore:{
+    findForVerification:async()=>target,applyWebhookDecline:async(row,id)=>updates.push([row.id,id])
+  }});
+  adapter.addPayment({id:"pay_declined",orderId:target.provider_order_id,amountMinor:14900,status:"failed"});
+  await run();
+  assert.deepEqual(updates,[[target.id,"pay_declined"]]);
+  for (const status of ["created","authorized","captured"]) {
+    adapter.addPayment({id:"pay_retry",orderId:target.provider_order_id,amountMinor:14900,status});
+    await run();
+  }
+  assert.equal(updates.length,1);
+});
+
+test("decline recovery is tenant-bound and cannot overwrite a concurrent settlement",async()=>{
+  const {PaymentIntentStore}=require("../payments/payment-intent-store");
+  const target=intent({tenant_id:"tenant-A",property_id:812,status:"FAILED",provider_payment_id:"pay_failed"});
+  const filters={},changes=[];
+  const db={from(table){
+    assert.equal(table,"orders");
+    return {update(data){changes.push(data);return this;},eq(k,v){filters[k]=v;return this;},
+      is(k,v){filters[k]=v;return {error:null};}};
+  }};
+  const store=new PaymentIntentStore(db);
+  store.applyNonFinalState=async()=>target;
+  await store.applyWebhookDecline(target,"pay_failed");
+  assert.deepEqual(changes,[{status:"payment_failed",gateway_status:"failed",gateway_payment_id:"pay_failed"}]);
+  assert.deepEqual(filters,{tenant_id:"tenant-A",property_id:812,hotel_slug:target.hotel_slug,id:target.business_order_id,
+    gateway_order_id:target.provider_order_id,payment_gateway:"razorpay",payment_status:"unpaid",status:"payment_pending",payment_verified_at:null});
+  await store.applyWebhookDecline(target,"other");
+  target.status="PAID";
+  await store.applyWebhookDecline(target,"pay_failed");
+  assert.equal(changes.length,1);
+});

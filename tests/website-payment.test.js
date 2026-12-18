@@ -169,6 +169,7 @@ function declineFixture(payments) {
     router:{post:(name,_,fn)=>{routes[name]=fn;}}, validateBody:()=>{}, paymentReconcileSchema:{},paymentFailureSchema:{},
     getPaymentLogMeta:()=>({}),getPaymentGatewayConfig:()=>({}),ensurePublicHotelAccess:async()=>true,
     PURPOSES:{RECONCILE:"reconcile"},resolvePaymentGateway:async()=>({adapter:{getOrderPayments:async()=>payments}}),
+    findFailedGatewayPayment:require("../payments/payment-domain").findFailedGatewayPayment,
     normalizeOptionalText:value=>value, paymentIntentStore:{findForVerification:async()=>intent,
       applyNonFinalState:async (row,status,id)=>{writes.push([status,id]);return {...row,status:"FAILED",provider_payment_id:id};}},
     markLinkedOrderPaymentFailed:async body=>{writes.push(body.gatewayPaymentId);return {updated:true,reason:"updated"};}

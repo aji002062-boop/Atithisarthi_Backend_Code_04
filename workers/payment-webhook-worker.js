@@ -5,6 +5,7 @@ const { env } = require("../config/env");
 const logger = require("../utils/logger");
 const { metrics } = require("../utils/operational-metrics");
 const { supabase } = require("../utils/supabase");
+const { findFailedGatewayPayment } = require("../payments/payment-domain");
 const { finalizeCapturedEvidence } = require("../payments/payment-finalizer");
 const { PaymentIntentStore } = require("../payments/payment-intent-store");
 const { WebhookInboxStore } = require("../payments/webhook-inbox-store");
@@ -137,7 +138,18 @@ async function processInboxRecord({
       evidence.currency !== intent.currency) {
     throw Object.assign(new Error("Provider evidence binding failed"), { code: "PROVIDER_BINDING_MISMATCH" });
   }
-  if (["authorized", "failed"].includes(evidence.status)) {
+  if (evidence.status === "failed") {
+    // One failed attempt may be followed by a different authorized or
+    // captured payment on the same order. Check the whole bound order.
+    if (["CREATED", "PENDING", "AUTHORIZED", "FAILED"].includes(intent.status)) {
+      const attempts = await effectiveAdapter.getOrderPayments(gatewayOrderId);
+      if (!attempts.some(item => item?.id === paymentId)) {
+        throw Object.assign(new Error("Payment list is pending"), { code: "PROVIDER_STATUS_PENDING" });
+      }
+      const failure = findFailedGatewayPayment(attempts, intent);
+      if (failure) await intents.applyWebhookDecline(intent, failure.id);
+    }
+  } else if (evidence.status === "authorized") {
     await intents.applyNonFinalState(intent, evidence.status, paymentId);
   } else if (evidence.status === "created") {
     throw Object.assign(new Error("Payment status is pending"), { code: "PROVIDER_STATUS_PENDING" });

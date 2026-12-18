@@ -22,6 +22,7 @@ const {
 const {
   PaymentIntegrityError,
   digestJson,
+  findFailedGatewayPayment,
   parseIdempotencyKey
 } = require("../payments/payment-domain");
 const { PaymentIntentStore, isMissingTask2ASchema } = require("../payments/payment-intent-store");
@@ -752,22 +753,6 @@ function findCapturedGatewayPayment(payments = []) {
       String(payment.status || "").trim().toLowerCase() === "captured"
     )
   )) || null;
-}
-
-function findFailedGatewayPayment(payments, intent) {
-  // An older failure can coexist with a newer, still processing attempt.
-  if (!payments.length || !["CREATED", "PENDING", "AUTHORIZED", "FAILED"].includes(intent.status)) return null;
-  if (!payments.every(payment =>
-    payment?.status === "failed" && payment.captured !== true &&
-    typeof payment.id === "string" && payment.id.trim() &&
-    payment.order_id === intent.provider_order_id &&
-    Number.isSafeInteger(payment.amount) && payment.amount === Number(intent.expected_amount_minor) &&
-    payment.currency === intent.currency
-  )) return null;
-  if (intent.status === "AUTHORIZED" || intent.status === "FAILED") {
-    return payments.find(payment => payment.id === intent.provider_payment_id) || null;
-  }
-  return payments[0];
 }
 
 function getGatewayPaymentFailureReason(payment = {}) {

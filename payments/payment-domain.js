@@ -98,6 +98,22 @@ function validateCapturedEvidence({ intent, evidence }) {
   return { idempotent: false };
 }
 
+function findFailedGatewayPayment(payments, intent) {
+  // An older failure can coexist with a newer, still processing attempt.
+  if (!payments.length || !["CREATED", "PENDING", "AUTHORIZED", "FAILED"].includes(intent.status)) return null;
+  if (!payments.every(payment =>
+    payment?.status === "failed" && payment.captured !== true &&
+    typeof payment.id === "string" && payment.id.trim() &&
+    payment.order_id === intent.provider_order_id &&
+    Number.isSafeInteger(payment.amount) && payment.amount === Number(intent.expected_amount_minor) &&
+    payment.currency === intent.currency
+  )) return null;
+  if (intent.status === "AUTHORIZED" || intent.status === "FAILED") {
+    return payments.find(payment => payment.id === intent.provider_payment_id) || null;
+  }
+  return payments[0];
+}
+
 function nextProviderState(currentState, providerStatus) {
   const current = String(currentState || PAYMENT_STATES.CREATED).toUpperCase();
   const event = normalizeStatus(providerStatus);
@@ -119,6 +135,7 @@ module.exports = {
   PAYMENT_STATES,
   PaymentIntegrityError,
   digestJson,
+  findFailedGatewayPayment,
   nextProviderState,
   normalizeCurrency,
   parseIdempotencyKey,
