@@ -276,6 +276,7 @@ const STAFF_BUSINESS_REPORT_CUSTOMER_LIMIT = 10;
 const STAFF_BUSINESS_REPORT_STAFF_LIMIT = 10;
 const STAFF_BUSINESS_REPORT_TABLE_LIMIT = 10;
 const STAFF_BUSINESS_REPORT_MAX_ROOM_BOOKINGS = 5000;
+const { gatewayControlsOrder, appliedOrderTotals, foodSalesRows } = require("../utils/gateway-order");
 const STAFF_ORDER_STATUSES = ["new", "confirmed", "preparing", "completed", "cancelled"];
 const STAFF_ACTIVE_TABLE_ORDER_STATUSES = ["new", "confirmed", "preparing"];
 const STAFF_KDS_STATUSES = [
@@ -1565,7 +1566,7 @@ async function fetchStaffOrdersForReports({ hotelSlug, startDate }) {
   while (true) {
     let query = supabase
       .from("orders")
-      .select("id, status, order_type, table_number, order_source, payment_status, billing_status, items, totals, created_at")
+      .select("id, status, order_type, table_number, order_source, payment_status, payment_verified_at, billing_status, items, totals, created_at")
       .eq("hotel_slug", hotelSlug)
       .order("created_at", { ascending: false })
       .order("id", { ascending: false })
@@ -1580,7 +1581,7 @@ async function fetchStaffOrdersForReports({ hotelSlug, startDate }) {
     if (error) throw error;
 
     const batch = Array.isArray(data) ? data : [];
-    orders.push(...batch);
+    orders.push(...foodSalesRows(batch));
 
     if (batch.length < STAFF_REPORT_BATCH_SIZE) {
       break;
@@ -1599,7 +1600,7 @@ async function fetchStaffOrdersForBusinessReport({ hotelSlug, period }) {
   while (orders.length < STAFF_BUSINESS_REPORT_MAX_ORDERS) {
     let query = supabase
       .from("orders")
-      .select("id,hotel_slug,hotel_name,order_type,table_number,order_source,status,payment_method,payment_status,billing_status,items,totals,note,created_at,customer_name,customer_phone,created_by_staff_id")
+      .select("id,hotel_slug,hotel_name,order_type,table_number,order_source,status,payment_method,payment_status,payment_verified_at,billing_status,items,totals,note,created_at,customer_name,customer_phone,created_by_staff_id")
       .eq("hotel_slug", hotelSlug)
       .order("created_at", { ascending: false })
       .order("id", { ascending: false })
@@ -1618,7 +1619,7 @@ async function fetchStaffOrdersForBusinessReport({ hotelSlug, period }) {
     if (error) throw error;
 
     const batch = Array.isArray(data) ? data : [];
-    orders.push(...batch);
+    orders.push(...foodSalesRows(batch));
 
     if (batch.length < STAFF_REPORT_BATCH_SIZE) {
       break;
@@ -2715,7 +2716,7 @@ function buildStaffOrderResponse(
     items: includeFinancials ? items : stripStaffOrderItemFinancials(items),
     totals:
       includeFinancials && order.totals && typeof order.totals === "object" && !Array.isArray(order.totals)
-        ? order.totals
+        ? appliedOrderTotals(order.totals)
         : {},
     rounds: rounds.map((round) => mapStaffOrderRound(round, { includeFinancials })),
     routeTransfer: includeFinancials ? buildStaffRouteTransferResponse(order) : {},
@@ -2842,6 +2843,7 @@ function buildStaffKdsOrderResponse(
 }
 
 function buildStaffKdsRoundTickets(order = {}, staffById = new Map(), options = {}) {
+  if (gatewayControlsOrder(order)) return [];
   const baseOrder = buildStaffKdsOrderResponse(order, staffById, options);
   const rounds = Array.isArray(order._orderRounds) ? order._orderRounds : [];
   if (!rounds.length) return [baseOrder];
@@ -3512,6 +3514,7 @@ async function readKitchenTickets(req, {hotelSlug, limit, includeCancelled, incl
       .from("orders")
       .select(STAFF_KDS_ORDER_FIELDS + ",payment_status,billing_status")
       .eq("hotel_slug", hotelSlug)
+      .neq("status", "payment_pending").neq("status", "payment_failed")
       .order("created_at", { ascending: false })
       .limit(limit);
 
@@ -3684,6 +3687,7 @@ router.patch(
       if (!currentResult.data) {
         return res.status(404).json({ success: false, message: "Order not found for this hotel" });
       }
+      if (gatewayControlsOrder(currentResult.data)) return gatewayOrderConflict(res);
       const currentVersion = Math.max(1, Number(currentResult.data.order_version || 1));
       const currentStatus = getEffectiveKitchenStatus(currentResult.data);
       if (currentVersion !== expectedVersion) {
@@ -3713,6 +3717,7 @@ router.patch(
         .eq("id", orderId)
         .eq("hotel_slug", hotelSlug)
         .eq("order_version", currentVersion)
+        .eq("status", currentResult.data.status)
         .select("*")
         .maybeSingle();
 
@@ -5419,6 +5424,7 @@ router.patch("/orders/:id/status", requireStaffAuth, requireStaffFoodModule, asy
     const { data, error } = await databaseClient
       .from("orders")
       .update(lifecycleUpdate)
+      .neq("status", "payment_pending").neq("status", "payment_failed")
       .eq("id", orderId)
       .eq("hotel_slug", hotelSlug)
       .select()
@@ -5457,15 +5463,20 @@ router.patch("/orders/:id/status", requireStaffAuth, requireStaffFoodModule, asy
 });
 
 // A delegated restaurant cashier may not settle a room folio from POS.
+function gatewayOrderConflict(res) {
+  return res.status(409).json({success:false,code:"GATEWAY_ORDER_LOCKED",
+    message:"Online payment has not cleared. Check the payment status before processing this order."});
+}
+
 async function requireStandaloneFoodCharge(req,res,next) {
-  if (req.staffRole === "owner") return next();
   try {
     const {data,error}=await supabase.from("orders")
-      .select("room_service_charge_to_room").eq("hotel_slug",req.staffHotelSlug)
+      .select("status,room_service_charge_to_room").eq("hotel_slug",req.staffHotelSlug)
       .eq("id",req.params.id).maybeSingle();
     if(error) throw error;
     if(!data) return res.status(404).json({success:false,message:"Order not found."});
-    if(data.room_service_charge_to_room) return res.status(403).json({success:false,message:"Settle this order at room checkout."});
+    if (gatewayControlsOrder(data)) return gatewayOrderConflict(res);
+    if(req.staffRole !== "owner" && data.room_service_charge_to_room) return res.status(403).json({success:false,message:"Settle this order at room checkout."});
     return next();
   } catch {
     return res.status(503).json({success:false,message:"Unable to verify food billing scope."});

@@ -84,6 +84,7 @@ function scopedOrdersSql({kitchen, activeOnly, rangeStart}) {
     WITH recent AS MATERIALIZED (
       SELECT ${fields} FROM public.orders
       WHERE tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3
+        ${kitchen ? "AND status NOT IN ('payment_pending', 'payment_failed')" : ""}
         ${rangeStart ? "AND created_at >= $5::timestamptz" : ""}
       ORDER BY created_at DESC LIMIT $4
     ), batches AS (

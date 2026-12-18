@@ -10,6 +10,7 @@ const FOOD_BILL_SCHEMA_TABLES = Object.freeze([
   "food_order_bill_snapshots",
   "food_order_bill_audit"
 ]);
+const { gatewayControlsOrder, appliedOrderTotals } = require("./gateway-order");
 const NON_BILLABLE_ORDER_STATUSES = Object.freeze(["cancelled", "payment_failed"]);
 
 const DEFAULT_LABELS = Object.freeze({
@@ -948,7 +949,7 @@ async function fetchOrderSource({ supabaseClient, hotelSlug, orderId }) {
     .eq("hotel_slug", hotelSlug)
     .maybeSingle();
   if (error) throw error;
-  if (!order) return null;
+  if (!order || gatewayControlsOrder(order)) return null;
 
   let relatedOrders = [];
   if (!order.parent_order_id) {
@@ -973,7 +974,7 @@ async function fetchOrderSource({ supabaseClient, hotelSlug, orderId }) {
     getOrderCreatedByStaffMap(supabaseClient, [order, ...relatedOrders]),
     fetchRoomTransfer(supabaseClient, order)
   ]);
-  return { order, relatedOrders, format, staffMap, roomTransfer };
+  return { order: { ...order, totals: appliedOrderTotals(order.totals) }, relatedOrders, format, staffMap, roomTransfer };
 }
 
 function buildRelatedOrders(orders = []) {
@@ -1251,6 +1252,7 @@ async function getLatestFoodBillPreview({
     .from("orders")
     .select("id")
     .eq("hotel_slug", hotelSlug)
+    .neq("status", "payment_pending").neq("status", "payment_failed")
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();

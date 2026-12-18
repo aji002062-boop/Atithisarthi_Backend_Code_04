@@ -1,4 +1,5 @@
 const express = require("express");
+const { appliedOrderTotals } = require("../utils/gateway-order");
 const { buildExactOrderFinancialSnapshot } = require("../utils/exact-money");
 const { env } = require("../config/env");
 const { supabase } = require("../utils/supabase");
@@ -570,7 +571,7 @@ function getGatewayPaymentMethodLabel(paymentMethod = "") {
 }
 
 function buildPendingGatewayOrderTotals(totals = {}) {
-  return {
+  return appliedOrderTotals({
     ...(totals.gstPrecision === 2 ? { gstPrecision: 2 } : {}),
     subtotal: totals.subtotal || 0,
     gst: totals.gst || 0,
@@ -582,7 +583,7 @@ function buildPendingGatewayOrderTotals(totals = {}) {
     gpayDiscount: totals.gpayDiscount || 0,
     gpayFinalTotal: totals.gpayFinalTotal || 0,
     gatewayAmount: totals.gatewayAmount || totals.normalTotal || 0
-  };
+  });
 }
 
 function getSafePaymentMetadata(value) {
