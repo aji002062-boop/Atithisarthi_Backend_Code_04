@@ -19,6 +19,11 @@ test("release commands bind to a property, forbid public overrides and reject am
     sections:{order,...Object.fromEntries(order.map(k=>[k,true]))}};
   const setup={propertyId:"1",action:"website",site};
   assert(check(setup));
+  assert(check({propertyId:"1",action:"restore"}));
+  const styled=options=>check({...setup,site:{...site,options}});
+  assert(styled({"buttons.preset":"crisp","layout.containerPreset":"wide","content.navLabels.rooms":"Suites","aiAssistant.enabled":false}));
+  assert(!styled({"payment.deliveryCharge":"500"}));
+  assert(!styled({"radius.small":"12px;background:url(any)"}));
   assert(!check({...setup,productionActivation:true}));
   assert(!check({action:"publish"}));
   assert(!check({action:"promotions",allow:"true",propertyId:"1"}));

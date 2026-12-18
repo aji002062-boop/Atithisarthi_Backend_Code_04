@@ -11,7 +11,68 @@ const tenant = z.object({ tenantId: uuid }).strict();
 const sectionIds = ["about","menu","rooms","reservation","events","gallery","testimonials","contact"];
 const colorIds = ["primary","primaryLight","primaryDark","background","backgroundAlt","text","textMuted"];
 const copy = z.string().trim().max(160).regex(/^[^<>\u0000-\u001f\u007f]*$/);
+const label = max => z.string().trim().max(max).regex(/^[^<>\u0000-\u001f\u007f]*$/);
+const hex = z.string().regex(/^#[0-9a-f]{6}$/i);
+const radius = z.string().regex(/^\d{1,2}px$/);
+const appearance = z.object({
+  "typography.preset":z.enum(["default","system"]),
+  "layout.containerPreset":z.enum(["default","compact","wide"]),
+  "buttons.preset":z.enum(["default","solid","crisp"]),
+  "radius.base":radius,
+  "radius.small":radius,
+  "loadingScreen.logoPrimaryText":label(40),
+  "loadingScreen.logoSecondaryText":label(80),
+  "loadingScreen.tagline":label(160),
+  "loadingScreen.backgroundColor":hex,
+  "loadingScreen.accentColor":hex,
+  "loadingScreen.textColor":hex,
+  "aiAssistant.enabled":z.boolean(),
+  "aiAssistant.title":label(160),
+  "aiAssistant.intro":label(320),
+  "aiAssistant.tone":z.enum(["default","friendly","formal"]),
+  "aiAssistant.examplePrompt":label(160),
+  "content.navLabels.about":label(80),
+  "content.navLabels.menu":label(80),
+  "content.navLabels.rooms":label(80),
+  "content.navLabels.gallery":label(80),
+  "content.navLabels.events":label(80),
+  "content.navLabels.testimonials":label(80),
+  "content.navLabels.contact":label(80),
+  "content.navLabels.reservation":label(80),
+  "content.menuCategories.starters":label(80),
+  "content.menuCategories.mains":label(80),
+  "content.menuCategories.desserts":label(80),
+  "content.menuCategories.drinks":label(80),
+  "content.menuSection.eyebrow":label(320),
+  "content.menuSection.title":label(320),
+  "content.menuSection.subtitle":label(320),
+  "content.menuSection.fullEyebrow":label(320),
+  "content.menuSection.fullTitle":label(320),
+  "content.menuSection.fullSubtitle":label(320),
+  "content.menuSection.viewFullMenu":label(320),
+  "content.ctaLabels.heroPrimary":label(160),
+  "content.ctaLabels.heroReservation":label(160),
+  "content.ctaLabels.aboutReservation":label(160),
+  "content.ctaLabels.cartButton":label(160),
+  "content.ctaLabels.menuScrollHint":label(160),
+  "content.ctaLabels.loadMore":label(160),
+  "content.ctaLabels.loadMoreHint":label(160),
+  "content.footerLabels.exploreHeading":label(160),
+  "content.footerLabels.about":label(160),
+  "content.footerLabels.menu":label(160),
+  "content.footerLabels.gallery":label(160),
+  "content.footerLabels.events":label(160),
+  "content.footerLabels.reviews":label(160),
+  "content.footerLabels.reservationsHeading":label(160),
+  "content.footerLabels.bookTable":label(160),
+  "content.footerLabels.privateDining":label(160),
+  "content.footerLabels.contact":label(160),
+  "content.footerLabels.openingHoursHeading":label(160),
+  "content.footerLabels.findUsHeading":label(160),
+  "content.footerLabels.copyrightSuffix":label(160)
+}).partial().strict();
 const website = z.object({
+  options:appearance.optional(),
   brand:copy, tagline:copy, headline:copy, layout:z.enum(["default","split","stacked"]),
   colors:z.object(Object.fromEntries(colorIds.map(k=>[k,z.string().regex(/^#[0-9a-f]{6}$/i).optional()]))).strict(),
   sections:z.object({...Object.fromEntries(sectionIds.map(k=>[k,z.boolean()])),
@@ -21,7 +82,7 @@ const website = z.object({
 const release = z.discriminatedUnion("action", [
   z.object({action:z.literal("website"), propertyId:id, site:website}).strict(),
   z.object({action:z.literal("promotions"), propertyId:id, allow:z.boolean()}).strict(),
-  ...["review","withdraw","publish"].map(action=>z.object({action:z.literal(action),propertyId:id}).strict())
+  ...["review","withdraw","publish","restore"].map(action=>z.object({action:z.literal(action),propertyId:id}).strict())
 ]);
 const privateOperations = z.object({
   propertyId: id, etag: z.string().regex(/^[a-f0-9]{64}$/),
