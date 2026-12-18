@@ -164,10 +164,11 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
     await reauthenticate(req, input.password);
     const secret = String(credentialSecret() || "");
     if (secret.length < 32) throw task8Error("TASK8_CREDENTIAL_BINDING_UNAVAILABLE", 503);
-    const credentialDigest = crypto.createHmac("sha256", secret).update(JSON.stringify(["task8-owner-v1", input.tenantId, input.propertyId, input.displayName, input.newPin])).digest("hex");
+    const credentialDigest = crypto.createHmac("sha256", secret).update(JSON.stringify(["owner-setup-v2", input.tenantId, input.propertyId, input.displayName, input.idempotencyKey])).digest("hex");
     const payload = { tenantId: input.tenantId, propertyId: input.propertyId, displayName: input.displayName, credentialDigest };
     const proof = await store.stepup(req, { operation: "owner.register", payload });
-    const bcryptHash = await hash(input.newPin, 12);
+    // No default login PIN exists. Only the verified owner can set it via the one-time flow.
+    const bcryptHash = await hash("disabled:" + crypto.randomBytes(32).toString("base64url"), 12);
     return res.json({ success: true, data: await store.registerOwner(req, { ...payload, bcryptHash, idempotencyKey: input.idempotencyKey, stepupToken: proof.token }) });
   }));
   return router;

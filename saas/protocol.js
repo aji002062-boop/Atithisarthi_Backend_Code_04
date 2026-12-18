@@ -93,6 +93,7 @@ const release = z.discriminatedUnion("action", [
 ]);
 const privateOperations = z.object({
   propertyId: id, etag: z.string().regex(/^[a-f0-9]{64}$/),
+  client: z.object({propertySlug: z.string().min(1).max(120), verified:z.literal(true)}).strict().optional(),
   settings: z.object({
     roomBooking: z.boolean(), staffOrdering: z.boolean(), roomService: z.boolean(),
     combinedBilling: z.boolean(), foodReports: z.boolean(), roomReports: z.boolean(),
@@ -155,7 +156,7 @@ function parseCommand(input, { stepup = false } = {}) {
 }
 
 const ownerSchema = z.object({ tenantId: uuid, propertyId: id, displayName: word,
-  newPin: z.string().regex(/^[0-9]{6,12}$/), password: z.string().min(8).max(256), idempotencyKey: key }).strict();
+  password: z.string().min(8).max(256), idempotencyKey: key }).strict();
 
 const recoverySchema = z.object({tenantId:uuid,propertyId:id,password:z.string().min(8).max(256),identityChecked:z.literal(true)}).strict();
 

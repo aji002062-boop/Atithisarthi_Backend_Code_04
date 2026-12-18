@@ -201,3 +201,37 @@ test("assisted recovery binds step-up to property and digest, fails closed witho
   assert(!JSON.stringify(received).includes(input.password));assert(!JSON.stringify(received).includes(result.body.data.code));
   deps.compare=async()=>false;assert.equal((await send(input)).status,401);
 });
+
+test("administrator creates only a disabled owner identity and never supplies a login PIN",async()=>{
+  const passwords=[],digests=[];
+  const deps=dependencies({credentialSecret:()=>"s".repeat(36),hash:async value=>{
+    passwords.push(value);return "test-bcrypt";
+  }});
+  deps.store.registerOwner=async(_,v)=>{digests.push(v.credentialDigest);return {ownerId:"19",loginAvailable:false};};
+  const body={tenantId,propertyId:"10",displayName:"Test owner",password:"administrator fixture",idempotencyKey:"owner-create-001"};
+  const send=data=>request(createSaasRouter(deps),{method:"POST",url:"/owners",body:data});
+  for(const newPin of ["111111","710629"]) assert.equal((await send({...body,newPin})).status,400);
+  for(let i=0;i<2;i++){
+    const response=await send(body);
+    assert.equal(response.status,200);
+    assert.equal(response.body.data.loginAvailable,false);
+    assert.doesNotMatch(JSON.stringify(response.body),/disabled:|bcrypt|password/);
+  }
+  assert.equal(passwords.length,2);
+  assert.match(passwords[0],/^disabled:[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(passwords[0],passwords[1]);
+  assert.equal(digests[0],digests[1]);
+  deps.compare=async()=>false;
+  assert.equal((await send(body)).status,401);
+  assert.equal(passwords.length,2);
+});
+test("private admission requires a distinct explicit approval in a private lifecycle transition",()=>{
+  const settings=Object.fromEntries(["roomBooking","staffOrdering","roomService","combinedBilling","roomReports","foodReports","combinedReports"].map(k=>[k,true]));
+  const request=(client,state="approved_for_test")=>parseCommand({operation:"lifecycle.transition",idempotencyKey:"client-001",
+    payload:{tenantId,state,revision:1,reason:"verified property access",operations:{propertyId:"1",etag:"d".repeat(64),settings,client}}});
+  const review={propertySlug:"qa-example",verified:true};
+  assert.deepEqual(request(review).payload.operations.client,review);
+  for(const invalid of [null,{},false,{...review,verified:false},{...review,public:true}])assert.throws(()=>request(invalid));
+  assert.throws(()=>request(review,"active"));
+  assert.throws(()=>request(review,"suspended"));
+});
