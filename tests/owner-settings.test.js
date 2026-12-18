@@ -100,3 +100,110 @@ test("HTTP settings and sessions deny stale, foreign, over-posted and non-owner 
   property=2;assert.equal(await call("/settings",undefined,"GET"),403);property=1;role="staff";
   assert.equal(await call("/sessions",undefined,"GET"),403);assert.equal(await call("/pin",{},"POST"),403);
 });
+
+async function ownerSessionApp(t){
+  const express=require("express"),app=express(),tenantId=randomUUID();
+  const sid=randomUUID(),lost=randomUUID(),other=randomUUID(),ended=randomUUID();
+  const options={allowed:true,managed:false,reason:"unmanaged",slug:"hotel-sai-raj",property:"1",role:"owner"};
+  const state={calls:[],audit:[],active:new Set([sid,lost,other])};
+  function auth(req,res,next){
+    attachTenantRequestContext(req,{tenantId,propertyId:options.property,propertySlug:options.slug,source:"staff_jwt_hotel"});
+    req.staffRole=options.role;req.staffHotelSlug=options.slug;
+    req.staffPlan={allowed:options.allowed,managed:options.managed,reason:options.reason};
+    req.authSession={session_id:sid,version:3};
+    req.authPrincipal={principal_id:"17",role:options.role,principal_type:"hotel_staff",tenant_id:options.tenant||tenantId,
+      property_id:options.property,hotel_slug:options.slug};
+    next();
+  }
+  const transaction=(scope,work)=>work({query:async(sql,args)=>{
+    assert.equal(scope.tenantId,tenantId);
+    if(sql.includes("task4_record_auth_security_event")){
+      state.audit.push(args);
+      return {rows:[]};
+    }
+    assert.match(sql,/saas_control\.owner_sessions/);
+    assert.deepEqual(args.slice(0,3),[sid,3,"17"]);
+    const [, , ,action,target]=args;
+    state.calls.push([action,target]);
+    if(options.stale)throw Object.assign(new Error("stale"),{code:"P0001"});
+    if(action==="list")return {rows:[{result:[sid,lost,other,ended].map(id=>({
+      active:state.active.has(id),current:id===sid,id,started:"2026-12-10",lastSeen:"2026-12-11",extra:"private"
+    }))}]};
+    if(action==="all"){state.active.clear();return {rows:[{result:true}]};}
+    assert.equal(action,"revoke");
+    return {rows:[{result:!options.race&&state.active.delete(target)}]};
+  }});
+  app.use(express.json(),buildOwnerRouter({auth,transaction}));
+  const server=app.listen(0,"127.0.0.1");
+  t.after(()=>server.close());
+  await require("node:events").once(server,"listening");
+  async function call(body,path="/sessions",method=body?"POST":"GET"){
+    const r=await fetch("http://127.0.0.1:"+server.address().port+path,{
+      method,headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    return {status:r.status,headers:r.headers,data:await r.json()};
+  }
+  return {call,options,state,sid,lost,other,ended,tenantId};
+}
+
+test("Sai Raj shows only live owner sessions and audits just the selected logout",async t=>{
+  const {call,state,sid,lost,other,tenantId}=await ownerSessionApp(t);
+  const list=await call();
+  assert.equal(list.status,200);
+  assert.match(list.headers.get("cache-control"),/no-store/);
+  assert.equal(list.data.sessionsOnly,true);
+  assert.equal(list.data.sessions.length,3);
+  assert.deepEqual(Object.keys(list.data.sessions[0]).sort(),["active","current","lastSeen","started"]);
+  assert.equal(list.data.sessions[1].id,lost);
+  assert(!JSON.stringify(list.data).includes("private"));
+  const result=await call({action:"revoke",id:lost});
+  assert.equal(result.status,200);
+  assert.equal(result.headers.get("set-cookie"),null);
+  assert.deepEqual(state.active,new Set([sid,other]));
+  assert.deepEqual(state.audit,[["session_revoke","17",lost,tenantId,"1",JSON.stringify({method:"revoke"})]]);
+  assert.equal((await call({action:"revoke",id:lost})).status,404);
+  assert.equal(state.audit.length,1);
+  assert.equal((await call()).data.sessions.length,2);
+});
+
+test("legacy access excludes logout-all, PIN, settings and forged or stale session targets",async t=>{
+  const {call,state,sid,lost,ended,options}=await ownerSessionApp(t);
+  assert.equal((await call({action:"all"})).status,403);
+  assert.equal((await call({},"/pin")).status,403);
+  assert.equal((await call(undefined,"/settings")).status,403);
+  assert.equal((await call({},"/settings","PATCH")).status,403);
+  for(const body of [{action:"revoke",id:lost,tenantId:randomUUID()},{action:"revoke"},{action:"revoke",id:"x"}])
+    assert.equal((await call(body)).status,400);
+  assert.deepEqual(state.calls,[]);
+  for(const id of [sid,ended,randomUUID()])assert.equal((await call({action:"revoke",id})).status,404);
+  assert(state.calls.every(([action])=>action==="list"));
+  options.race=true;
+  assert.equal((await call({action:"revoke",id:lost})).status,404);
+  options.stale=true;
+  assert.equal((await call()).status,403);
+  assert.equal((await call({action:"revoke",id:lost})).status,403);
+  assert.equal(state.active.size,3);
+  assert.deepEqual(state.audit,[]);
+});
+
+test("owner endpoint fails closed for staff, denied plans, unknown legacy sites and mismatched scope",async t=>{
+  const {call,state,options,lost}=await ownerSessionApp(t);
+  const valid={...options};
+  for(const changed of [{role:"staff"},{role:"manager"},{role:"kitchen"},{tenant:randomUUID()},
+    {slug:"another-hotel"},{property:"2"},{allowed:false},{managed:undefined},{reason:"tenant_restricted"}]){
+    Object.assign(options,valid,{tenant:undefined},changed);
+    assert.equal((await call(undefined,"/sessions?hotel=hotel-sai-raj")).status,403);
+    assert.equal((await call({action:"revoke",id:lost})).status,403);
+  }
+  assert.equal(state.calls.length,0);
+  assert.equal(state.active.size,3);
+});
+
+test("managed owners keep history and existing security actions",async t=>{
+  const {call,state,options}=await ownerSessionApp(t);
+  Object.assign(options,{managed:true,reason:"entitled",slug:"managed-demo",property:"2"});
+  const list=await call();
+  assert.equal(list.data.sessions.length,4);
+  assert.equal(list.data.sessionsOnly,undefined);
+  assert.equal((await call({action:"all"})).status,200);
+  assert.equal(state.active.size,0);
+});

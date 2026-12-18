@@ -76,29 +76,53 @@ function buildOwnerRouter({auth=requireStaffAuth,transaction=withTenantTransacti
   router.use(auth,run(async(req,res,next)=>{
     const p=req.authPrincipal,session=req.authSession;
     if(req.staffRole!=="owner"||p?.role!=="owner"||p.principal_type!=="hotel_staff"||
-      !session?.session_id||!req.staffPlan?.allowed||!req.staffPlan.managed)fail(403,"An authorized owner is required.");
+      !session?.session_id||req.staffPlan?.allowed!==true)fail(403,"An authorized owner is required.");
     const scope=getTenantRequestScope(req);
     if(p.tenant_id!==scope.tenantId||String(p.property_id)!==scope.propertyId||
       p.hotel_slug!==scope.propertySlug||req.staffHotelSlug!==p.hotel_slug)fail(403,"Property access denied.");
-    req.ownerScope={...scope,actor:p.principal_id,sid:session.session_id,version:session.version};
+    // Only this pre-onboarding property has been approved for session self-service.
+    // Both identifiers are from the authenticated scope, never a URL or request body.
+    const legacySessionsOnly=req.staffPlan.managed===false && req.staffPlan.reason==="unmanaged" &&
+      scope.propertyId==="1" && scope.propertySlug==="hotel-sai-raj";
+    if(req.staffPlan.managed!==true&&!legacySessionsOnly)fail(403,"An authorized owner is required.");
+    req.ownerScope={...scope,actor:p.principal_id,sid:session.session_id,version:session.version,legacySessionsOnly};
     next();
   }));
   router.get("/sessions",run(async(req,res)=>{
     const scope=req.ownerScope;
     const list=await transaction(scope,c=>sessions(c,scope,"list"),{readOnly:true});
+    if(scope.legacySessionsOnly){
+      // Expose only ongoing sign-ins. The current session uses the normal logout endpoint.
+      const active=list.filter(row=>row.active===true).map(({current,id,started,lastSeen})=>
+        ({current,started,lastSeen,active:true,...(current?{}:{id})}));
+      return res.json({success:true,sessions:active,sessionsOnly:true});
+    }
     res.json({success:true,sessions:list});
   }));
   router.post("/sessions",run(async(req,res)=>{
     const input=revoke.safeParse(req.body);
     if(!input.success)fail(400,"Select an active device.");
     const {action,id}=input.data,scope=req.ownerScope;
+    if(scope.legacySessionsOnly&&action!=="revoke")fail(403,"Select one other session.");
     await transaction(scope,async c=>{
-      if(!await sessions(c,scope,action,id))fail(404,"Session unavailable.");
-      await audit(c,scope,"session_revoke",action);
+      if(scope.legacySessionsOnly){
+        // Reject stale, current and foreign targets uniformly. The update RPC
+        // independently enforces actor, property and target on the write.
+        const active=await sessions(c,scope,"list");
+        if(!active.some(row=>row.active===true&&row.current===false&&row.id===id))
+          fail(404,"Session unavailable.");
+      }
+      if(await sessions(c,scope,action,id)!==true)fail(404,"Session unavailable.");
+      await audit(c,scope.legacySessionsOnly?{...scope,sid:id}:scope,"session_revoke",action);
     });
     if(action==="all")clearRefreshCookie(res,PRINCIPAL_HOTEL_STAFF);
     res.json({success:true});
   }));
+  // Keep every other owner route, including future ones, managed-only.
+  router.use((req,res,next)=>{
+    if(req.staffPlan.managed!==true)fail(403,"An authorized owner is required.");
+    next();
+  });
   router.post("/pin",rateLimit({...limit,keyGenerator:req=>"owner:"+req.ownerScope.actor}),run(async(req,res)=>{
     const input=change.safeParse(req.body);
     if(!input.success)fail(400,retry);
