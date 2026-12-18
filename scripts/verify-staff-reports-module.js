@@ -113,12 +113,12 @@ function main() {
     failures,
     checks: [
       {
-        label: "reports is manager-only view",
+        label: "manager views include reports",
         pattern: /const\s+STAFF_MANAGER_VIEWS\s*=\s*\[[\s\S]*"reports"[\s\S]*\];/m
       },
       {
-        label: "basic staff views do not include reports",
-        pattern: /const\s+STAFF_BASIC_VIEWS\s*=\s*\[(?:(?!"reports")[\s\S])*?\];/m
+        label: "job-based report access requires reports permission",
+        pattern: /can\("reports"\)\s*&&\s*"reports"/m
       },
       {
         label: "reports API loader exists",
@@ -147,6 +147,27 @@ function main() {
     ]
   });
 
+  // Check the actual view selection, including the subscription gate.
+  const ui = {
+    STAFF_OWNER_VIEWS: ["reports"], isStaffOwnerSession: staff => staff.role === "owner",
+    isStaffKdsDisplayMode: () => false, getStaffFeatureConfig: () => ({}),
+    canStaffUseFeature: (feature, staff) => staff.features.includes(feature)
+  };
+  require("node:vm").runInNewContext(staffOrdersJsSource.slice(
+    staffOrdersJsSource.indexOf("function staffCan("),
+    staffOrdersJsSource.indexOf("function getDefaultStaffView(")), ui);
+  for (const role of ["staff", "owner"]) {
+    for (const assigned of [false, true]) {
+      for (const enabled of [false, true]) {
+        const views = ui.getAllowedStaffViews({role, access:{rights:assigned ? ["reports"] : []},
+          features:enabled ? ["food_reports"] : []});
+        if (views.includes("reports") !== (enabled && (assigned || role === "owner"))) {
+          failures.push("reports must require both an entitled subscription and an authorized user");
+        }
+      }
+    }
+  }
+
   if (failures.length) {
     console.log("Staff reports module verification failed.");
     failures.forEach((failure) => {
@@ -156,7 +177,7 @@ function main() {
   }
 
   console.log("Staff reports module looks ready.");
-  console.log("Verified manager-only reports view, hotel-scoped backend route, filters, rendering, and print/PDF export wiring.");
+  console.log("Verified report permissions and feature checks, hotel-scoped backend route, filters, rendering, and print/PDF export wiring.");
 }
 
 main();

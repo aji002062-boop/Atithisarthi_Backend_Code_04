@@ -29,25 +29,25 @@ function main() {
   const protectedRouteChecks = [
     {
       label: "mark-billed route",
-      pattern: /router\.patch\(\s*"\/orders\/:id\/mark-billed",\s*requireStaffAuth,\s*requireStaffManagerAccess,\s*requireStaffFoodModule,\s*async\s*\(req,\s*res\)\s*=>/m
+      pattern: /router\.patch\(\s*"\/orders\/:id\/mark-billed",\s*requireStaffAuth,\s*requireStaffManagerAccess,\s*requireStaffFoodModule,\s*requireStandaloneFoodCharge,\s*async\s*\(req,\s*res\)\s*=>/m
     },
     {
       label: "mark-paid route",
-      pattern: /router\.patch\(\s*"\/orders\/:id\/mark-paid",\s*requireStaffAuth,\s*requireStaffManagerAccess,\s*requireStaffFoodModule,\s*async\s*\(req,\s*res\)\s*=>/m
+      pattern: /router\.patch\(\s*"\/orders\/:id\/mark-paid",\s*requireStaffAuth,\s*requireStaffManagerAccess,\s*requireStaffFoodModule,\s*requireStandaloneFoodCharge,\s*async\s*\(req,\s*res\)\s*=>/m
     },
     {
       label: "mark-family-billed route",
-      pattern: /router\.patch\(\s*"\/orders\/:id\/mark-family-billed",\s*requireStaffAuth,\s*requireStaffManagerAccess,\s*requireStaffFoodModule,\s*async\s*\(req,\s*res\)\s*=>/m
+      pattern: /router\.patch\(\s*"\/orders\/:id\/mark-family-billed",\s*requireStaffAuth,\s*requireStaffManagerAccess,\s*requireStaffFoodModule,\s*requireStandaloneFoodCharge,\s*async\s*\(req,\s*res\)\s*=>/m
     },
     {
       label: "mark-family-paid route",
-      pattern: /router\.patch\(\s*"\/orders\/:id\/mark-family-paid",\s*requireStaffAuth,\s*requireStaffManagerAccess,\s*requireStaffFoodModule,\s*async\s*\(req,\s*res\)\s*=>/m
+      pattern: /router\.patch\(\s*"\/orders\/:id\/mark-family-paid",\s*requireStaffAuth,\s*requireStaffManagerAccess,\s*requireStaffFoodModule,\s*requireStandaloneFoodCharge,\s*async\s*\(req,\s*res\)\s*=>/m
     }
   ];
 
   protectedRouteChecks.forEach((check) => {
     if (!hasPattern(staffRoutesSource, check.pattern)) {
-      failures.push(`${check.label} is not protected by requireStaffManagerAccess`);
+      failures.push(`${check.label} is missing authentication, manager access, food entitlement or the order payment guard`);
     }
   });
 
@@ -63,13 +63,13 @@ function main() {
   if (
     !hasPattern(
       staffOrdersSource,
-      /function\s+canStaffViewOrderFinancials\(order\s*=\s*\{\}\)\s*\{[\s\S]*isStaffManagerSession\(\)[\s\S]*financialsVisible\s*!==\s*false/m
+      /function\s+canStaffViewOrderFinancials\(order\s*=\s*\{\}\)\s*\{\s*return\s+staffCan\("bill"\)\s*&&\s*order\?\.financialsVisible\s*!==\s*false/m
     )
   ) {
-    failures.push("staff orders frontend is missing the manager and response-visibility financial gate");
+    failures.push("staff orders frontend is missing the billing right and response-visibility financial gate");
   }
 
-  if (!hasPattern(staffOrdersSource, /const\s+canManageBilling\s*=\s*canViewFinancials;/m)) {
+  if (!hasPattern(staffOrdersSource, /const\s+canManageBilling\s*=\s*!paymentExceptionMeta\.visible\s*&&\s*canViewFinancials\s*&&\s*\(isStaffOwnerSession\(\)\s*\|\|\s*!getStaffOrderRoomServiceMeta\(order\)\.chargeToRoom\);/m)) {
     failures.push("staff orders frontend is missing the financial-visibility billing gate");
   }
 
@@ -99,8 +99,8 @@ function main() {
   }
 
   console.log("Staff billing permission guard looks ready.");
-  console.log("Verified manager-only protection for billed/paid and family billed/paid actions.");
-  console.log("Verified manager-only response shaping and UI gating for saved-order financial data.");
+  console.log("Verified manager and payment status middleware for billed/paid and family billed/paid actions.");
+  console.log("Verified financial permission checks and UI gating for saved-order financial data.");
 }
 
 main();
