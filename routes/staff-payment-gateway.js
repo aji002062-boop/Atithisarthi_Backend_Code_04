@@ -15,6 +15,7 @@ const {
 } = require("../validators/payment-gateway-admin");
 const { getTenantRequestScope } = require("../utils/tenant-request-context");
 const { withTenantTransaction } = require("../utils/tenant-database");
+const { WebhookInboxStore } = require("../payments/webhook-inbox-store");
 const { resolvePaymentGateway, PURPOSES } = require("../payments/payment-gateway-resolver");
 const {
   createRazorpayCredentialAdapter,
@@ -28,10 +29,12 @@ const router = express.Router();
 router.use(requireStaffAuth);
 require("../payments/owner-review").registerReview(router, async scope => {
   const [gateway, settings] = await Promise.all([
-    readInternalStatus(scope),
+    readInternalStatus(scope).then(async row=>({
+      ...safeStatus(row), unlinked:await new WebhookInboxStore(supabase).countUnlinked(row)
+    })),
     fetchHotelOrderingSettings(scope.propertySlug, { supabaseClient: supabase })
   ]);
-  return { ...safeStatus(gateway), checkoutOff: settings.secureOnlinePaymentEnabled === false };
+  return { ...gateway, checkoutOff: settings.secureOnlinePaymentEnabled === false };
 });
 
 function firstRow(result) {

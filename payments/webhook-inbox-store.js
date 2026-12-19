@@ -3,6 +3,21 @@
 class WebhookInboxStore {
   constructor(supabaseClient) { this.db = supabaseClient; }
 
+  // RLS hides rows until the completion trigger attaches the payment intent.
+  // Use only the server's scoped gateway RPC result, never HTTP parameters.
+  // A HEAD count avoids transferring raw event data into the review.
+  async countUnlinked(gateway) {
+    if (!gateway?.gateway_account_id || !gateway.merchant_ref) return 0;
+    const {count,error}=await this.db.from("payment_webhook_inbox")
+      .select("id",{head:true,count:"exact"})
+      .eq("provider","razorpay").eq("gateway_account_id",gateway.gateway_account_id)
+      .eq("merchant_ref",gateway.merchant_ref)
+      .is("tenant_id",null).is("property_id",null).is("payment_intent_id",null)
+      .in("status",["RECEIVED","PROCESSING","FAILED","DEAD_LETTER"]);
+    if(error || !Number.isSafeInteger(count))throw new Error("Webhook review unavailable");
+    return count;
+  }
+
   async enqueue(event) {
     const row = {
       provider: event.provider, merchant_ref: event.merchantRef,

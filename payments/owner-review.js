@@ -92,7 +92,8 @@ async function review(scope, offset, gateway) {
       mode: gateway.mode, liveAllowed: gateway.liveConfigurationAllowed, checkoutOff: gateway.checkoutOff === true,
       routed: gateway.perHotelFeatureEnabled && gateway.status === "ACTIVE" && gateway.resolutionMode === "PER_PROPERTY",
       saved: gateway.configured && gateway.secretConfigured, webhook: gateway.webhookConfigured,
-      lastCapture: proof.last_capture,lastRefund:proof.last_refund, unresolved: proof.unresolved, ...historical,
+      lastCapture: proof.last_capture,lastRefund:proof.last_refund,
+      unresolved: proof.unresolved + (gateway.unlinked ?? 0), ...historical,
       more: rows.length > 30,
       payments: page.map(i => {
         const ledger = refunds.filter(r => r.intent_id === i.id);

@@ -120,6 +120,42 @@ test("a delayed pending creation notice cannot reverse a terminal refund or conc
   assert.equal((await f.run()).duplicate,true);
   f.refund.status="failed";await assert.rejects(f.run());
 });
+test("unlinked signed inbox rows resolve the original property before the completion trigger copies ownership",async()=>{
+  for(const type of ["refund.processed","refund.created"]){
+    const f=fixture();
+    Object.assign(f.event,{tenant_id:null,property_id:null,payment_intent_id:null,event_type:type});
+    f.event.payload.event=type;
+    const transaction=f.deps.transaction;
+    f.deps.transaction=async(scope,fn)=>{
+      assert.deepEqual(scope,{tenantId,propertyId:"7",propertySlug:"qa"});
+      return transaction(scope,fn);
+    };
+    assert.equal((await f.run()).paymentIntentId,i.id);
+    assert.equal(f.row.status,"processed");
+  }
+  for(const patch of [{gateway_account_id:randomUUID()},{merchant_ref:"other"},{payment_intent_id:randomUUID()},
+    {tenant_id:tenantId},{property_id:7},{webhook_secret_ref:null}]){
+    const f=fixture();Object.assign(f.event,{tenant_id:null,property_id:null,payment_intent_id:null},patch);
+    let opened=false;f.deps.transaction=async()=>{opened=true;};
+    await assert.rejects(f.run());assert.equal(opened,false);
+  }
+});
+test("unresolved inbox count is restricted to the authenticated account and returns no event data",async()=>{
+  const {WebhookInboxStore}=require("../payments/webhook-inbox-store");
+  const gateway={gateway_account_id:i.gateway_account_id,merchant_ref:i.merchant_ref};
+  const filters={};
+  const store=new WebhookInboxStore({from(table){
+    assert.equal(table,"payment_webhook_inbox");
+    return {
+      select(fields,opts){assert.equal(fields,"id");assert.deepEqual(opts,{head:true,count:"exact"});return this;},
+      eq(k,v){filters[k]=v;return this;},is(k,v){filters[k]=v;return this;},
+      in(k,v){assert.equal(k,"status");assert.deepEqual(v,["RECEIVED","PROCESSING","FAILED","DEAD_LETTER"]);return {count:2};}
+    };
+  }});
+  assert.equal(await store.countUnlinked({}),0);assert.deepEqual(filters,{});
+  assert.equal(await store.countUnlinked(gateway),2);
+  assert.deepEqual(filters,{provider:"razorpay",...gateway,tenant_id:null,property_id:null,payment_intent_id:null});
+});
 test("refund worker matches a lost response and ignores a replay without dispatching",async()=>{
   const f=fixture();assert.equal((await f.run()).paymentIntentId,i.id);assert.equal(f.row.status,"processed");
   assert.equal((await f.run()).duplicate,true);
