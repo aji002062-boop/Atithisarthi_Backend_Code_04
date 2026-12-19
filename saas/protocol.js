@@ -83,6 +83,7 @@ const quantity = z.number().int().min(0).max(1000000);
 const quota = z.object({enabled:z.boolean(), limit:quantity}).strict();
 const inheritedQuota = quota.extend({limit:quantity.nullable()});
 const release = z.discriminatedUnion("action", [
+  z.object({action:z.literal("channels"), propertyId:id,domainId:uuid,ordering:z.boolean()}).strict(),
   z.object({action:z.literal("permissions"), propertyId:id, rules:z.object({
     items:quota, categories:quota, combos:quota, gallery:quota, rooms:inheritedQuota, staff:inheritedQuota,
     settings:z.object(Object.fromEntries(["profile","hours","restaurant","hotel","website","billing","advance"].map(k=>[k,z.boolean()]))).strict().optional()
@@ -123,7 +124,11 @@ const operations = Object.freeze({
       outlets: z.number().int().min(0).max(1), staff: z.number().int().min(1).max(1000000) }).strict() }).strict(),
   "plans.retire": z.object({ planVersionId: uuid, reason }).strict(),
   "subscriptions.assign": z.object({ tenantId: uuid, planVersionId: uuid, mode: z.enum(["trial", "paid", "complimentary"]), reason }).strict(),
-  "subscriptions.change": z.object({ tenantId: uuid, planVersionId: uuid, mode: z.enum(["trial", "paid", "complimentary"]), reason }).strict(),
+  "subscriptions.change": z.union([
+    z.object({ tenantId:uuid, planVersionId:uuid, mode:z.enum(["trial","paid","complimentary"]),reason }).strict(),
+    z.object({tenantId:uuid,planVersionId:uuid,contractId:uuid,mode:z.literal("offline"),amountMinor:z.number().int().positive().max(2000000000000),
+      reference:z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{5,63}$/),method:z.enum(["bank","cash","upi","cheque"]),confirmed:z.literal(true),reason}).strict()
+  ]),
   "subscriptions.cancel": z.object({ tenantId: uuid, reason }).strict(),
   "trials.extend": z.object({ tenantId: uuid, until: z.string().datetime(), reason }).strict(),
   "invoices.create": z.object({ tenantId: uuid, periodKey: z.string().regex(/^[a-zA-Z0-9_-]{1,60}$/) }).strict(),
@@ -131,7 +136,10 @@ const operations = Object.freeze({
   "payments.record": z.object({ tenantId: uuid, invoiceId: uuid, paymentId: z.string().regex(/^mock_[a-zA-Z0-9_-]{1,100}$/), eventId: z.string().regex(/^mock_[a-zA-Z0-9_-]{1,100}$/),
     amountMinor: z.number().int().min(0).max(2000000000000), currency: z.literal("INR"), mode: z.literal("test"), provider: z.literal("mock"), status: z.enum(["captured", "failed"]) }).strict(),
   "domains.claim": z.object({ tenantId: uuid, propertyId: id, hostname: z.string().min(4).max(253), kind: z.enum(["custom", "platform"]) }).strict(),
-  "domains.verify": z.object({ tenantId: uuid, domainId: uuid, evidenceDigest: z.string().regex(/^[a-f0-9]{64}$/), simulation: z.literal(true) }).strict(),
+  "domains.verify": z.union([
+    z.object({tenantId:uuid,domainId:uuid,evidenceDigest:z.string().regex(/^[a-f0-9]{64}$/),simulation:z.literal(true)}).strict(),
+    z.object({tenantId:uuid,domainId:uuid,simulation:z.literal(false)}).strict()
+  ]),
   "usage.get": tenant,
   "support.grant": z.object({ tenantId: uuid, propertyId: id, adminUserId: id,
     capabilities: z.array(z.enum(["configuration.read", "usage.read", "readiness.read"])).min(1).max(3), expiresAt: z.string().datetime(), reason }).strict(),

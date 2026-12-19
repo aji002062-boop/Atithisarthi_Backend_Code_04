@@ -5,6 +5,7 @@ const { env } = require("../config/env");
 const logger = require("../utils/logger");
 const { timeDatabaseCall } = require("../utils/request-timing");
 const { supabase } = require("../utils/supabase");
+const { attachRefunds } = require("../payments/owner-review");
 const { createNotificationEventSafely } = require("../utils/notifications");
 const { addStaffRoundWithNotificationIntent } = require("../utils/staff-round-notification-source");
 const { invalidatePublicTestimonialsCache } = require("../utils/public-route-cache");
@@ -2110,15 +2111,16 @@ function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(
     const sourceLabel = getStaffBusinessOrderSourceLabel(order);
     const tableNumber = normalizeStaffText(order.table_number, 80);
     const isCancelled = orderStatus === "cancelled";
-    const isRefunded = paymentStatus === "refunded";
-    const recognizedRevenue = isCancelled || isRefunded ? 0 : total;
+    const refund = paymentStatus === "refunded" ? total : Math.min(total, Number(order.confirmedRefund) || 0);
+    const isRefunded = paymentStatus === "refunded" || (refund > 0 && refund === total);
+    const recognizedRevenue = isCancelled ? 0 : total - refund;
     const discounts = getStaffOrderTotalsValue(order, ["gpayDiscount", "discount", "discountAmount"]);
     const taxes = getStaffOrderTotalsValue(order, ["gst", "tax", "taxAmount"]);
 
     summary.totalOrders += 1;
     if (!isCancelled && !isRefunded) recognizedOrderCount += 1;
     summary.grossRevenue += isCancelled ? 0 : total;
-    summary.refunds += isRefunded ? total : 0;
+    summary.refunds += isCancelled ? 0 : refund;
     summary.discounts += isCancelled ? 0 : discounts;
     summary.taxes += isCancelled ? 0 : taxes;
     summary.totalRevenue += recognizedRevenue;
@@ -4902,7 +4904,7 @@ router.get("/reports/business", requireStaffAuth, requireStaffManagerAccess, asy
 
     if (reportType === "food") {
       const { orders, truncated } = await fetchStaffOrdersForBusinessReport({ hotelSlug, period });
-      const staffById = await getOrderCreatedByStaffMap(supabase, orders);
+      const [staffById] = await Promise.all([getOrderCreatedByStaffMap(supabase, orders), attachRefunds(req, orders)]);
       report = {
         reportType: "food",
         ...buildStaffBusinessReport({ hotelSlug, orders, staffById, period, truncated })
@@ -4915,7 +4917,7 @@ router.get("/reports/business", requireStaffAuth, requireStaffManagerAccess, asy
         fetchStaffOrdersForBusinessReport({ hotelSlug, period }),
         fetchStaffRoomReportData({ hotelSlug, period })
       ]);
-      const staffById = await getOrderCreatedByStaffMap(supabase, foodResult.orders);
+      const [staffById] = await Promise.all([getOrderCreatedByStaffMap(supabase, foodResult.orders), attachRefunds(req, foodResult.orders)]);
       const foodReport = {
         reportType: "food",
         ...buildStaffBusinessReport({

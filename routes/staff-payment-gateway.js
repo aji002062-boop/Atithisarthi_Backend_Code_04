@@ -26,6 +26,13 @@ const {
 
 const router = express.Router();
 router.use(requireStaffAuth);
+require("../payments/owner-review").registerReview(router, async scope => {
+  const [gateway, settings] = await Promise.all([
+    readInternalStatus(scope),
+    fetchHotelOrderingSettings(scope.propertySlug, { supabaseClient: supabase })
+  ]);
+  return { ...safeStatus(gateway), checkoutOff: settings.secureOnlinePaymentEnabled === false };
+});
 
 function firstRow(result) {
   return Array.isArray(result?.rows) ? (result.rows[0] || null) : null;

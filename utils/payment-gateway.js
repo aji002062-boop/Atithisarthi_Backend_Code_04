@@ -541,6 +541,26 @@ function createRazorpayCredentialAdapter({
     };
   }
 
+  async function listRefunds(paymentId) {
+    const result = await providerRequest(`/payments/${encodeURIComponent(paymentId)}/refunds?count=100`, {
+      method: "GET", redirect: "error"
+    });
+    if (!Array.isArray(result.items) || result.items.length >= 100) throw new Error("Refund review required");
+    return result.items;
+  }
+
+  async function createTestRefund(paymentId, amountMinor, receipt) {
+    if (!options.keyId.startsWith("rzp_test_") || !/^pay_[A-Za-z0-9]+$/.test(paymentId) ||
+        !Number.isSafeInteger(amountMinor) || amountMinor < 100 || !/^[0-9a-f-]{36}$/i.test(receipt)) {
+      throw new Error("TEST refund refused");
+    }
+    return providerRequest(`/payments/${encodeURIComponent(paymentId)}/refund`, {
+      method: "POST", redirect: "error",
+      headers: { "Content-Type": "application/json", "X-Refund-Idempotency": receipt },
+      body: JSON.stringify({ amount: amountMinor, speed: "normal", receipt })
+    });
+  }
+
   async function getOrderPayments(orderId = "") {
     const normalizedId = String(orderId || "").trim();
     if (!normalizedId) {
@@ -581,6 +601,8 @@ function createRazorpayCredentialAdapter({
     createPaymentOrder,
     getPaymentStatus,
     getOrderPayments,
+    listRefunds,
+    createTestRefund,
     verifyCheckoutEvidence,
     verifyWebhook,
     testConnection

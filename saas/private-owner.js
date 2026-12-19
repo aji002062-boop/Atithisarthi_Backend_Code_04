@@ -41,7 +41,7 @@ function allowed(sub, capability, operation, now=Date.now()) {
   if (["complete","refund","reconcile","export","security"].includes(operation)) return true;
   if (operation==="read") return capability==="continuity" || sub.contract?.capabilities?.[capability]===true;
   if (!["create","configure"].includes(operation)) return false;
-  const active = ["trialing","test_active","complimentary"].includes(sub.recordedStatus)
+  const active = ["trialing","test_active","complimentary","paid_active"].includes(sub.recordedStatus)
     ? now < Date.parse(sub.graceEndsAt)
     : sub.recordedStatus==="cancelled" && now < Date.parse(sub.periodEndsAt);
   return active && (capability==="continuity" || sub.contract?.capabilities?.[capability]===true);

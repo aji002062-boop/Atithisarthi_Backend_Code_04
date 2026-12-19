@@ -303,4 +303,4 @@ function createDomainVerificationProbe({ enabled = false, expectedIngress, expec
   });
 }
 
-module.exports = { createDomainVerificationProbe, isPublicAddress };
+module.exports = { createDomainVerificationProbe, isPublicAddress, strictHostname };

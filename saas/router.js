@@ -22,6 +22,8 @@ function safeFailure(error) {
   const code = sqlApplicationCode || String(error?.code || "");
   if (["TASK8_SIGNED_EVIDENCE_REQUIRED","TASK8_MOCK_SIGNATURE_INVALID"].includes(code)) return {status:403,code,message:"Signed test payment evidence is required."};
   if (error?.name === "ZodError" || ["22023", "22P02", "23514", "23503"].includes(code) || ["TASK8_INPUT_INVALID", "TASK8_INVALID_FIELDS"].includes(code)) return { status: 400, code: "TASK8_INPUT_INVALID", message: "Check the configuration fields and try again." };
+  if (["TASK8_DNS_MISSING","TASK8_DNS_REQUIRED"].includes(code)) return {status:409,code,message:"Check the TXT challenge for this hostname. Allow time for DNS updates."};
+  if (code === "23505" && error.constraint === "private_receipt_reference") return {status:409,code:"TASK8_RECEIPT_CONFLICT",message:"This receipt was already recorded. Check invoice history."};
   if (code === "TASK8_OPEN_STAYS_CONFLICT") return {status:409,code,message:"Resolve open bookings before turning off room booking."};
   if (["23505", "40001", "40P01"].includes(code) || /CONFLICT|REVISION|IDEMPOTENCY/.test(code)) return { status: 409, code: "TASK8_CONFLICT", message: "This request conflicts with saved data. Reload the latest configuration before retrying." };
   if (/^TASK8_(?:INVALID|.*_INVALID|.*_REQUIRED|.*_NOT_APPLICABLE)$/.test(code) && !/STEPUP|GRANT|SESSION|AUTH/.test(code)) return { status: 400, code: "TASK8_INPUT_INVALID", message: "Check the configuration fields and try again." };
@@ -116,6 +118,7 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
     }
     // Payment evidence must pass the signed test-only adapter below.
     if (command.operation === "payments.record") throw task8Error("TASK8_SIGNED_EVIDENCE_REQUIRED");
+    await require("./domain-proof").bindDomainProof(store,req,command);
     const data = await store.execute(req, command);
     if (command.operation === "lifecycle.transition" && data?.propertySlug) {
       const {invalidateCachedPublicRoutePrefix} = require("../utils/public-route-cache");
@@ -147,6 +150,7 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
       throw task8Error("TASK8_PRODUCTION_ACTIVATION_FORBIDDEN",403);
     }
     await reauthenticate(req, command.password);
+    await require("./domain-proof").bindDomainProof(store,req,command);
     return res.json({ success: true, data: await store.stepup(req, { operation: command.operation, payload: command.payload }) });
   }));
   router.post("/owner-recovery", stepupLimiter, guarded(async (req,res) => {
