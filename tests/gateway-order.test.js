@@ -111,7 +111,7 @@ test("website payment init persists a versioned snapshot before capture, includi
     vm.runInNewContext(payments.slice(payments.indexOf("function buildPendingGatewayOrderTotals("),
       payments.indexOf("function getSafePaymentMetadata("))+payments.slice(
       payments.indexOf("async function createPendingGatewayLinkedOrder("),
-      payments.indexOf("async function markLinkedOrderPaidFromVerifiedGateway(")),ctx);
+      payments.indexOf("async function markLinkedOrderPaymentFailed(")),ctx);
     const result = await ctx.createPendingGatewayLinkedOrder({hotelSlug:"fixture",paymentContext:{
       hotel:{},items:[{price:30,qty:1,lineTotal:30}],totals:quote},orderDraft:{},gatewayOrder:{amount:31.5,amountMinor:3150}});
     assert.equal(result.created,true);

@@ -128,7 +128,8 @@ function roundCurrency(value = 0) {
 
 function isCountableTrendOrder(order = {}) {
   const status = String(order.status || "").trim().toLowerCase();
-  return status !== "cancelled" && status !== "payment_failed";
+  return status !== "cancelled" && (status !== "payment_failed" ||
+    (order.payment_status === "paid" && !!order.payment_verified_at));
 }
 
 function isRecognizedTrendRevenue(order = {}) {

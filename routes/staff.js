@@ -277,7 +277,7 @@ const STAFF_BUSINESS_REPORT_CUSTOMER_LIMIT = 10;
 const STAFF_BUSINESS_REPORT_STAFF_LIMIT = 10;
 const STAFF_BUSINESS_REPORT_TABLE_LIMIT = 10;
 const STAFF_BUSINESS_REPORT_MAX_ROOM_BOOKINGS = 5000;
-const { gatewayControlsOrder, appliedOrderTotals, foodSalesRows } = require("../utils/gateway-order");
+const { gatewayControlsOrder, appliedOrderTotals, foodSalesRows, receiptStatus } = require("../utils/gateway-order");
 const STAFF_ORDER_STATUSES = ["new", "confirmed", "preparing", "completed", "cancelled"];
 const STAFF_ACTIVE_TABLE_ORDER_STATUSES = ["new", "confirmed", "preparing"];
 const STAFF_KDS_STATUSES = [
@@ -2107,7 +2107,7 @@ function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(
     const total = getStaffOrderTotalAmount(order);
     const paymentStatus = normalizeStatusValue(order.payment_status) || "unpaid";
     const paymentMethod = normalizeStatusValue(order.payment_method) || "not_provided";
-    const orderStatus = normalizeStatusValue(order.status) || "new";
+    const orderStatus = normalizeStatusValue(receiptStatus(order)) || "new";
     const sourceLabel = getStaffBusinessOrderSourceLabel(order);
     const tableNumber = normalizeStaffText(order.table_number, 80);
     const isCancelled = orderStatus === "cancelled";
@@ -2712,7 +2712,7 @@ function buildStaffOrderResponse(
       guestName: order.room_service_guest_name || "",
       chargeToRoom: !!order.room_service_charge_to_room
     },
-    status: order.status || "new",
+    status: receiptStatus(order) || "new",
     kitchenStatus: order.kitchen_status || "",
     effectiveKitchenStatus: getEffectiveKitchenStatus(order),
     version: Math.max(1, Number(order.order_version || order.version || 1)),

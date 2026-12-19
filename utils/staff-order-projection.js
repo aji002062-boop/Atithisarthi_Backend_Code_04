@@ -22,6 +22,7 @@ const STAFF_ORDER_LIST_FIELDS = [
   "bill_number",
   "billed_at",
   "paid_at",
+  "payment_verified_at",
   "room_id",
   "room_booking_id",
   "room_number",

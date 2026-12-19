@@ -1,5 +1,6 @@
 "use strict";
 const { z } = require("zod");
+const legacy = require("./legacy-paid-retry");
 const bcrypt = require("bcryptjs");
 const { rateLimit } = require("express-rate-limit");
 const { withTenantTransaction } = require("../utils/tenant-database");
@@ -70,8 +71,7 @@ async function review(scope, offset, gateway) {
     const {rows} = await c.query(selectIntent + " order by i.created_at desc,i.id desc limit 31 offset $4", [...ids(scope),offset]);
     const page = rows.slice(0,30);
     const refunds = await history(c,scope,page.map(i => i.id));
-    const {rows: conflicts} = await c.query(`select id from public.orders where tenant_id=$1 and property_id=$2 and hotel_slug=$3
-      and payment_status='paid' and status='payment_failed' order by id desc limit 20`,ids(scope));
+    const historical = await legacy.list(c,scope);
     const {rows:[proof]} = await c.query(`select max(w.processed_at) filter(where w.status='PROCESSED' and
       w.event_type in ('payment.captured','order.paid') and i.status='PAID') as last_capture,
       count(*) filter(where w.status not in ('PROCESSED','IGNORED'))::int as unresolved
@@ -83,7 +83,7 @@ async function review(scope, offset, gateway) {
       mode: gateway.mode, liveAllowed: gateway.liveConfigurationAllowed, checkoutOff: gateway.checkoutOff === true,
       routed: gateway.perHotelFeatureEnabled && gateway.status === "ACTIVE" && gateway.resolutionMode === "PER_PROPERTY",
       saved: gateway.configured && gateway.secretConfigured, webhook: gateway.webhookConfigured,
-      lastCapture: proof.last_capture, unresolved: proof.unresolved, conflicts: conflicts.map(x => x.id),
+      lastCapture: proof.last_capture, unresolved: proof.unresolved, ...historical,
       more: rows.length > 30,
       payments: page.map(i => {
         const ledger = refunds.filter(r => r.intent_id === i.id);
@@ -264,9 +264,13 @@ function registerReview(router,getStatus) {
   const submit = schema => wrap(async (req,scope) => {
     const parsed = schema.safeParse(req.body);
     check(parsed.success,"Invalid payment request.",400);
+    if (parsed.data.historicalOrderId) {
+      return {message:await legacy.reconcileLegacy(scope,parsed.data.historicalOrderId,check)};
+    }
     return {message:await action(scope,parsed.data)};
   });
-  router.post("/reconcile",limit("review",60),submit(reconcileSchema));
+  const historical = z.object({historicalOrderId:z.string().regex(/^[1-9][0-9]{0,17}$/)}).strict();
+  router.post("/reconcile",limit("review",60),submit(z.union([reconcileSchema,historical])));
   router.post("/refund",limit("refund",6),submit(refundSchema));
 }
 module.exports = {registerReview,attachRefunds,owner,refundSchema,reconcilePending,testBinding,matchRefund,verifyBalance,

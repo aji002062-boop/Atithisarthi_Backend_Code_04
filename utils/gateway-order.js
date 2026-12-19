@@ -4,7 +4,7 @@
 // It is not a kitchen ticket or a manually collectible sale.
 function gatewayControlsOrder(order) {
   const status = String(order?.status || "").trim().toLowerCase();
-  return status === "payment_pending" || status === "payment_failed";
+  return status === "payment_pending" || status === "payment_failed" || status === "paid_history";
 }
 
 function appliedOrderTotals(totals) {
@@ -15,6 +15,12 @@ function appliedOrderTotals(totals) {
       charge !== Number(totals.normalTotal) || totals.gpayFinalTotal == null) return totals;
   const { gpayFinalTotal, gpayDiscount, upiDiscountPercent, ...applied } = totals;
   return applied;
+}
+
+// Read models only. Keep the terminal kitchen flag and payment evidence intact.
+function receiptStatus(order) {
+  return order.status === "payment_failed" && order.payment_status === "paid" && order.payment_verified_at
+    ? "paid_history" : order.status;
 }
 
 function foodSalesRows(rows) {
@@ -29,4 +35,4 @@ function foodSalesRows(rows) {
   });
 }
 
-module.exports = { gatewayControlsOrder, appliedOrderTotals, foodSalesRows };
+module.exports = { gatewayControlsOrder, appliedOrderTotals, foodSalesRows, receiptStatus };
