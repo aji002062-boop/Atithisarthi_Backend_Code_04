@@ -148,6 +148,7 @@ test("website sends safe refusal once and on replay, but preserves uncertain cla
       paymentNotes:{},paymentRouteTransfer:{},paymentLogMeta:{},logger:{warn(){}},
       res:{status(code){this.code=code;return this},json(body){return {code:this.code,body}}},
       paymentIntentStore:{claimProviderCreation:async()=>intent,
+        assertCheckoutOpen:require("../payments/payment-intent-store").PaymentIntentStore.prototype.assertCheckoutOpen,
         markCreationRejected:async()=>{calls.push("reject");return scenario!=="raced"},
         markReconciliationRequired:async()=>{calls.push("hold")}},
       adapter:{createPaymentOrder:async()=>{calls.push("create");throw Object.assign(new Error("private"),
@@ -176,6 +177,7 @@ function declineFixture(payments) {
     PURPOSES:{RECONCILE:"reconcile"},resolvePaymentGateway:async()=>({adapter:{getOrderPayments:async()=>payments}}),
     findFailedGatewayPayment:require("../payments/payment-domain").findFailedGatewayPayment,
     normalizeOptionalText:value=>value, paymentIntentStore:{findForVerification:async()=>intent,
+      assertCheckoutOpen:require("../payments/payment-intent-store").PaymentIntentStore.prototype.assertCheckoutOpen,
       applyNonFinalState:async (row,status,id)=>{writes.push([status,id]);return {...row,status:"FAILED",provider_payment_id:id};}},
     markLinkedOrderPaymentFailed:async body=>{writes.push(body.gatewayPaymentId);return {updated:true,reason:"updated"};}
   };

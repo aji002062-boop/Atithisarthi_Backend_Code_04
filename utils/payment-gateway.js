@@ -605,6 +605,17 @@ function createRazorpayCredentialAdapter({
     return {status:order.status,attempts:order.attempts,amountPaid:order.amount_paid};
   }
 
+  async function verifyUnattemptedTestOrder(intent) {
+    const deny=()=>{throw new Error("Unattempted TEST order not verified");};
+    if(!options.keyId.startsWith("rzp_test_") || intent.status!=="PENDING" ||
+      identity.credentialRef!==intent.credential_ref || identity.merchantRef!==intent.merchant_ref)deny();
+    const order=await verifyAccountOrder(intent);
+    if(order.status!=="created" || order.amountPaid!==0 || order.attempts!==0)deny();
+    const list=await providerRequest("/orders/"+intent.provider_order_id+"/payments",{method:"GET",redirect:"error"});
+    if(list?.entity!=="collection" || list.count!==0 || !Array.isArray(list.items) || list.items.length!==0)deny();
+    return {...order,paymentCount:0};
+  }
+
   async function getOrderPayments(orderId = "") {
     const normalizedId = String(orderId || "").trim();
     if (!normalizedId) {
@@ -646,6 +657,7 @@ function createRazorpayCredentialAdapter({
     getPaymentStatus,
     getOrderPayments,
     verifyAccountOrder,
+    verifyUnattemptedTestOrder,
     listRefunds,
     createTestRefund,
     createLiveRefund,

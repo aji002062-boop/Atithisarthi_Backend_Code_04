@@ -1207,6 +1207,7 @@ router.post("/init", publicPaymentInitLimiter, validateBody(paymentInitSchema), 
     let paymentIntent = intentResult.intent;
 
     if (intentResult.reused) {
+      await paymentIntentStore.assertCheckoutOpen(paymentIntent);
       if (paymentIntent.status === "FAILED" && !paymentIntent.provider_order_id &&
           !paymentIntent.business_order_id && paymentIntent.last_error_code === "PROVIDER_ORDER_REJECTED") {
         return sendCreationRejected(res);
@@ -1228,6 +1229,7 @@ router.post("/init", publicPaymentInitLimiter, validateBody(paymentInitSchema), 
 
     paymentIntent = await paymentIntentStore.claimProviderCreation(paymentIntent.id);
     if (paymentIntent.provider_order_id || paymentIntent.requires_reconciliation) {
+      await paymentIntentStore.assertCheckoutOpen(paymentIntent);
       const existingOrder = await getIntentLinkedOrder(paymentIntent);
       return res.status(paymentIntent.provider_order_id ? 200 : 202)
         .json(buildIdempotentPaymentResponse(paymentIntent, existingOrder, intentContext, adapter));
@@ -1441,6 +1443,7 @@ router.post("/verify", validateBody(paymentVerifySchema), async (req, res) => {
         409
       );
     }
+    await paymentIntentStore.assertCheckoutOpen(paymentIntent);
     const gatewayResolution = await resolvePaymentGateway({
       tenantId: paymentIntent.tenant_id,
       propertyId: paymentIntent.property_id,
@@ -1568,6 +1571,7 @@ async function reconcileGatewayOrder(req, res) {
         409
       );
     }
+    await paymentIntentStore.assertCheckoutOpen(paymentIntent);
     const gatewayResolution = await resolvePaymentGateway({
       tenantId: paymentIntent.tenant_id,
       propertyId: paymentIntent.property_id,

@@ -46,7 +46,7 @@ test("read-only gateway inspection is registered for owners and keeps writes sep
   assert.equal(hasPermission(hotelPrincipal("owner"),permission),true);
   for(const role of ["general","manager","kitchen","expo"])
     assert.equal(hasPermission(hotelPrincipal("staff",role),permission),false);
-  for(const write of ["refund","reconcile"])
+  for(const write of ["refund","reconcile","close-test"])
     assert.equal(resolveRoutePermission("POST",route+write),PERMISSIONS.GATEWAY_MANAGE);
 });
 

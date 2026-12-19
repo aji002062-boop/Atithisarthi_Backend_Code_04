@@ -54,6 +54,7 @@ module.exports = Object.freeze([
   "GET /api/staff/payment-gateway gateway.read",
   "GET /api/staff/payment-gateway/review gateway.read",
   "POST /api/staff/payment-gateway/inspect gateway.read",
+  "POST /api/staff/payment-gateway/close-test gateway.manage",
   "POST /api/staff/payment-gateway/reconcile gateway.manage",
   "POST /api/staff/payment-gateway/refund gateway.manage",
   "PUT /api/staff/payment-gateway gateway.manage",

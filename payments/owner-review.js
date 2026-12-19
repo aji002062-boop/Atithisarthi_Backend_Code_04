@@ -47,9 +47,12 @@ const ids = scope => [scope.tenantId, scope.propertyId, scope.propertySlug];
 const selectIntent = `select i.id,i.tenant_id,i.property_id,i.hotel_slug,i.business_order_id,i.operation,
   i.provider,i.status,i.gateway_account_id,i.merchant_ref,i.credential_ref,i.provider_order_id,
   i.provider_payment_id,i.expected_amount_minor,i.currency,i.created_at,i.requires_reconciliation,
+  i.version,i.provider_status,i.last_error_code,i.paid_at,closed.closed_at,o.gateway_status,o.billing_status,o.kitchen_status,
   o.id order_id, o.status order_status, o.payment_status, o.gateway_payment_id, o.payment_verified_at,
   o.gateway_order_id, o.payment_amount, o.payment_currency, o.gateway_transfer_id, o.gateway_settlement_status
-  from public.payment_intents i left join public.orders o on o.tenant_id=i.tenant_id and o.property_id=i.property_id
+  from public.payment_intents i left join public.food_test_checkout_closures closed
+    on closed.intent_id=i.id and closed.tenant_id=i.tenant_id and closed.property_id=i.property_id
+  left join public.orders o on o.tenant_id=i.tenant_id and o.property_id=i.property_id
     and o.hotel_slug=i.hotel_slug and o.id=case when i.business_order_id ~ '^[0-9]{1,18}$' then i.business_order_id::bigint end
   where i.tenant_id=$1 and i.property_id=$2 and i.hotel_slug=$3 and i.operation='FOOD_ORDER_PAYMENT' and i.provider='razorpay'`;
 
@@ -91,12 +94,13 @@ async function review(scope, offset, gateway) {
         const {refundedMinor,open} = summary(ledger);
         const sameAccount=i.gateway_account_id===gateway.accountId && i.merchant_ref===gateway.merchantRef && i.credential_ref===gateway.credentialRef &&
           (gateway.mode==="TEST" || (gateway.mode==="LIVE" && liveApproved()));
-        const canCheck = sameAccount && bound(i) && (paid(i) || (["PENDING","CREATED","AUTHORIZED"].includes(i.status) &&
+        const canCheck = !i.closed_at && sameAccount && bound(i) && (paid(i) || (["PENDING","CREATED","AUTHORIZED"].includes(i.status) &&
           i.order_status === "payment_pending" && i.payment_status === "unpaid"));
         return { intentId:i.id, order:i.order_id, createdAt:i.created_at, status:i.status,
           amountMinor:Number(i.expected_amount_minor), refundedMinor, canCheck:!!canCheck,
+          closedAt:i.closed_at || null, canCloseTest:!!(gateway.mode==="TEST" && sameAccount && closable(i) && !ledger.length),
           settlement:i.gateway_settlement_status || null, needsReview:i.requires_reconciliation ||
-            !!open || (!canCheck && !["FAILED","CANCELLED"].includes(i.status)),
+            !!open || (!i.closed_at && !canCheck && !["FAILED","CANCELLED"].includes(i.status)),
           refunds:ledger.map(r => ({status:r.status,amountMinor:Number(r.amount_minor),reason:r.reason,at:r.created_at})),
           canCompare:!!(paid(i) && sameAccount && !open),
           canRefund:!!(paid(i) && sameAccount && !open && Number(i.expected_amount_minor)-refundedMinor >= 100)
@@ -108,6 +112,7 @@ async function review(scope, offset, gateway) {
 async function loadIntent(c, scope, id, lock = false) {
   const {rows:[intent]} = await c.query(selectIntent + " and i.id=$4" + (lock ? " for update of i" : ""), [...ids(scope),id]);
   check(intent,"Payment unavailable.",404);
+  check(!intent.closed_at,"This TEST checkout is already closed.");
   check(bound(intent),"Manual review required. Order or merchant binding is unavailable.");
   return intent;
 }
@@ -221,6 +226,54 @@ async function inspectOpenOrder(i,binding) {
     " attempts · ₹"+(order.amountPaid/100).toFixed(2)+" paid. Read only. No changes saved."};
 }
 
+function closable(i) {
+  return !i.closed_at && bound(i) && i.status==="PENDING" && !i.requires_reconciliation &&
+    !i.provider_payment_id && !i.provider_status && !i.last_error_code && !i.paid_at &&
+    i.order_status==="payment_pending" && i.payment_status==="unpaid" && !i.payment_verified_at &&
+    !i.gateway_payment_id && i.gateway_status==="created" && i.billing_status==="not_billed" &&
+    !i.kitchen_status && i.payment_currency==="INR" &&
+    Math.round(Number(i.payment_amount)*100)===Number(i.expected_amount_minor);
+}
+
+async function closeTestCheckout(scope,input,getStatus) {
+  const {i,digest}=await withTenantTransaction(scope,async c=>({
+    i:await loadIntent(c,scope,input.intentId),digest:await ownerDigest(c,scope)
+  }),{readOnly:true});
+  check(await bcrypt.compare(input.currentPin,digest),"Current PIN not accepted.",403);
+  check(closable(i) && String(i.order_id)===input.orderId && Number(i.expected_amount_minor)===input.amountMinor,
+    "Only an unchanged, unpaid TEST checkout can be closed.");
+  const gateway=await getStatus(scope);
+  check(gateway.mode==="TEST" && gateway.accountId===i.gateway_account_id && gateway.credentialRef===i.credential_ref &&
+    gateway.merchantRef===i.merchant_ref && gateway.perHotelFeatureEnabled && gateway.status==="ACTIVE" &&
+    gateway.resolutionMode==="PER_PROPERTY" && gateway.webhookConfigured && gateway.unlinked===0,
+    "Check the active TEST merchant and pending webhook events first.");
+  const binding=await resolvePaymentGateway({...scope,provider:"razorpay",purpose:PURPOSES.RECONCILE,paymentIntent:i});
+  const adapter=testBinding(i,binding);
+  // Fresh GETs only. Neither an empty list alone nor a client-supplied
+  // provider status proves the original merchant order is unattempted.
+  const proof=await adapter.verifyUnattemptedTestOrder(i);
+  check(proof?.status==="created" && proof.attempts===0 && proof.amountPaid===0 && proof.paymentCount===0,
+    "Payment activity found. Refresh and inspect the order.");
+  const evidence=require("./payment-domain").digestJson({intent:i.id,order:i.provider_order_id,
+    merchant:i.merchant_ref,credential:i.credential_ref,amount:input.amountMinor,currency:i.currency,proof});
+  await withTenantTransaction(scope,async c=>{
+    const current=await loadIntent(c,scope,i.id,true);
+    check(closable(current) && ["version","provider_order_id","order_id","merchant_ref","credential_ref",
+      "gateway_account_id","expected_amount_minor"].every(k=>current[k]===i[k]),"Payment changed. Refresh.");
+    // Same lock order as capture. Re-read both records under RLS before insert.
+    const locked=await c.query(`select id from public.orders where tenant_id=$1 and property_id=$2 and hotel_slug=$3
+      and id=$4 and status='payment_pending' and payment_status='unpaid' and gateway_order_id=$5 for update`,
+      [...ids(scope),i.order_id,i.provider_order_id]);
+    check(locked.rowCount===1 && await ownerDigest(c,scope)===digest,"Order or owner changed. Refresh.");
+    const inserted=await c.query(`insert into public.food_test_checkout_closures
+      (tenant_id,property_id,intent_id,order_id,actor_id,gateway_account_id,provider_order_id,amount_minor,evidence_digest)
+      values($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict do nothing returning closed_at`,
+      [scope.tenantId,scope.propertyId,i.id,i.order_id,scope.actor,i.gateway_account_id,i.provider_order_id,input.amountMinor,evidence]);
+    check(inserted.rowCount===1,"Already closed. Refresh the review.");
+  });
+  return {message:"TEST checkout #"+i.order_id+" closed in ServeHotels. The original order and payment history are unchanged."};
+}
+
 async function action(scope,input) {
   const refund = !!input.requestId;
   const {i,ledger,digest} = await withTenantTransaction(scope,async c => ({
@@ -306,6 +359,15 @@ function registerReview(router,getStatus) {
   const limit = (name,max) => rateLimit({windowMs:900000,limit:max,standardHeaders:true,legacyHeaders:false,
     keyGenerator:req=> name + ":" + req.authPrincipal?.principal_id,
     message:{success:false,message:"Too many attempts. Wait 15 minutes."}});
+  const closure=reconcileSchema.extend({
+    orderId:z.string().regex(/^[1-9][0-9]{0,17}$/),amountMinor:z.number().int().positive().safe(),
+    confirmCloseTest:z.literal(true),currentPin:z.string().regex(/^\d{4,12}$/)
+  }).strict();
+  router.post("/close-test",limit("close-test",5),wrap(async(req,scope)=>{
+    const parsed=closure.safeParse(req.body);
+    check(parsed.success,"Invalid TEST closure request.",400);
+    return closeTestCheckout(scope,parsed.data,getStatus);
+  }));
   router.post("/inspect",limit("inspect",30),wrap(async(req,scope)=>{
     const parsed=reconcileSchema.safeParse(req.body);
     check(parsed.success,"Invalid payment request.",400);

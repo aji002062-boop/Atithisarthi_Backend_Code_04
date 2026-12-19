@@ -139,6 +139,15 @@ class PaymentIntentStore {
     );
   }
 
+  async assertCheckoutOpen(intent) {
+    if (!intent?.gateway_account_id || !intent.provider_order_id || intent.status!=="PENDING") return;
+    const result=await this.tenantTransactionRunner({tenantId:intent.tenant_id,propertyId:intent.property_id},
+      client=>client.query(`select 1 from public.food_test_checkout_closures
+        where tenant_id=$1 and property_id=$2 and intent_id=$3`,
+        [intent.tenant_id,intent.property_id,intent.id]),{readOnly:true});
+    if (result.rows.length) throw new PaymentIntegrityError("TEST_CHECKOUT_CLOSED","This checkout is closed.",409);
+  }
+
   async claimProviderCreation(id) {
     const { data, error } = await this.db.rpc("claim_payment_intent_provider_creation", { p_intent_id: id });
     if (error) throw error;

@@ -25,7 +25,12 @@ async function readGatewayEvidence(client,scope,gateway) {
       (select count(*)::int from public.payment_intents p where p.tenant_id=$1 and p.property_id=$2
         and p.hotel_slug=$3 and p.provider='razorpay' and p.gateway_account_id=$6
         and (p.requires_reconciliation or p.status='AUTHORIZED'
-          or (p.status in ('PENDING','CREATED') and p.provider_order_id is not null))) as open_payments
+          or (p.status in ('PENDING','CREATED') and p.provider_order_id is not null
+            and not exists(select 1 from public.food_test_checkout_closures x where x.intent_id=p.id
+              and x.tenant_id=p.tenant_id and x.property_id=p.property_id and x.gateway_account_id=p.gateway_account_id
+              and x.provider_order_id=p.provider_order_id and x.mode=$7 and p.status='PENDING'
+              and p.provider_payment_id is null and not exists(select 1 from public.payment_attempts a
+                where a.payment_intent_id=p.id))))) as open_payments
     from public.payment_webhook_inbox w left join public.payment_intents i on i.id=w.payment_intent_id
       and i.tenant_id=w.tenant_id and i.property_id=w.property_id and i.gateway_account_id=w.gateway_account_id
       and i.hotel_slug=$3 and i.merchant_ref=$4 and i.credential_ref=$5 and i.provider='razorpay'
