@@ -171,6 +171,26 @@ test("successful overview reads have a separate ceiling and failed requests stil
   }
 });
 
+test("existing property enrollment binds a single scope and excludes publication or owner reassignment",async()=>{
+  const enrollment={propertyId:"101",slug:"legacy-garden",businessType:"restaurant",review:"b".repeat(64),
+    ownerConfirmed:true,preserveAccess:true};
+  const payload={tenantId,reason:"Confirmed the registered owner",enrollment};
+  const cmd={operation:"lifecycle.transition",payload,password:"synthetic-only"};
+  assert.deepEqual(parseCommand(cmd,{stepup:true}).payload,payload);
+  for(const change of [{slug:""},{review:"bad"},{ownerConfirmed:false},{preserveAccess:false},
+    {ownerId:"7"},{commercialActivation:true},{tenantId},{planVersionId:tenantId},{propertyId:"-1"}]){
+    assert.throws(()=>parseCommand({...cmd,payload:{...payload,enrollment:{...enrollment,...change}}},{stepup:true}));
+  }
+  for(const extra of [{operations:{}},{state:"suspended"},{release:{action:"withdraw",propertyId:"101"}}])
+    assert.throws(()=>parseCommand({...cmd,payload:{...payload,...extra}},{stepup:true}));
+  let issued=0;
+  const deps=dependencies({compare:async()=>false});
+  deps.store.stepup=async()=>{issued++;return {};};
+  const denied=await request(createSaasRouter(deps),{method:"POST",url:"/step-up",body:cmd});
+  assert.equal(denied.status,401);assert.equal(issued,0);
+  assert.equal(safeFailure({code:"P0001",message:"TASK8_ENROLLMENT_CONFLICT"}).status,409);
+});
+
 test("per-property publication requires explicit consent, enforcement and fresh administrator authentication",async()=>{
   const command={operation:"lifecycle.transition",password:"synthetic-only",payload:{
     tenantId,revision:3,state:"approved_for_test",reason:"Confirm one property",

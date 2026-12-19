@@ -44,7 +44,7 @@ router.get("/resolve", async (req, res) => {
     let { data, error } = await supabase
       .from("hotels")
       .select(PUBLIC_TENANT_FIELDS)
-      .eq("primary_domain", normalizedHost)
+      .ilike("primary_domain", normalizedHost)
       .eq("is_active", true)
       .maybeSingle();
     if (error) throw error;

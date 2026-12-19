@@ -69,6 +69,7 @@ async function preparePublication(store,req,command,options={}) {
   if(!["approved","owner","subscription","website","review","domain","ownership","ordering"].every(k=>checks[k]) ||
     !checks.origin || !checks.channel || !checks.privateRestrictionCleared || release.commercialActivation!==true || detail.release.publicEnabled!==false || publiclyActive || detail.tenant.revision!==revision ||
     detail.release.releaseDomain!==release.domainId || String(detail.tenant.propertyId)!==release.propertyId ||
+    (detail.tenant.legacyEnrolled===true && detail.release.legacyHostname!==hostname) ||
     hostname!==release.hostname || orderingRequested!==release.ordering || !strictHostname(hostname) ||
     /^(?:(?:www|admin|api|app|saas)\.)?servehotels\.xyz$/.test(hostname))reject();
   const lookup={operation:"domains.verify",payload:{tenantId,domainId:release.domainId,simulation:false}};

@@ -16,7 +16,7 @@ function guestOriginHost(req) {
 }
 
 function matchesRelease(row,host) {
-  return !!host && row?.primary_domain===host && row.is_active===true &&
+  return !!host && row?.primary_domain?.toLowerCase()===host && row.is_active===true &&
     (row.sh_guest_release==="on" || row.sh_guest_release==="cash");
 }
 

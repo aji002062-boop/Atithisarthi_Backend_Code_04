@@ -113,9 +113,16 @@ const operations = Object.freeze({
   "onboarding.save": z.object({ tenantId: uuid, step: z.string().min(1).max(40), revision,
     values: z.record(z.string().max(80), z.json()) }).strict(),
   "readiness.get": tenant,
-  "lifecycle.transition": z.object({ tenantId: uuid, revision, state: z.enum(["draft", "configuring", "ready_for_review", "approved_for_test", "blocked", "suspended", "archived"]), reason,
+  "lifecycle.transition": z.union([
+    z.object({tenantId:uuid,reason,enrollment:z.object({
+      propertyId:id,slug:z.string().regex(/^[a-z0-9][a-z0-9-]{0,119}$/),
+      businessType:z.enum(["hotel","restaurant","hotel_restaurant"]),review:z.string().regex(/^[a-f0-9]{64}$/),
+      ownerConfirmed:z.literal(true),preserveAccess:z.literal(true)
+    }).strict()}).strict(),
+    z.object({ tenantId: uuid, revision, state: z.enum(["draft", "configuring", "ready_for_review", "approved_for_test", "blocked", "suspended", "archived"]), reason,
     operations: privateOperations.optional(), release: release.optional() }).strict().refine(input =>
       (!input.operations && !input.release) || (input.state === "approved_for_test" && !(input.operations && input.release))),
+  ]),
   "owner.assign": z.object({ tenantId: uuid, propertyId: id, ownerId: id, reason }).strict(),
   "plans.list": z.object({}).strict(),
   "plans.create": z.object({ code: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,49}$/), name: z.string().trim().min(2).max(120), amountMinor: z.number().int().min(0).max(1000000000000),

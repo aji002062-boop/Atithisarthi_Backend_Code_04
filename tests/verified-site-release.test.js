@@ -70,6 +70,19 @@ test("missing approval, scope changes, stale DNS, expired plans and failed probe
   const view=fixture();view.command.payload.release.ordering=false;view.detail.release.orderingRequested=false;
   view.detail.release.food=false;assert(await view.run());
 });
+test("enrolled sites use their reviewed hostname and existing owner even without private setup",async()=>{
+  const f=fixture(),host=f.detail.domains[0].hostname;
+  f.detail.tenant.legacyEnrolled=true;
+  f.detail.operations=null;
+  Object.assign(f.detail.release,{ownerVerified:true,legacyHostname:host});
+  assert.equal((await f.run()).hostname,host);
+  f.detail.release.legacyHostname="other.servehotels.xyz";
+  await assert.rejects(f.run(),{code:"TASK8_RELEASE_PENDING"});
+  f.detail.release.legacyHostname=host;
+  f.detail.release.ownerVerified=false;
+  await assert.rejects(f.run(),{code:"TASK8_RELEASE_PENDING"});
+  assert(require("../saas/site-origin").matchesRelease({primary_domain:host.toUpperCase(),is_active:true,sh_guest_release:"on"},host));
+});
 test("a verified property can use a new guest origin without trusting staff or platform origins", async()=>{
   const f=fixture();
   f.options.allowedOrigins=[];

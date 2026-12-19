@@ -182,7 +182,7 @@ function isTrustedConfiguredSubdomainHost(hostname = "") {
 
 async function admitGuestSite(req, host) {
   const {data,error}=await supabase.from("hotels").select(PUBLIC_HOTEL_ACCESS_FIELDS)
-    .eq("primary_domain",host).eq("is_active",true).maybeSingle();
+    .ilike("primary_domain",host).eq("is_active",true).maybeSingle();
   if (error || !matchesRelease(data,host)) return false;
   req[verifiedSite]=data;
   return true;
