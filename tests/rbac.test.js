@@ -39,6 +39,17 @@ function hotelPrincipal(role = "staff", kdsRole = "general", overrides = {}) {
   };
 }
 
+test("read-only gateway inspection is registered for owners and keeps writes separate",()=>{
+  const route="/api/staff/payment-gateway/";
+  const permission=resolveRoutePermission("POST",route+"inspect");
+  assert.equal(permission,PERMISSIONS.GATEWAY_READ);
+  assert.equal(hasPermission(hotelPrincipal("owner"),permission),true);
+  for(const role of ["general","manager","kitchen","expo"])
+    assert.equal(hasPermission(hotelPrincipal("staff",role),permission),false);
+  for(const write of ["refund","reconcile"])
+    assert.equal(resolveRoutePermission("POST",route+write),PERMISSIONS.GATEWAY_MANAGE);
+});
+
 function responseCapture() {
   return {
     statusCode: 200,
