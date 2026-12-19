@@ -2,7 +2,10 @@ const crypto = require("crypto");
 const { env } = require("../config/env");
 
 const QR_TOKEN_PREFIX = "q1_";
-const QR_SESSION_COOKIE = "qr_order_session";
+// A partitioned cookie and an older unpartitioned one can both be sent.
+// Give them different names so an older session can't mask a fresh scan.
+const QR_SESSION_COOKIE = "qr_order_session_v2";
+const LEGACY_QR_SESSION_COOKIE = "qr_order_session";
 const QR_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
 
 function normalizeSecureQrText(value = "", maxLength = 160) {
@@ -81,16 +84,12 @@ function getCookie(req, name) {
 }
 
 function getQrSessionToken(req) {
-  return getCookie(req, QR_SESSION_COOKIE);
+  return getCookie(req, QR_SESSION_COOKIE) || getCookie(req, LEGACY_QR_SESSION_COOKIE);
 }
 
 function getQrSessionCookieOptions() {
-  // The TEST browser acceptance environment is intentionally Node
-  // "development" so the Razorpay LIVE guard remains closed, but it is still
-  // a cross-site HTTPS frontend-to-API deployment. Reuse the reviewed Task 4
-  // cookie policy rather than deriving QR-session behaviour from NODE_ENV.
-  // A `SameSite=None` cookie must be Secure; fall back safely for a local
-  // development configuration that has not enabled secure cookies.
+  // The menu and API are on different sites. Keep the HttpOnly credential
+  // in the menu site's cookie partition when third-party cookies are blocked.
   const secure = env.authRefreshCookieSecure === true;
   const configuredSameSite = String(env.authRefreshCookieSameSite || "lax").toLowerCase();
   const sameSite = configuredSameSite === "none" && !secure
@@ -101,9 +100,17 @@ function getQrSessionCookieOptions() {
     httpOnly: true,
     secure,
     sameSite,
+    partitioned: secure && sameSite === "none",
     maxAge: QR_SESSION_TTL_MS,
     path: "/api/public/qr"
   };
+}
+
+function clearQrSessionCookie(req, res) {
+  const { maxAge, ...options } = getQrSessionCookieOptions();
+  const legacy = !getCookie(req, QR_SESSION_COOKIE);
+  if (legacy) options.partitioned = false;
+  res.clearCookie(legacy ? LEGACY_QR_SESSION_COOKIE : QR_SESSION_COOKIE, options);
 }
 
 function normalizeQrFrontendBase(value = "") {
@@ -143,6 +150,7 @@ module.exports = {
   QR_SESSION_COOKIE,
   QR_SESSION_TTL_MS,
   buildRequestFingerprint,
+  clearQrSessionCookie,
   decryptQrToken,
   encryptQrToken,
   generateCsrfToken,

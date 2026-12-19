@@ -193,6 +193,7 @@ test("secure QR sessions use the reviewed cross-site cookie policy", () => {
   assert.equal(options.httpOnly, true);
   assert.equal(options.secure, true);
   assert.equal(options.sameSite, "none");
+  assert.equal(options.partitioned, true);
   assert.equal(options.path, "/api/public/qr");
 });
 

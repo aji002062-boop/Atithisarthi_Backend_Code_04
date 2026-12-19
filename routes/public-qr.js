@@ -11,6 +11,7 @@ const { validateBody } = require("../validators/common");
 const { secureQrEditSchema, secureQrOrderSchema } = require("../validators/secure-qr");
 const { ensureHotelFeatureEnabled } = require("../middleware/require-hotel-feature");
 const { ensurePublicHotelAccess } = require("../utils/public-hotel-access");
+const { guestOrdering } = require("../saas/site-origin");
 const {
   buildCustomerOrderingDisabledPayload,
   buildPaymentMethodDisabledPayload,
@@ -23,6 +24,7 @@ const {
   QR_SESSION_COOKIE,
   QR_SESSION_TTL_MS,
   buildRequestFingerprint,
+  clearQrSessionCookie,
   generateCsrfToken,
   generateCustomerSessionToken,
   getQrSessionCookieOptions,
@@ -192,13 +194,18 @@ async function resolveOpaqueQrContext(req, res, rawToken) {
     return null;
   }
 
-  return { rawToken: token, tokenHash, qrToken, table };
+  return { rawToken: token, tokenHash, qrToken, table, release: hotelAccess.sh_guest_release };
+}
+
+async function qrOrderingSettings(context) {
+  const settings = await fetchHotelOrderingSettings(context.qrToken.hotel_slug);
+  return guestOrdering(settings, context.release, false);
 }
 
 async function getBoundSession(req, res, expectedContext = null) {
   const rawSessionToken = getQrSessionToken(req);
   if (!rawSessionToken) {
-    res.status(401).json({ success: false, code: "QR_SESSION_REQUIRED", message: "Your QR ordering session has expired. Please scan the table QR again." });
+    res.status(401).json({ success: false, code: "QR_SESSION_REQUIRED", message: "Your browser did not send the table session. Reopen the same QR link in your browser with cookies enabled." });
     return null;
   }
   const sessionHash = hashSecret(rawSessionToken);
@@ -217,7 +224,7 @@ async function getBoundSession(req, res, expectedContext = null) {
     Number(session.qr_token_version) !== Number(expectedContext.qrToken.token_version)
   );
   if (expired || mismatched) {
-    res.clearCookie(QR_SESSION_COOKIE, getQrSessionCookieOptions());
+    if (expired) clearQrSessionCookie(req, res);
     void recordSecurityEvent({
       hotelSlug: session?.hotel_slug || expectedContext?.qrToken?.hotel_slug || null,
       tableId: session?.restaurant_table_id || expectedContext?.qrToken?.restaurant_table_id || null,
@@ -258,7 +265,7 @@ router.get("/:token/context", qrContextLimiter, async (req, res) => {
   try {
     const context = await resolveOpaqueQrContext(req, res, req.params.token);
     if (!context) return;
-    const orderingSettings = await fetchHotelOrderingSettings(context.qrToken.hotel_slug);
+    const orderingSettings = await qrOrderingSettings(context);
     if (orderingSettings.customerOrderingEnabled === false) {
       return res.status(403).json(buildCustomerOrderingDisabledPayload(orderingSettings));
     }
@@ -333,7 +340,7 @@ router.post("/:token/orders", qrWriteLimiter, validateBody(secureQrOrderSchema),
     if (!context) return;
     const session = await getBoundSession(req, res, context);
     if (!session || !requireValidCsrf(req, res, session)) return;
-    const orderingSettings = await fetchHotelOrderingSettings(context.qrToken.hotel_slug);
+    const orderingSettings = await qrOrderingSettings(context);
     if (orderingSettings.customerOrderingEnabled === false) {
       return res.status(403).json(buildCustomerOrderingDisabledPayload(orderingSettings));
     }

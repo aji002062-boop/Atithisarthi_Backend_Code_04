@@ -153,7 +153,8 @@ function verifySourceContracts() {
   includes(appConfig, sameHostLocalBackend);
   includes(loader, sameHostLocalBackend);
   includes(checkout, sameHostLocalBackend);
-  includes(loader, "const sessionResponse = await fetch");
+  includes(loader, "const sessionResponse = await (window.serveFetch || fetch)");
+  includes(loader, '{ method: "POST", credentials: "include", cache: "no-store" }');
   assert.ok(!loader.includes("getStoredQrCsrfToken"),
     "QR bootstrap must not trust a cached CSRF proof without a fresh bound HttpOnly session");
   includes(checkout, "X-QR-CSRF-Token");
