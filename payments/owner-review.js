@@ -154,7 +154,8 @@ function verifyBalance(i, evidence, ledger, remote) {
   check(ledger.every(r => r.status !== "processed" ||
     remote.filter(x => x.id === r.provider_refund_id && x.status === "processed").length === 1) &&
     remote.every(x => x.status === "failed" || ledger.some(r => r.provider_refund_id === x.id && r.status === "processed" &&
-    x.status === "processed" && x.amount === Number(r.amount_minor) && x.payment_id === i.provider_payment_id && x.currency === i.currency)) &&
+    x.status === "processed" && x.receipt === r.request_id && x.amount === Number(r.amount_minor) &&
+    x.payment_id === i.provider_payment_id && x.currency === i.currency)) &&
     evidence.raw.amount_refunded === refundedMinor, "Provider and local refunds differ. Review the merchant dashboard.");
   return refundedMinor;
 }
@@ -242,6 +243,11 @@ async function action(scope,input) {
   if (!refund && open) {
     const matches = remote.filter(r => r.receipt === open.request_id);
     check(matches.length === 1,"Refund not confirmed. Do not resubmit. Check the original merchant dashboard.");
+    matchRefund(open,matches[0]);
+    if(matches[0].status==="processed"){
+      const updated=ledger.map(r=>r===open?{...r,status:"processed",provider_refund_id:matches[0].id}:r);
+      verifyBalance(i,evidence,updated,remote);
+    }
     await record(scope,open,matches[0]);
     return "Verified "+mode+" refund status: " + matches[0].status;
   }

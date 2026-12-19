@@ -30,10 +30,14 @@ async function refundWebhook(event,intents,dependencies={}) {
   const row=ledger.find(r=>r.request_id===refund.receipt && r.payment_id===payment.id);
   requireMatch(row && (event.event_type==="refund.created" || event.event_type==="refund."+refund.status));
   matchRefund(row,refund);
-  if(["failed","processed"].includes(row.status)){
-    requireMatch(row.status===refund.status || event.event_type==="refund.created");
-    return {paymentIntentId:i.id,duplicate:true};
+  const terminal=["failed","processed"].includes(row.status);
+  if(terminal){
+    const lateCreation=event.event_type==="refund.created" && refund.status==="pending";
+    requireMatch(row.status===refund.status || lateCreation);
+    if(event.event_type==="refund.created")return {paymentIntentId:i.id,duplicate:true};
   }
+  // The synchronous refund response can win the race. A separate final event
+  // still needs a merchant read and a balance check before inbox completion.
   const binding=await (dependencies.resolve||resolvePaymentGateway)({...scope,provider:i.provider,
     purpose:PURPOSES.RECONCILE,paymentIntent:i});
   const adapter=reviewedBinding(i,binding,row.mode);
@@ -49,7 +53,7 @@ async function refundWebhook(event,intents,dependencies={}) {
     const updated=ledger.map(r=>r===row?{...r,status:"processed",provider_refund_id:refund.id}:r);
     verifyBalance(i,evidence,updated,refunds);
   }
-  await (dependencies.record||record)(scope,row,remote[0]);
-  return {paymentIntentId:i.id};
+  if(!terminal)await (dependencies.record||record)(scope,row,remote[0]);
+  return {paymentIntentId:i.id,duplicate:terminal,reconciled:remote[0].status==="processed"};
 }
 module.exports={refundWebhook};

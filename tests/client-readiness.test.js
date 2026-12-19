@@ -87,11 +87,39 @@ function fixture(){
   const adapter={publicKeyId:"rzp_test_foo",merchantRef:"mer",credentialRef:"cred",listRefunds:async()=>[{...refund}],
     getPaymentStatus:async()=>({raw:{id:"pay_1",amount_refunded:refund.status==="processed"?100:0},
       providerOrderId:"order_1",currency:"INR",amountMinor:3150,status:"captured"})};
+  const ledger=[row];
   const deps={resolve:async()=>({kind:"PER_PROPERTY",gatewayAccountId:i.gateway_account_id,mode:"TEST",adapter}),
-    transaction:async(s,fn)=>fn({query:async sql=>({rows:sql.includes("from public.payment_intents")?[i]:[row]})}),
+    transaction:async(s,fn)=>fn({query:async sql=>({rows:sql.includes("from public.payment_intents")?[i]:ledger})}),
     record:async(s,r,remote)=>{assert.equal(r,row);row.status=remote.status;row.provider_refund_id=remote.id;}};
-  return {row,event,refund,adapter,run:()=>refundWebhook(event,{findForVerification:async()=>i},deps)};
+  return {row,event,refund,adapter,ledger,deps,run:()=>refundWebhook(event,{findForVerification:async()=>i},deps)};
 }
+test("a processed notification after a successful POST must independently reconcile both partial refunds without writing",async()=>{
+  const f=fixture(),prior={...f.row,request_id:randomUUID(),provider_refund_id:"rfnd_prior",status:"processed"};
+  f.ledger.push(prior);
+  Object.assign(f.row,{provider_refund_id:f.refund.id,status:"processed"});
+  f.deps.record=()=>assert.fail("terminal receipt was rewritten");
+  const first={...f.refund,id:prior.provider_refund_id,receipt:prior.request_id};
+  f.adapter.listRefunds=async()=>[first,f.refund];
+  await assert.rejects(f.run(),/refunds differ/);
+  const payment=await f.adapter.getPaymentStatus();
+  payment.raw.amount_refunded=200;
+  f.adapter.getPaymentStatus=async()=>payment;
+  const result=await f.run();
+  assert.equal(result.duplicate,true);assert.equal(result.reconciled,true);
+  f.adapter.listRefunds=async()=>[f.refund];
+  await assert.rejects(f.run(),/refunds differ/);
+  f.adapter.listRefunds=async()=>[{...first,receipt:randomUUID()},f.refund];
+  await assert.rejects(f.run());
+});
+test("a delayed pending creation notice cannot reverse a terminal refund or conceal a conflicting final state",async()=>{
+  const f=fixture();
+  Object.assign(f.row,{provider_refund_id:f.refund.id,status:"processed"});
+  f.event.event_type=f.event.payload.event="refund.created";
+  f.refund.status="pending";
+  f.deps.record=()=>assert.fail("late event rewrote refund");
+  assert.equal((await f.run()).duplicate,true);
+  f.refund.status="failed";await assert.rejects(f.run());
+});
 test("refund worker matches a lost response and ignores a replay without dispatching",async()=>{
   const f=fixture();assert.equal((await f.run()).paymentIntentId,i.id);assert.equal(f.row.status,"processed");
   assert.equal((await f.run()).duplicate,true);
