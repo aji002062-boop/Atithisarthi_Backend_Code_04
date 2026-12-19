@@ -101,7 +101,7 @@ function createBoundAdapter(row) {
       (mode === "LIVE" && !String(row.key_id).startsWith("rzp_live_"))) {
     throw new GatewayResolutionError("PAYMENT_GATEWAY_MODE_MISMATCH", "The payment credential mode is invalid");
   }
-  if (mode === "LIVE" && !env.isProduction) {
+  if (mode === "LIVE" && (!env.isProduction || require("../saas/config").readSaasConfig().productionActivationEnabled!==true)) {
     throw new GatewayResolutionError("LIVE_GATEWAY_REFUSED", "Live payment credentials are disabled outside production");
   }
   const config = getPaymentGatewayConfig();

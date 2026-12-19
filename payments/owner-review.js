@@ -1,6 +1,7 @@
 "use strict";
 const { z } = require("zod");
 const legacy = require("./legacy-paid-retry");
+const settlement = require("./settlement-check");
 const bcrypt = require("bcryptjs");
 const { rateLimit } = require("express-rate-limit");
 const { withTenantTransaction } = require("../utils/tenant-database");
@@ -25,6 +26,11 @@ const refundSchema = reconcileSchema.extend({
   refundedMinor: z.number().int().min(0), reason: z.enum(["customer_request","duplicate","service_issue"]),
   currentPin: z.string().regex(/^\d{4,12}$/), confirmTest: z.literal(true)
 }).strict();
+const liveRefundSchema=refundSchema.omit({confirmTest:true}).extend({confirmLive:z.literal(true)}).strict();
+function liveApproved() {
+  return require("../config/env").env.isProduction===true &&
+    require("../saas/config").readSaasConfig().productionActivationEnabled===true;
+}
 
 function owner(req) {
   const p = req.authPrincipal;
@@ -62,7 +68,7 @@ function summary(history) {
   };
 }
 async function history(c, scope, list) {
-  return (await c.query(`select intent_id, payment_id, request_id, provider_refund_id, status, amount_minor, reason, created_at
+  return (await c.query(`select intent_id, payment_id, request_id, provider_refund_id, status, mode, amount_minor, reason, created_at
     from public.food_payment_refunds where tenant_id=$1 and property_id=$2 and intent_id=any($3::uuid[])
     order by created_at desc`, [scope.tenantId,scope.propertyId,list])).rows;
 }
@@ -73,29 +79,35 @@ async function review(scope, offset, gateway) {
     const refunds = await history(c,scope,page.map(i => i.id));
     const historical = await legacy.list(c,scope);
     const {rows:[proof]} = await c.query(`select max(w.processed_at) filter(where w.status='PROCESSED' and
-      w.event_type in ('payment.captured','order.paid') and i.status='PAID') as last_capture,
+      w.event_type in ('payment.captured','order.paid') and i.status='PAID' and i.credential_ref=$5) as last_capture,
+      max(w.processed_at) filter(where w.status='PROCESSED' and w.event_type in ('refund.processed','refund.failed')
+        and i.credential_ref=$5) as last_refund,
       count(*) filter(where w.status not in ('PROCESSED','IGNORED'))::int as unresolved
-      from public.payment_webhook_inbox w join public.payment_intents i on w.payment_intent_id=i.id
+      from public.payment_webhook_inbox w left join public.payment_intents i on w.payment_intent_id=i.id
         and i.tenant_id=w.tenant_id and i.property_id=w.property_id and w.gateway_account_id=i.gateway_account_id
-      where i.tenant_id=$1 and i.property_id=$2 and i.hotel_slug=$3 and i.merchant_ref=$4 and i.credential_ref=$5`,
+        and i.hotel_slug=$3 and i.merchant_ref=$4
+      where w.tenant_id=$1 and w.property_id=$2 and w.merchant_ref=$4 and w.provider='razorpay' and w.gateway_account_id is not null`,
     [...ids(scope),gateway.merchantRef,gateway.credentialRef]);
     return {
       mode: gateway.mode, liveAllowed: gateway.liveConfigurationAllowed, checkoutOff: gateway.checkoutOff === true,
       routed: gateway.perHotelFeatureEnabled && gateway.status === "ACTIVE" && gateway.resolutionMode === "PER_PROPERTY",
       saved: gateway.configured && gateway.secretConfigured, webhook: gateway.webhookConfigured,
-      lastCapture: proof.last_capture, unresolved: proof.unresolved, ...historical,
+      lastCapture: proof.last_capture,lastRefund:proof.last_refund, unresolved: proof.unresolved, ...historical,
       more: rows.length > 30,
       payments: page.map(i => {
         const ledger = refunds.filter(r => r.intent_id === i.id);
         const {refundedMinor,open} = summary(ledger);
-        const canCheck = bound(i) && (paid(i) || (["PENDING","CREATED","AUTHORIZED"].includes(i.status) &&
+        const sameAccount=i.merchant_ref===gateway.merchantRef && i.credential_ref===gateway.credentialRef &&
+          (gateway.mode==="TEST" || (gateway.mode==="LIVE" && liveApproved()));
+        const canCheck = sameAccount && bound(i) && (paid(i) || (["PENDING","CREATED","AUTHORIZED"].includes(i.status) &&
           i.order_status === "payment_pending" && i.payment_status === "unpaid"));
         return { intentId:i.id, order:i.order_id, createdAt:i.created_at, status:i.status,
           amountMinor:Number(i.expected_amount_minor), refundedMinor, canCheck:!!canCheck,
           settlement:i.gateway_settlement_status || null, needsReview:i.requires_reconciliation ||
             !!open || (!canCheck && !["FAILED","CANCELLED"].includes(i.status)),
           refunds:ledger.map(r => ({status:r.status,amountMinor:Number(r.amount_minor),reason:r.reason,at:r.created_at})),
-          canRefund:!!(paid(i) && gateway.mode === "TEST" && !open && Number(i.expected_amount_minor)-refundedMinor >= 100)
+          canCompare:!!(paid(i) && sameAccount && !open),
+          canRefund:!!(paid(i) && sameAccount && !open && Number(i.expected_amount_minor)-refundedMinor >= 100)
         };
       })
     };
@@ -112,6 +124,15 @@ function testBinding(i, binding) {
   check(binding.kind === "PER_PROPERTY" && binding.mode === "TEST" && binding.gatewayAccountId === i.gateway_account_id &&
     a.merchantRef === i.merchant_ref && a.credentialRef === i.credential_ref && a.publicKeyId.startsWith("rzp_test_"),
   "Only the original property TEST account is supported.");
+  return a;
+}
+function reviewedBinding(i,binding,mode) {
+  if(mode==="TEST")return testBinding(i,binding);
+  const a=binding.adapter;
+  check(mode==="LIVE" && liveApproved() && binding.kind==="PER_PROPERTY" &&
+    binding.mode==="LIVE" && binding.gatewayAccountId===i.gateway_account_id &&
+    a.merchantRef===i.merchant_ref && a.credentialRef===i.credential_ref &&
+    a.publicKeyId.startsWith("rzp_live_"),"LIVE processing is locked or the account does not match.");
   return a;
 }
 function matchRefund(r, remote) {
@@ -157,9 +178,10 @@ async function reserve(scope,i,input,digest) {
     check(!open,"Refund in progress. Check status.");
     authorizeAmount(i,input,refundedMinor);
     const {rows:[row]} = await c.query(`insert into public.food_payment_refunds
-      (tenant_id,property_id,actor_id,request_id,intent_id,order_id,payment_id,amount_minor,reason)
-      values($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict do nothing returning *`,
-    [scope.tenantId,scope.propertyId,scope.actor,input.requestId,i.id,i.order_id,i.provider_payment_id,input.amountMinor,input.reason]);
+      (tenant_id,property_id,actor_id,request_id,intent_id,order_id,payment_id,amount_minor,reason,mode)
+      values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict do nothing returning *`,
+    [scope.tenantId,scope.propertyId,scope.actor,input.requestId,i.id,i.order_id,i.provider_payment_id,input.amountMinor,input.reason,
+      input.confirmLive===true?"LIVE":"TEST"]);
     check(row,"Repeated request. Refresh the review.");
     return row;
   });
@@ -200,7 +222,15 @@ async function action(scope,input) {
     check(await bcrypt.compare(input.currentPin,digest),"Current PIN not accepted.",403);
     check(paid(i),"Only a verified paid order can be refunded.");
   }
-  const adapter = testBinding(i,await resolvePaymentGateway({...scope,provider:"razorpay",purpose:PURPOSES.RECONCILE,paymentIntent:i}));
+  const binding=await resolvePaymentGateway({...scope,provider:"razorpay",purpose:PURPOSES.RECONCILE,paymentIntent:i});
+  const mode=refund?(input.confirmLive===true?"LIVE":"TEST"):binding.mode;
+  const adapter=reviewedBinding(i,binding,mode);
+  check(ledger.every(r=>r.mode===mode),"Refund mode mismatch. Review the original merchant.");
+  if(input.utrDigest){
+    check(paid(i)&&!summary(ledger).open,"Resolve payment or refund discrepancies before comparing.");
+    const matches=await settlement.compareSettlement(i,adapter,input);
+    return mode+" · "+(matches?"Payment, provider payout and entered statement details match.":"No unique match. Check the reconciliation date, UTR and full payout amount.")+" No records changed.";
+  }
   if (!paid(i)) return reconcilePending(i,adapter);
   const [evidence,remote] = await Promise.all([adapter.getPaymentStatus(i.provider_payment_id),adapter.listRefunds(i.provider_payment_id)]);
   check(evidence.raw.id === i.provider_payment_id && evidence.providerOrderId === i.provider_order_id &&
@@ -211,18 +241,19 @@ async function action(scope,input) {
     const matches = remote.filter(r => r.receipt === open.request_id);
     check(matches.length === 1,"Refund not confirmed. Do not resubmit. Check the original merchant dashboard.");
     await record(scope,open,matches[0]);
-    return "Verified TEST refund status: " + matches[0].status;
+    return "Verified "+mode+" refund status: " + matches[0].status;
   }
   const refunded = verifyBalance(i,evidence,ledger,remote);
-  if (!refund) return "TEST payment and refund balance match Razorpay. Bank settlement is separate.";
+  if (!refund) return mode+" payment and refund balance match Razorpay. Bank settlement is separate.";
   validateCapturedEvidence({intent:i,evidence});
   authorizeAmount(i,input,refunded);
   // Commit the unique reservation before contacting the provider. An ambiguous result is never retried by POST.
   const row = await reserve(scope,i,input,digest);
   try {
-    const result = await adapter.createTestRefund(i.provider_payment_id,input.amountMinor,row.request_id);
+    const result = mode==="TEST" ? await adapter.createTestRefund(i.provider_payment_id,input.amountMinor,row.request_id)
+      : await adapter.createLiveRefund(i.provider_payment_id,input.amountMinor,row.request_id);
     await record(scope,row,result);
-    return "TEST refund: " + result.status;
+    return mode+" refund: " + result.status;
   } catch {
     return "Refund outcome unconfirmed. Use Check status, do not resubmit.";
   }
@@ -248,7 +279,7 @@ function registerReview(router,getStatus) {
     } catch(e) {
       const expected = e instanceof ReviewError;
       return res.status(expected ? e.status : 503).json({success:false,message:expected ? e.message :
-        "Check the saved TEST account and refresh payment status before retrying."});
+        "Check the saved merchant account and refresh payment status before retrying."});
     } finally {
       if (req.body?.currentPin) req.body.currentPin = "";
     }
@@ -270,8 +301,8 @@ function registerReview(router,getStatus) {
     return {message:await action(scope,parsed.data)};
   });
   const historical = z.object({historicalOrderId:z.string().regex(/^[1-9][0-9]{0,17}$/)}).strict();
-  router.post("/reconcile",limit("review",60),submit(z.union([reconcileSchema,historical])));
-  router.post("/refund",limit("refund",6),submit(refundSchema));
+  router.post("/reconcile",limit("review",60),submit(z.union([reconcileSchema,historical,settlement.schema])));
+  router.post("/refund",limit("refund",6),submit(liveApproved()?z.union([refundSchema,liveRefundSchema]):refundSchema));
 }
 module.exports = {registerReview,attachRefunds,owner,refundSchema,reconcilePending,testBinding,matchRefund,verifyBalance,
-  authorizeAmount,summary,paid};
+  authorizeAmount,summary,paid,reviewedBinding,record,history,loadIntent};

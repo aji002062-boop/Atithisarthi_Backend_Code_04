@@ -1,0 +1,47 @@
+"use strict";
+const {withTenantTransaction}=require("../utils/tenant-database");
+const {loadIntent,history,paid,matchRefund,record,reviewedBinding}=require("./owner-review");
+const {resolvePaymentGateway,PURPOSES}=require("./payment-gateway-resolver");
+
+function requireMatch(ok) {
+  if(!ok)throw Object.assign(new Error("Refund evidence requires review"),{code:"REFUND_REVIEW_REQUIRED"});
+}
+
+async function refundWebhook(event,intents,dependencies={}) {
+  const payment=event.payload?.payload?.payment?.entity;
+  const refund=event.payload?.payload?.refund?.entity;
+  if(!event.gateway_account_id)return {paymentIntentId:null,skipped:true};
+  requireMatch(event.provider==="razorpay" && event.webhook_secret_ref && event.tenant_id && event.property_id &&
+    event.payload.event===event.event_type && /^order_[A-Za-z0-9]+$/.test(payment?.order_id) &&
+    payment.id===refund?.payment_id && /^pay_[A-Za-z0-9]+$/.test(payment.id) && /^rfnd_[A-Za-z0-9]+$/.test(refund?.id));
+  const intent=await intents.findForVerification({providerOrderId:payment.order_id});
+  requireMatch(intent?.tenant_id===event.tenant_id && String(intent.property_id)===String(event.property_id) &&
+    intent.provider===event.provider && intent.merchant_ref===event.merchant_ref &&
+    intent.gateway_account_id===event.gateway_account_id && intent.provider_payment_id===payment.id &&
+    intent.provider_order_id===payment.order_id && intent.operation==="FOOD_ORDER_PAYMENT" &&
+    payment.currency==="INR" && payment.amount===Number(intent.expected_amount_minor));
+  const scope={tenantId:intent.tenant_id,propertyId:String(intent.property_id),propertySlug:intent.hotel_slug};
+  const {i,ledger}=await (dependencies.transaction||withTenantTransaction)(scope,async c=>({
+    i:await loadIntent(c,scope,intent.id),ledger:await history(c,scope,[intent.id])
+  }),{readOnly:true});
+  requireMatch(paid(i) && i.gateway_account_id===intent.gateway_account_id && i.provider_payment_id===payment.id);
+  // Never issue a refund in response to a notification. Resolve only a prior
+  // owner reservation, including a provider response lost after submission.
+  const row=ledger.find(r=>r.request_id===refund.receipt && r.payment_id===payment.id);
+  requireMatch(row);
+  matchRefund(row,refund);
+  if(["failed","processed"].includes(row.status)){
+    requireMatch(row.status===refund.status || event.event_type==="refund.created");
+    return {paymentIntentId:i.id,duplicate:true};
+  }
+  const binding=await (dependencies.resolve||resolvePaymentGateway)({...scope,provider:i.provider,
+    purpose:PURPOSES.RECONCILE,paymentIntent:i});
+  const adapter=reviewedBinding(i,binding,row.mode);
+  const remote=(await adapter.listRefunds(payment.id)).filter(r=>r.id===refund.id);
+  requireMatch(remote.length===1);
+  matchRefund(row,remote[0]);
+  requireMatch(event.event_type==="refund.created" || event.event_type==="refund."+remote[0].status);
+  await (dependencies.record||record)(scope,row,remote[0]);
+  return {paymentIntentId:i.id};
+}
+module.exports={refundWebhook};

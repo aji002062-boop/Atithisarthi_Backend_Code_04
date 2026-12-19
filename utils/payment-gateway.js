@@ -549,10 +549,32 @@ function createRazorpayCredentialAdapter({
     return result.items;
   }
 
+  async function settlementPage(day,skip) {
+    if(!/^\d{4}-\d\d-\d\d$/.test(day)||!Number.isInteger(skip)||skip<0||skip>400)throw Error("Invalid settlement range");
+    const [year,month,date]=day.split("-");
+    const result=await providerRequest("/settlements/recon/combined?year="+year+"&month="+month+"&day="+date+"&count=100&skip="+skip,
+      {method:"GET",redirect:"error"});
+    if(!Array.isArray(result.items)||result.items.length>100)throw Error("Incomplete reconciliation");
+    return result.items;
+  }
+  async function settlementById(id) {
+    if(!/^setl_[A-Za-z0-9]+$/.test(id))throw Error("Invalid settlement");
+    return providerRequest("/settlements/"+id,{method:"GET",redirect:"error"});
+  }
   async function createTestRefund(paymentId, amountMinor, receipt) {
-    if (!options.keyId.startsWith("rzp_test_") || !/^pay_[A-Za-z0-9]+$/.test(paymentId) ||
+    if (!options.keyId.startsWith("rzp_test_")) throw new Error("TEST refund refused");
+    return submitRefund(paymentId,amountMinor,receipt);
+  }
+  async function createLiveRefund(paymentId,amountMinor,receipt) {
+    if (!options.keyId.startsWith("rzp_live_") || !getPaymentGatewayConfig().isProduction ||
+      options.apiBaseUrl!=="https://api.razorpay.com/v1" ||
+      require("../saas/config").readSaasConfig().productionActivationEnabled!==true) throw Error("LIVE refund refused");
+    return submitRefund(paymentId,amountMinor,receipt);
+  }
+  async function submitRefund(paymentId,amountMinor,receipt) {
+    if (!/^pay_[A-Za-z0-9]+$/.test(paymentId) ||
         !Number.isSafeInteger(amountMinor) || amountMinor < 100 || !/^[0-9a-f-]{36}$/i.test(receipt)) {
-      throw new Error("TEST refund refused");
+      throw new Error("Invalid refund request");
     }
     return providerRequest(`/payments/${encodeURIComponent(paymentId)}/refund`, {
       method: "POST", redirect: "error",
@@ -603,6 +625,9 @@ function createRazorpayCredentialAdapter({
     getOrderPayments,
     listRefunds,
     createTestRefund,
+    createLiveRefund,
+    settlementPage,
+    settlementById,
     verifyCheckoutEvidence,
     verifyWebhook,
     testConnection

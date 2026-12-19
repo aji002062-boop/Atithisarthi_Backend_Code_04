@@ -88,6 +88,9 @@ async function processInboxRecord({
     }
     return processTransferEvent(db, record);
   }
+  if(["refund.created","refund.processed","refund.failed"].includes(eventType)){
+    return require("../payments/refund-webhook").refundWebhook(record,intentStore||new PaymentIntentStore(db));
+  }
   if (!["payment.authorized", "payment.captured", "payment.failed", "order.paid"].includes(eventType)) {
     return { paymentIntentId: null, skipped: true };
   }

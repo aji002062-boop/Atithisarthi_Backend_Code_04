@@ -120,6 +120,10 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
     if (command.operation === "payments.record") throw task8Error("TASK8_SIGNED_EVIDENCE_REQUIRED");
     await require("./domain-proof").bindDomainProof(store,req,command);
     const data = await store.execute(req, command);
+    if(command.operation==="domains.verify" && command.payload.simulation===false && data?.ownershipVerified===true) {
+      const observation=await require("./release-check").inspectDomain(store,req,command,data).catch(()=>null);
+      return res.json({success:true,data:{...data,observation}});
+    }
     if (command.operation === "lifecycle.transition" && data?.propertySlug) {
       const {invalidateCachedPublicRoutePrefix} = require("../utils/public-route-cache");
       for (const kind of ["hotel","menu","gallery","testimonials","popup-notification","rooms"]) {
@@ -130,6 +134,17 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
       require("../utils/hotel-ordering-settings").invalidateHotelOrderingSettings(data.settingsSlug);
     }
     return res.json({ success: true, data });
+  }));
+  router.post("/release-check",guarded(async (req,res)=>{
+    const payload=z.object({tenantId:z.string().uuid()}).strict().parse(req.body);
+    const detail=await store.execute(req,{operation:"tenants.get",payload});
+    return res.json({success:true,data:require("./release-check").releaseCheck(detail,payload.tenantId)});
+  }));
+  router.post("/preview-terms",stepupLimiter,guarded(async (req,res)=>{
+    const {password,...selection}=require("./term-rehearsal").input.parse(req.body);
+    await reauthenticate(req,password);
+    const data=await store.previewTerms(req,selection);
+    return res.json({success:true,data});
   }));
   router.post("/test-billing-evidence", guarded(async (req, res) => {
     const input = req.body;
