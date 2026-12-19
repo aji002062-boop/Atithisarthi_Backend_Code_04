@@ -54,21 +54,35 @@ async function lookupAdapter(scope,r) {
   const binding=await resolvePaymentGateway({...scope,provider:"razorpay",purpose:PURPOSES.NEW_PAYMENT});
   return binding.kind==="PER_PROPERTY" && binding.mode==="TEST" ? binding.adapter : null;
 }
-async function verify(r,adapter) {
-  if (!eligible(r) || adapter?.provider!=="razorpay" || !adapter.publicKeyId?.startsWith("rzp_test_")) return false;
+async function checkEvidence(r,adapter) {
+  if (!eligible(r) || adapter?.provider!=="razorpay" || !adapter.publicKeyId?.startsWith("rzp_test_"))
+    return "The original TEST receipt cannot be checked using this account.";
   if (adapter.publicKeyId===r.original_key && !adapter.verifyCheckoutEvidence({
     gatewayOrderId:r.gateway_order_id,gatewayPaymentId:r.gateway_payment_id,gatewaySignature:r.gateway_signature
-  })) return false;
+  })) return "The original checkout signature did not match. Review the saved receipt.";
   const attempts=await adapter.getOrderPayments(r.gateway_order_id);
+  if (!Array.isArray(attempts) || !attempts.length) return "The TEST account returned no payment attempts for the original order.";
   const matches=p=>p.order_id===r.gateway_order_id && p.amount===minor(r) && p.currency===r.payment_currency;
-  if (!Array.isArray(attempts) || attempts.length!==2 || !attempts.every(matches)) return false;
+  if (!attempts.every(matches)) return "Order, amount or currency differs from the recorded receipt.";
   const first=attempts.find(p=>p.id===r.failed_payment);
   const last=attempts.find(p=>p.id===r.gateway_payment_id);
-  if (first?.status!=="failed" || first.captured===true || last?.status!=="captured" || last.captured!==true ||
-      last.amount_refunded!==0 || last.refund_status) return false;
+  if (!first || !last) return "The TEST merchant history does not include both recorded attempts.";
+  if (attempts.length!==2) return "Razorpay lists additional attempts. Review the original order.";
+  if (first.status!=="failed" || first.captured===true) return "The initial decline could not be confirmed.";
+  if (last.status!=="captured" || last.captured!==true) return "Razorpay did not confirm capture on the recorded retry.";
+  if (last.amount_refunded!==0 || last.refund_status) return "The refund balance needs separate verification.";
   const {raw}=await adapter.getPaymentStatus(r.gateway_payment_id);
-  return !!raw && raw.id===last.id && matches(raw) && raw.status==="captured" && raw.captured===true &&
-    raw.amount_refunded===0 && !raw.refund_status;
+  if (!raw || raw.id!==last.id || !matches(raw) || raw.status!=="captured" || raw.captured!==true ||
+    raw.amount_refunded!==0 || raw.refund_status) return "The payment lookup differs from the order history.";
+  return null;
+}
+async function verificationIssue(row,adapter) {
+  try { return await checkEvidence(row,adapter); }
+  catch(error) {
+    if ([400,404].includes(error.providerStatus)) return "The current TEST account could not retrieve the historical Razorpay record. Review it in the original merchant dashboard.";
+    if ([401,403].includes(error.providerStatus)) return "Razorpay denied this TEST account access. Verify the saved connection.";
+    return "Razorpay lookup unavailable. Retry later.";
+  }
 }
 async function reconcileLegacy(scope,id,check) {
   // The caller can only choose a local order. Never trust a user-supplied
@@ -76,10 +90,9 @@ async function reconcileLegacy(scope,id,check) {
   const row=await withTenantTransaction(scope,async c=>
     (await c.query(sql+" and o.id=$4",[...ids(scope),id])).rows[0],{readOnly:true});
   check(row && eligible(row),"No eligible historical retry for this property.",404);
-  let matched=false;
-  try { matched=await verify(row,await lookupAdapter(scope,row)); }
-  catch { /* Do not leak merchant credentials or provider diagnostics. */ }
-  check(matched,"Could not confirm both attempts with the TEST merchant. Check the original Razorpay account. No records changed.");
+  const adapter=await lookupAdapter(scope,row);
+  const issue=await verificationIssue(row,adapter);
+  check(!issue,issue+" No records changed.");
   return "Razorpay confirmed the failed attempt and later TEST capture for #" + row.id + ". The original order remains locked.";
 }
-module.exports={list,reconcileLegacy,eligible,verify,summarize};
+module.exports={list,reconcileLegacy,eligible,verificationIssue,summarize};

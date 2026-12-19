@@ -6,7 +6,8 @@ process.env.NODE_ENV="test";
 process.env.SUPABASE_URL="https://fixture.invalid";
 process.env.SUPABASE_SERVICE_ROLE_KEY=crypto.randomUUID();
 process.env.JWT_SECRET=crypto.randomUUID();
-const {eligible,verify,summarize}=require("../payments/legacy-paid-retry");
+const {eligible,verificationIssue,summarize}=require("../payments/legacy-paid-retry");
+const verify=async(r,a)=>(await verificationIssue(r,a))===null;
 const {receiptStatus,gatewayControlsOrder,foodSalesRows}=require("../utils/gateway-order");
 const {isCountableTrendOrder}=require("../utils/staff-order-trend");
 const row=Object.freeze({
@@ -62,4 +63,15 @@ test("owner review distinguishes recorded payment from provider recheck and omit
   assert.deepEqual(result.conflicts,[]);
   assert.deepEqual(result.legacyRetries,[{order:"100",amountMinor:23100,failedAt:row.failed_at,paidAt:row.payment_verified_at}]);
   assert.doesNotMatch(JSON.stringify(result),/pay_paid|pay_failed|order_qa|rzp_test|signature|confirmedAt/);
+});
+test("unavailable merchant history stays unverified with no raw diagnostic or account identifier",async()=>{
+  for(const status of [400,404,403,503]){
+    const issue=await verificationIssue(row,{...adapter(),getOrderPayments:async()=>{
+      throw Object.assign(new Error("private merchant information"),{providerStatus:status});
+    }});
+    assert.match(issue,/TEST account|unavailable/);
+    assert.doesNotMatch(issue,/private merchant information|pay_paid|order_qa/);
+  }
+  assert.match(await verificationIssue(row,adapter([])),/no payment attempts/);
+  assert.match(await verificationIssue(row,adapter([captured])),/both recorded attempts/);
 });
