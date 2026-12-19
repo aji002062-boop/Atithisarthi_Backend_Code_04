@@ -174,6 +174,12 @@ function isMissingPopupNotificationsRelationError(error) {
   );
 }
 
+async function websiteOrdering(req,settings,hotel,theme) {
+  const release=hotel.sh_guest_release;
+  const checkout=await require("../payments/commercial-checkout").guestCheckout(getTenantRequestScope(req),release,settings);
+  return mapPublicOrderingSettings(require("../saas/site-origin").guestOrdering(settings,release,checkout),theme);
+}
+
 function mapPublicOrderingSettings(settings = {}, theme) {
   const accepting = require("../utils/business-hours").accepting(theme);
   const normalizedSettings =
@@ -222,7 +228,7 @@ router.get("/hotel/:slug", async (req, res) => {
         ...cachedPayload,
         hotel: {
           ...cachedPayload.hotel,
-          ordering: mapPublicOrderingSettings(require("../saas/site-origin").guestOrdering(orderingSettings,hotelAccess.sh_guest_release), cachedPayload.hotel.theme)
+          ordering: await websiteOrdering(req,orderingSettings,hotelAccess,cachedPayload.hotel.theme)
         }
       };
       res.set("Cache-Control", PUBLIC_ROUTE_CACHE_CONTROL);
@@ -262,7 +268,7 @@ router.get("/hotel/:slug", async (req, res) => {
       success: true,
       hotel: {
         ...data,
-        ordering: mapPublicOrderingSettings(require("../saas/site-origin").guestOrdering(orderingSettings,hotelAccess.sh_guest_release), data.theme)
+        ordering: await websiteOrdering(req,orderingSettings,hotelAccess,data.theme)
       }
     };
 

@@ -457,6 +457,7 @@ function createRazorpayCredentialAdapter({
     assertRazorpayRuntimeOptions(options);
     const response = await fetchWithProviderTimeout(`${options.apiBaseUrl}${path}`, {
       ...requestOptions,
+      redirect: "error",
       headers: {
         Authorization: buildRazorpayAuthHeader(options.keyId, options.keySecret),
         ...(requestOptions.headers || {})

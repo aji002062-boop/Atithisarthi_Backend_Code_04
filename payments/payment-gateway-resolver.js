@@ -97,11 +97,12 @@ function createBoundAdapter(row) {
     );
   }
   const mode = String(row.mode || "").toUpperCase();
-  if ((mode === "TEST" && !String(row.key_id).startsWith("rzp_test_")) ||
+  if (!["TEST","LIVE"].includes(mode) || (mode === "TEST" && !String(row.key_id).startsWith("rzp_test_")) ||
       (mode === "LIVE" && !String(row.key_id).startsWith("rzp_live_"))) {
     throw new GatewayResolutionError("PAYMENT_GATEWAY_MODE_MISMATCH", "The payment credential mode is invalid");
   }
-  if (mode === "LIVE" && (!env.isProduction || require("../saas/config").readSaasConfig().productionActivationEnabled!==true)) {
+  // Existing intents must remain verifiable after withdrawal or expiry.
+  if (mode === "LIVE" && (!env.isProduction || getPaymentGatewayConfig().razorpay.apiBaseUrl!=="https://api.razorpay.com/v1")) {
     throw new GatewayResolutionError("LIVE_GATEWAY_REFUSED", "Live payment credentials are disabled outside production");
   }
   const config = getPaymentGatewayConfig();
@@ -138,6 +139,7 @@ async function resolvePaymentGateway({
   propertyId,
   provider = "razorpay",
   purpose,
+  commercialCheckout = false,
   paymentIntent = null,
   repository = new PostgresGatewayRepository()
 } = {}) {
@@ -160,6 +162,10 @@ async function resolvePaymentGateway({
       );
     }
     const resolutionMode = String(policy?.resolution_mode || "LEGACY_GLOBAL").toUpperCase();
+    if (commercialCheckout && (resolutionMode!=="PER_PROPERTY" || policy?.mode!=="LIVE" ||
+        !require("./commercial-checkout").productionMerchantRuntime())) {
+      throw new GatewayResolutionError("LIVE_GATEWAY_REFUSED","Online payment is unavailable for this website.",409);
+    }
     if (resolutionMode === "LEGACY_GLOBAL") {
       if (!isPaymentGatewayConfigured()) {
         throw new GatewayResolutionError("LEGACY_GATEWAY_NOT_READY", "The legacy payment gateway is not ready");
@@ -181,6 +187,9 @@ async function resolvePaymentGateway({
       );
     }
     const row = await repository.resolveActiveCredential(scope, normalizedProvider);
+    if (row && (row.mode!==policy?.mode || (row.mode==="LIVE")!==commercialCheckout)) {
+      throw new GatewayResolutionError("PAYMENT_GATEWAY_MODE_MISMATCH","Refresh this property's checkout.",409);
+    }
     if (!row) {
       throw new GatewayResolutionError(
         "PROPERTY_GATEWAY_NOT_READY",

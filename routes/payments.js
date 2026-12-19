@@ -661,6 +661,7 @@ function getPaymentGatewayReadiness() {
     mode: config.isProduction ? "production" : "test",
     perHotelGateway: {
       enabled: !!env.perHotelPaymentGatewayEnabled,
+      liveRuntimeReady: require("../payments/commercial-checkout").productionMerchantRuntime(),
       policyControlled: true,
       failClosed: true,
       explicitPolicyRequired:
@@ -1066,7 +1067,9 @@ router.post("/init", publicPaymentInitLimiter, validateBody(paymentInitSchema), 
     if (!hotelAccess) {
       return;
     }
-    if (hotelAccess.sh_guest_release !== "legacy") {
+    const commercialCheckout=hotelAccess.sh_guest_release==="cash";
+    if (hotelAccess.sh_guest_release !== "legacy" && !(commercialCheckout &&
+        req.headers.origin==="https://"+hotelAccess.primary_domain?.toLowerCase())) {
       return res.status(403).json({success:false,message:"Online payment is not enabled for this website."});
     }
 
@@ -1074,7 +1077,7 @@ router.post("/init", publicPaymentInitLimiter, validateBody(paymentInitSchema), 
       return;
     }
 
-    const orderingSettings = await fetchHotelOrderingSettings(hotelSlug);
+    const orderingSettings = await fetchHotelOrderingSettings(hotelSlug,{supabaseClient:supabase});
 
     if (orderingSettings.customerOrderingEnabled === false) {
       return res.status(403).json(buildCustomerOrderingDisabledPayload(orderingSettings));
@@ -1144,12 +1147,23 @@ router.post("/init", publicPaymentInitLimiter, validateBody(paymentInitSchema), 
 
     const config = getPaymentGatewayConfig();
     const tenantScope = getTenantRequestScope(req);
+    const {guestCheckout,matchesCheckout,currentRelease}=require("../payments/commercial-checkout");
+    if (commercialCheckout && !await guestCheckout(tenantScope,hotelAccess.sh_guest_release,orderingSettings)) {
+      return res.status(409).json({success:false,message:"Online payment is unavailable for this website."});
+    }
     let gatewayResolution = await resolvePaymentGateway({
       tenantId: tenantScope.tenantId,
       propertyId: tenantScope.propertyId,
       provider: config.provider,
-      purpose: PURPOSES.NEW_PAYMENT
+      purpose: PURPOSES.NEW_PAYMENT, commercialCheckout
     });
+    const currentGateway=gatewayResolution;
+    function assertCurrentCheckout(binding) {
+      if (!matchesCheckout(hotelAccess.sh_guest_release,binding,currentGateway)) {
+        throw new GatewayResolutionError("PAYMENT_GATEWAY_BINDING_MISMATCH","Start a new checkout for this property.",409);
+      }
+    }
+    assertCurrentCheckout(gatewayResolution);
     let adapter = gatewayResolution.adapter;
     const receipt = buildReceipt(hotelSlug);
     const paymentRouteSettings = await getHotelPaymentRouteSettings(hotelSlug);
@@ -1222,6 +1236,7 @@ router.post("/init", publicPaymentInitLimiter, validateBody(paymentInitSchema), 
         purpose: PURPOSES.VERIFY,
         paymentIntent
       });
+      assertCurrentCheckout(gatewayResolution);
       adapter = gatewayResolution.adapter;
       const existingOrder = await getIntentLinkedOrder(paymentIntent);
       if (paymentIntent.provider_order_id || paymentIntent.provider_creation_started_at) {
@@ -1230,6 +1245,9 @@ router.post("/init", publicPaymentInitLimiter, validateBody(paymentInitSchema), 
       }
     }
 
+    if (commercialCheckout && !await currentRelease(tenantScope)) {
+      throw new GatewayResolutionError("LIVE_GATEWAY_REFUSED","The website is no longer taking payments.",409);
+    }
     paymentIntent = await paymentIntentStore.claimProviderCreation(paymentIntent.id);
     if (paymentIntent.provider_order_id || paymentIntent.requires_reconciliation) {
       await paymentIntentStore.assertCheckoutOpen(paymentIntent);

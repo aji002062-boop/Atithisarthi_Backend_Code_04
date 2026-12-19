@@ -9,8 +9,10 @@ function isGuestHostname(host) {
 // No positive cache: withdrawal and expiry must work across all replicas.
 function guestOriginHost(req) {
   const origin = req.headers?.origin;
+  const payment = (["GET","OPTIONS"].includes(req.method) && req.path==="/api/payments/readiness") ||
+    (["POST","OPTIONS"].includes(req.method) && /^\/api\/payments\/(?:init|verify|reconcile|fail)$/.test(req.path));
   if (!["GET","POST","OPTIONS","HEAD"].includes(req.method) || !origin ||
-    !/^\/api\/(?:tenant\/resolve|public\/(?:hotel|gallery|menu|testimonials|popup-notification|rooms|qr|assistant)|orders|order-tracking|inquiries|contact-submissions|reservations|testimonials)(?:\/|$)/.test(req.path)) return "";
+    !(payment || /^\/api\/(?:tenant\/resolve|public\/(?:hotel|gallery|menu|testimonials|popup-notification|rooms|qr|assistant)|orders|order-tracking|inquiries|contact-submissions|reservations|testimonials)(?:\/|$)/.test(req.path))) return "";
   const host = origin.slice(8);
   return origin==="https://"+host && isGuestHostname(host) ? host : "";
 }
@@ -20,10 +22,11 @@ function matchesRelease(row,host) {
     (row.sh_guest_release==="on" || row.sh_guest_release==="cash");
 }
 
-function guestOrdering(settings, release) {
-  if (release==="legacy") return settings;
+function guestOrdering(settings, release, checkout) {
+  if (release==="legacy") return checkout===false ? {...settings,secureOnlinePaymentEnabled:false} : settings;
   return {...settings, customerOrderingEnabled:release==="cash" && settings?.customerOrderingEnabled===true,
     cashOnDeliveryEnabled:release==="cash" && settings?.cashOnDeliveryEnabled===true,
-    manualUpiPaymentEnabled:false, secureOnlinePaymentEnabled:false, whatsappOrderingEnabled:false};
+    manualUpiPaymentEnabled:false, secureOnlinePaymentEnabled:release==="cash" && checkout===true &&
+      settings?.customerOrderingEnabled===true && settings?.secureOnlinePaymentEnabled===true, whatsappOrderingEnabled:false};
 }
 module.exports={isGuestHostname,guestOriginHost,matchesRelease,guestOrdering};

@@ -261,11 +261,18 @@ function createDomainVerificationProbe({ enabled = false, expectedIngress, expec
         }
         requireValue(matched, "OWNERSHIP_UNVERIFIED");
         flags.ownershipVerified = true;
-        let name = job.hostname, hops = 0;
+        let name = job.hostname, hops = 0, flattened = false;
         const visited = new Set([name]);
         while (name !== expectedIngress) {
           requireValue(hops < 4, "CNAME_LIMIT");
           const answers = await resolve("resolveCname", name, undefined, true);
+          // Cloudflare flattens proxied records. Only our own direct subdomains
+          // may substitute identical ingress sets for a visible CNAME chain.
+          if (!answers.length && !hops && expectedIngress==="www.servehotels.xyz" &&
+              /^[a-z0-9-]+\.servehotels\.xyz$/.test(name)) {
+            flattened=true;
+            break;
+          }
           requireValue(answers.length === 1 && typeof answers[0] === "string", "INGRESS_UNVERIFIED");
           const next = answers[0].toLowerCase().replace(/\.$/, "");
           requireValue(strictHostname(next), "CNAME_UNSAFE");
@@ -275,6 +282,7 @@ function createDomainVerificationProbe({ enabled = false, expectedIngress, expec
         const [hostAddresses, ingressAddresses] = await Promise.all([addresses(job.hostname), addresses(expectedIngress)]);
         flags.publicAddressesVerified = true;
         const approved = new Set(ingressAddresses.map(address => addressKey(address.address)));
+        if (flattened) requireValue(hostAddresses.length===approved.size,"INGRESS_ADDRESS_MISMATCH");
         // Require all host answers to be approved, not just one lucky CDN overlap.
         requireValue(hostAddresses.every(address => approved.has(addressKey(address.address))), "INGRESS_ADDRESS_MISMATCH");
         chosen = hostAddresses;

@@ -37,11 +37,14 @@ function gatewayFixture(overrides = {}) {
   const scope={tenantId:"tenant", propertyId:12, propertySlug:"fixture"};
   const router = { use(){}, ...Object.fromEntries(["get","put","post","patch"].map(method=>[method,
     (url,...handlers)=>{routes[method+url]=handlers.at(-1)}]))};
-  const ctx = {router, supabase:{}, env:{isProduction:false},readSaasConfig:()=>({productionActivationEnabled:false}),
+  const ctx = {router, supabase:{}, env:{isProduction:false},
+    commercial:{currentRelease:async()=>false,status:async()=>current},
+    owner:()=>scope,ownerDigest:async()=>"hash",bcrypt:{compare:async pin=>pin==="fixture"},
     getTenantRequestScope:()=>scope,validateBody:()=>{},gatewayTestConnectionSchema,
     gatewayConfigureSchema:{},gatewayEnabledSchema:{},gatewayResolutionSchema:{},PURPOSES:{NEW_PAYMENT:"new"},
     withTenantTransaction:async (s,fn)=>fn({query:async(sql,args)=>{
-      if(sql.includes("get_property_gateway_status")) return {rows:[current]};
+      if(sql.includes("get_property_gateway_status") || sql.includes("advisory_xact_lock") ||
+        sql.includes("hotel_ordering_settings")) return {rows:[current]};
       calls.push([sql,args]);return {rows:[]};
     }}),
     resolvePaymentGateway:async ({tenantId,propertyId})=>{
@@ -79,23 +82,49 @@ test("LIVE remains blocked with activation off even if the host runs production 
     assert.equal(body.keySecret,"");assert.equal(body.webhookSecret,"");assert.equal(calls.length,0);
   }
 });
-test("future LIVE setup requires explicit confirmation, online checkout off and a separate account",async()=>{
+test("LIVE setup requires PIN, explicit confirmation, online checkout off and a separate staged account",async()=>{
   let on=true,complete=false;
-  const {send,calls}=gatewayFixture({env:{isProduction:true},readSaasConfig:()=>({productionActivationEnabled:true}),
+  const {send,calls,current}=gatewayFixture({env:{isProduction:true},
+    commercial:{currentRelease:async()=>true,status:async()=>current},
     fetchHotelOrderingSettings:async()=>({secureOnlinePaymentEnabled:on}),
     readGatewayEvidence:async()=>({}),verifiedTestCycle:()=>complete,
     reviewAccount:async row=>({accountId:row.gateway_account_id,credentialRef:row.credential_ref})});
-  const payload=()=>({mode:"LIVE",keyId:"rzp_live_fixture",keySecret:"example-value",webhookSecret:"another-value",provider:"razorpay"});
+  const payload=()=>({mode:"LIVE",keyId:"rzp_live_fixture",keySecret:"example-value",webhookSecret:"another-value",provider:"razorpay",currentPin:"fixture"});
   assert.equal((await send("put/",{...payload(),confirmLive:true})).code,409);
   on=false;
   assert.equal((await send("put/",payload())).code,409);
+  assert.equal((await send("put/",{...payload(),confirmLive:true,currentPin:"wrong"})).code,403);
   assert.equal(calls.length,0);
   assert.equal((await send("put/",{...payload(),confirmLive:true})).code,409);
   assert.deepEqual(calls,["auth"]);
   calls.length=0;complete=true;
   assert.equal((await send("put/",{...payload(),confirmLive:true})).code,200);
-  assert.equal(calls.length,2);assert.equal(calls[0],"auth");assert.equal(calls[1][1][1],"LIVE");
+  assert.equal(calls.length,3);assert.equal(calls[0],"auth");assert.equal(calls[1][1][1],"LIVE");
+  assert.match(calls[2][0],/set_property_gateway_enabled\(false/);
   assert.equal(calls[1][1][8],null);
+});
+
+test("a fresh merchant can stage LIVE keys and only the owner may enable the exact confirmed webhook",async()=>{
+  const {send,calls,current}=gatewayFixture({
+    commercial:{currentRelease:async()=>true,status:async()=>current},
+    fetchHotelOrderingSettings:async()=>({secureOnlinePaymentEnabled:false})});
+  Object.assign(current,{configured:false,resolution_mode:"LEGACY_GLOBAL",mode:null,credential_ref:null});
+  const body={mode:"LIVE",provider:"razorpay",keyId:"rzp_live_fixture",keySecret:"example-value",
+    webhookSecret:"another-value",currentPin:"fixture",confirmLive:true};
+  assert.equal((await send("put/",body)).code,201);
+  assert.equal(body.currentPin,"");
+  assert.match(calls[2][0],/resolution\('PER_PROPERTY'/);
+  assert.match(calls[3][0],/gateway_enabled\(false/);
+  Object.assign(current,{configured:true,resolution_mode:"PER_PROPERTY",mode:"LIVE",
+    account_status:"DISABLED",credential_ref:"v2",webhook_configured:true});
+  const consent={enabled:true,credentialRef:"v2",currentPin:"fixture",confirmWebhook:true};
+  calls.length=0;
+  for(const patch of [{currentPin:"wrong"},{confirmWebhook:false},{credentialRef:"replaced"}])
+    assert.equal((await send("patch/enabled",{...consent,...patch})).code,403);
+  assert.equal((await send("patch/resolution",{resolutionMode:"LEGACY_GLOBAL"})).code,409);
+  assert.equal(calls.length,0);
+  assert.equal((await send("patch/enabled",consent)).code,200);
+  assert.equal(calls.length,1);
 });
 
 test("only definite provider refusals allow a new checkout attempt", async t => {
@@ -144,7 +173,7 @@ test("website sends safe refusal once and on replay, but preserves uncertain cla
     const replay=scenario==="replayed";
     if(replay) Object.assign(intent,{status:"FAILED",last_error_code:"PROVIDER_ORDER_REJECTED"});
     const scope = {
-      intentResult:{intent,reused:replay}, config:{currency:"INR"},amountMinor:3150,receipt:"fixture",
+      intentResult:{intent,reused:replay}, commercialCheckout:false,config:{currency:"INR"},amountMinor:3150,receipt:"fixture",
       paymentNotes:{},paymentRouteTransfer:{},paymentLogMeta:{},logger:{warn(){}},
       res:{status(code){this.code=code;return this},json(body){return {code:this.code,body}}},
       paymentIntentStore:{claimProviderCreation:async()=>intent,

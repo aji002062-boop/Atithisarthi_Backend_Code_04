@@ -24,10 +24,14 @@ const gatewayConfigureSchema = z.object({
   keyId: keyIdSchema,
   keySecret: writeOnlySecretSchema,
   webhookSecret: writeOnlySecretSchema,
-  confirmLive: z.literal(true).optional()
-});
+  confirmLive: z.literal(true).optional(),
+  currentPin: z.string().regex(/^\d{4,12}$/).optional()
+}).strict();
 
-const gatewayEnabledSchema = z.object({ enabled: z.boolean() });
+const gatewayEnabledSchema = z.object({ enabled: z.boolean(),
+  currentPin:z.string().regex(/^\d{4,12}$/).optional(),
+  credentialRef:z.string().max(160).optional(),confirmWebhook:z.literal(true).optional()
+}).strict();
 const gatewayResolutionSchema = z.object({
   resolutionMode: z.enum(["LEGACY_GLOBAL", "PER_PROPERTY"])
 });

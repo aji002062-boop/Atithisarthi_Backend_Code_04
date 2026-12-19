@@ -3361,6 +3361,18 @@ router.patch(
         manualUpiPaymentEnabled
       } = req.validatedBody;
       let data;
+      if (secureOnlinePaymentEnabled && env.perHotelPaymentGatewayEnabled) {
+        const checkout=require("../payments/commercial-checkout");
+        const scope=getTenantRequestScope(req);
+        const row=await require("../utils/tenant-database").withTenantTransaction(scope,checkout.status,{readOnly:true});
+        const published=await checkout.currentRelease(scope);
+        if (row?.mode==="LIVE" || published) {
+          if (req.staffRole!=="owner" || req.authPrincipal?.role!=="owner")
+            return res.status(403).json({success:false,message:"Only the owner can enable commercial payments."});
+          if (!published || !checkout.merchantReady(row))
+            return res.status(409).json({success:false,message:"Approve website orders and enable this property's LIVE gateway first."});
+        }
+      }
       if (
         env.tenantRuntimeStaffOrderingSettingsEnabled ||
         env.tenantRuntimeWritesEnabled

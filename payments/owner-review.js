@@ -93,7 +93,7 @@ async function review(scope, offset, gateway) {
         const ledger = refunds.filter(r => r.intent_id === i.id);
         const {refundedMinor,open} = summary(ledger);
         const sameAccount=i.gateway_account_id===gateway.accountId && i.merchant_ref===gateway.merchantRef && i.credential_ref===gateway.credentialRef &&
-          (gateway.mode==="TEST" || (gateway.mode==="LIVE" && liveApproved()));
+          (gateway.mode==="TEST" || (gateway.mode==="LIVE" && require("../config/env").env.isProduction));
         const canCheck = !i.closed_at && sameAccount && bound(i) && (paid(i) || (["PENDING","CREATED","AUTHORIZED"].includes(i.status) &&
           i.order_status === "payment_pending" && i.payment_status === "unpaid"));
         return { intentId:i.id, order:i.order_id, createdAt:i.created_at, status:i.status,
@@ -103,7 +103,7 @@ async function review(scope, offset, gateway) {
             !!open || (!i.closed_at && !canCheck && !["FAILED","CANCELLED"].includes(i.status)),
           refunds:ledger.map(r => ({status:r.status,amountMinor:Number(r.amount_minor),reason:r.reason,at:r.created_at})),
           canCompare:!!(paid(i) && sameAccount && !open),
-          canRefund:!!(paid(i) && sameAccount && !open && Number(i.expected_amount_minor)-refundedMinor >= 100)
+          canRefund:!!(paid(i) && sameAccount && (gateway.mode==="TEST" || liveApproved()) && !open && Number(i.expected_amount_minor)-refundedMinor >= 100)
         };
       })
     };
@@ -126,7 +126,7 @@ function testBinding(i, binding) {
 function reviewedBinding(i,binding,mode) {
   if(mode==="TEST")return testBinding(i,binding);
   const a=binding.adapter;
-  check(mode==="LIVE" && liveApproved() && binding.kind==="PER_PROPERTY" &&
+  check(mode==="LIVE" && require("../config/env").env.isProduction && binding.kind==="PER_PROPERTY" &&
     binding.mode==="LIVE" && binding.gatewayAccountId===i.gateway_account_id &&
     a.merchantRef===i.merchant_ref && a.credentialRef===i.credential_ref &&
     a.publicKeyId.startsWith("rzp_live_"),"LIVE processing is locked or the account does not match.");
@@ -387,5 +387,5 @@ function registerReview(router,getStatus) {
   router.post("/reconcile",limit("review",60),submit(z.union([reconcileSchema,historical,settlement.schema])));
   router.post("/refund",limit("refund",6),submit(liveApproved()?z.union([refundSchema,liveRefundSchema]):refundSchema));
 }
-module.exports = {registerReview,attachRefunds,owner,refundSchema,reconcilePending,testBinding,matchRefund,verifyBalance,
+module.exports = {registerReview,attachRefunds,owner,ownerDigest,refundSchema,reconcilePending,testBinding,matchRefund,verifyBalance,
   authorizeAmount,summary,paid,reviewedBinding,record,history,loadIntent,inspectOpenOrder};
