@@ -554,7 +554,7 @@ router.patch("/submissions/:publicReference", qrWriteLimiter, validateBody(secur
       const message = code === "QR_SUBMISSION_CHANGED"
         ? "This order was updated by another user. The latest version has been loaded."
         : code === "QR_EDIT_LOCKED"
-          ? "This order is already being prepared and can no longer be edited. Please contact restaurant staff."
+          ? "Editing has closed for these items. Please contact restaurant staff for changes."
           : "This QR order could not be updated.";
       return res.status(status).json({ success: false, code, message, currentVersion: result?.currentVersion });
     }
@@ -606,7 +606,8 @@ router.get("/submissions/:publicReference", qrContextLimiter, async (req, res) =
       if (roundResult.error) throw roundResult.error;
       kitchenStatus = roundResult.data?.status || submission.status;
     }
-    const editable = ["pending", "new", "received"].includes(String(kitchenStatus).toLowerCase()) &&
+    const editable = ["pending", "new"].includes(submission.status) &&
+      ["pending", "new", "received"].includes(String(kitchenStatus).toLowerCase()) &&
       (!submission.edit_expires_at || Date.parse(submission.edit_expires_at) > Date.now());
     res.set("Cache-Control", "no-store");
     return res.json({

@@ -53,7 +53,7 @@ const database = {
     if (previous) return { data: { ok: true, duplicate: true, submission: previous } };
     const order = args.p_order;
     const submission = { key, hotel_slug: slug, qr_session_id: session.id, order_id: randomUUID(),
-      round_sequence: 1, public_reference: order.submissionReference, items: order.items };
+      round_sequence: 1, status: "new", row_version: 1, public_reference: order.submissionReference, items: order.items };
     rows.orders.push({ id: submission.order_id, hotel_slug: slug, kitchen_status: "new" });
     rows.qr_order_submissions.push(submission);
     return { data: { ok: true, firstOrder: true, submission } };

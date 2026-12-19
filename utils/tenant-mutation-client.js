@@ -581,10 +581,12 @@ class TenantRpcBuilder {
       const entries = Object.entries(this.args);
       const bookingAdvance = this.name === "create_room_booking_with_advance";
       const staffRound = this.name === "add_staff_items_to_active_order";
+      const qrCorrection = this.name === "edit_secure_qr_submission" ||
+        this.name === "correct_secure_qr_submission_staff";
       const values = entries.map(([name, value]) => {
         // pg otherwise sends these JSONB parameters as PostgreSQL arrays.
         if (Array.isArray(value) && ((bookingAdvance && name === "p_payments") ||
-            (staffRound && name === "p_items"))) {
+            ((staffRound || qrCorrection) && name === "p_items"))) {
           return JSON.stringify(value);
         }
         return value;

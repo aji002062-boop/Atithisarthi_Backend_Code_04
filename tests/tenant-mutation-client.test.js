@@ -196,6 +196,20 @@ test("add-items sends JSONB, unwraps round responses and rejects cross-order rec
   assert.equal(fake.calls[1].params[0], JSON.stringify(items));
 });
 
+test("QR edits bind item lists as JSONB without altering totals or unrelated RPC parameters", async () => {
+  const items = [{ id: "tea", name: 'Tea, "large"', qty: 2, note: "No sugar" }];
+  const totals = { total: 80 };
+  for (const name of ["edit_secure_qr_submission", "correct_secure_qr_submission_staff"]) {
+    const fake = createRunner([{ [name]: { ok: true } }]);
+    const client = createTenantMutationClient(SCOPE, { transactionRunner: fake.runner });
+    const result = await client.rpc(name, { p_items: items, p_totals: totals, p_expected_version: 1 });
+    assert.equal(result.error, null);
+    assert.deepEqual(fake.calls[1].params, [JSON.stringify(items), totals, 1]);
+    assert.deepEqual(JSON.parse(fake.calls[1].params[0]), items);
+    assert.equal(fake.calls[0].context.tenantId, SCOPE.tenantId);
+  }
+});
+
 test("reviewed RPCs execute with named arguments inside the restricted transaction", async () => {
   const fake = createRunner([{ acknowledged_through_id: 42 }]);
   const client = createTenantMutationClient(SCOPE, { transactionRunner: fake.runner });

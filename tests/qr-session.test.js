@@ -45,7 +45,16 @@ test("cross-site QR session survives checkout and status without exposing the se
   assert.equal((await replay.json()).duplicate, true);
   assert.equal(rows.orders.length, 1);
   const status = value => fetch(base + "submissions/" + ref, { headers: { cookie: value } });
-  assert.equal((await status(cookie)).status, 200);
+  const read = async () => (await (await status(cookie)).json()).order;
+  assert.equal((await read()).editable, true);
+  rows.orders[0].kitchen_status = "accepted";
+  assert.equal((await read()).editable, false);
+  rows.orders[0].kitchen_status = "new";
+  rows.qr_order_submissions[0].status = "cancelled";
+  assert.equal((await read()).editable, false);
+  rows.qr_order_submissions[0].status = "new";
+  rows.qr_order_submissions[0].edit_expires_at = new Date(0).toISOString();
+  assert.equal((await read()).editable, false);
   assert.equal((await status(cookie.replace(qr.QR_SESSION_COOKIE, "qr_order_session"))).status, 200);
   const current = rows.qr_customer_sessions[0];
   current.revoked_at = new Date().toISOString();

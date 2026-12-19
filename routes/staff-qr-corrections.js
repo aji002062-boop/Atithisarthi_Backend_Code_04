@@ -174,7 +174,9 @@ router.patch(
         }
         throw rpcError;
       }
-      const result = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+      // The tenant driver returns a named JSONB column, the Data API returns its value.
+      const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+      const result = row?.correct_secure_qr_submission_staff ?? row;
       if (!result?.ok) {
         const code = result?.code || "QR_CORRECTION_REJECTED";
         const status = code === "QR_SUBMISSION_NOT_FOUND" ? 404
