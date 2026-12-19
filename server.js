@@ -541,7 +541,7 @@ app.use("/api/inquiries", inquiriesRoute);
 app.use("/api/contact-submissions", contactSubmissionsRoute);
 app.use("/api/reservations", reservationsRoute);
 app.use("/api/testimonials", testimonialsRoute);
-app.use("/api/admin/saas", createSaasRouter());
+app.use("/api/admin/saas", createSaasRouter({allowedOrigins}));
 app.use("/api/admin", createLegacyAdminFence());
 app.use("/api/admin/room-booking", adminRoomBookingRoute);
 app.use("/api/admin/room-checkout-bill", adminRoomCheckoutBillRoute);

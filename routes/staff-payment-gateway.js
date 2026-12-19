@@ -27,11 +27,14 @@ const {
 
 const router = express.Router();
 router.use(requireStaffAuth);
+const {readGatewayEvidence,verifiedTestCycle}=require("../payments/gateway-evidence");
+async function reviewAccount(row) {
+  return {...safeStatus(row),accountId:row.gateway_account_id,
+    unlinked:await new WebhookInboxStore(supabase).countUnlinked(row)};
+}
 require("../payments/owner-review").registerReview(router, async scope => {
   const [gateway, settings] = await Promise.all([
-    readInternalStatus(scope).then(async row=>({
-      ...safeStatus(row), unlinked:await new WebhookInboxStore(supabase).countUnlinked(row)
-    })),
+    readInternalStatus(scope).then(reviewAccount),
     fetchHotelOrderingSettings(scope.propertySlug, { supabaseClient: supabase })
   ]);
   return { ...gateway, checkoutOff: settings.secureOnlinePaymentEnabled === false };
@@ -185,7 +188,7 @@ router.put("/", validateBody(gatewayConfigureSchema), async (req, res) => {
     if (mode === "LIVE") {
       const settings = await fetchHotelOrderingSettings(scope.propertySlug, { supabaseClient: supabase });
       if (settings.secureOnlinePaymentEnabled !== false || !req.validatedBody.confirmLive ||
-          existing?.resolution_mode !== "PER_PROPERTY" || existing.account_status !== "ACTIVE") {
+          !existing?.configured || existing.resolution_mode !== "PER_PROPERTY" || existing.account_status !== "ACTIVE") {
         return res.status(409).json({ success: false,
           message: "Verify property routing, turn off Secure Online Payment and confirm the live account first." });
       }
@@ -228,7 +231,19 @@ router.put("/", validateBody(gatewayConfigureSchema), async (req, res) => {
       }
     }
 
-    await withTenantTransaction(scope, async (client) => client.query(
+    const gateway = switching ? await reviewAccount(existing) : null;
+    const stored=await withTenantTransaction(scope, async client => {
+      if (switching) {
+        const current=firstRow(await client.query(`
+          select g.* from public.task5_get_property_gateway_status() g
+          where exists(select 1 from public.hotel_ordering_settings o
+            where o.tenant_id=$1 and o.property_id=$2 and o.hotel_slug=$3 and not o.secure_online_payment_enabled)`,
+          [scope.tenantId,scope.propertyId,scope.propertySlug]));
+        if (current?.gateway_account_id!==gateway.accountId || current?.credential_ref!==gateway.credentialRef ||
+          current?.account_status!=="ACTIVE" || current.resolution_mode!=="PER_PROPERTY" || current.mode!=="TEST" ||
+          !verifiedTestCycle(gateway,await readGatewayEvidence(client,scope,gateway))) return false;
+      }
+      await client.query(
       `select * from public.task5_configure_property_gateway_staged(
         $1, $2, $3, $4, $5, $6, $7, $8, $9
       )`,
@@ -236,8 +251,11 @@ router.put("/", validateBody(gatewayConfigureSchema), async (req, res) => {
         provider, mode, keyId, keySecret, webhookSecret, actorRef(req),
         mode + "_CONNECTION_OK", continuityVerified,
         switching ? null : existing?.credential_ref || null
-      ]
-    ));
+      ]);
+      return true;
+    });
+    if (!stored) return res.status(409).json({success:false,
+      message:"Verify the TEST capture and processed refund webhooks and resolve outstanding payments and refunds first."});
     const updated = await readInternalStatus(scope);
     return res.status(existing?.configured ? 200 : 201).json({
       success: true,

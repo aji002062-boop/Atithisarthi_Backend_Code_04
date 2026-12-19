@@ -182,6 +182,25 @@ test("refund notification cannot import an auto-refund, incomplete balance or co
   f.event.event_type=f.event.payload.event="refund.failed";
   await f.run();assert.equal(f.row.status,"failed");assert.equal((await f.run()).duplicate,true);
 });
+test("inspect an open order through its original TEST merchant without capture or payment writes",async t=>{
+  const {inspectOpenOrder}=require("../payments/owner-review");
+  const adapter=createRazorpayCredentialAdapter({keyId:"rzp_test_fixture",keySecret:randomUUID(),
+    apiBaseUrl:"https://fixture.invalid/v1",merchantRef:i.merchant_ref,credentialRef:i.credential_ref});
+  const pending={...i,status:"PENDING",order_status:"payment_pending",payment_status:"unpaid",payment_verified_at:null,provider_payment_id:null};
+  const binding={gatewayAccountId:i.gateway_account_id,kind:"PER_PROPERTY",mode:"TEST",adapter};
+  let calls=0;
+  const order={id:"order_1",entity:"order",status:"created",amount:3150,currency:"INR",attempts:0,amount_paid:0};
+  t.mock.method(global,"fetch",async(url,opt)=>{
+    assert.equal(url,"https://fixture.invalid/v1/orders/order_1");assert.equal(opt.method,"GET");
+    assert.equal(opt.redirect,"error");calls++;return Response.json(order);
+  });
+  await assert.rejects(inspectOpenOrder(pending,{...binding,gatewayAccountId:randomUUID()}));
+  await assert.rejects(inspectOpenOrder(i,binding));
+  assert.equal(calls,0);
+  assert.match((await inspectOpenOrder(pending,binding)).message,/created.*0 attempts.*0.00 paid.*Read only/);
+  assert.equal(calls,1);order.amount_paid=-1;
+  await assert.rejects(inspectOpenOrder(pending,binding));
+});
 test("credential rotation proves the same order and captured payment, including after a refund",async t=>{
   const adapter=createRazorpayCredentialAdapter({keyId:"rzp_test_fixture",keySecret:randomUUID(),
     apiBaseUrl:"https://fixture.invalid/v1",merchantRef:"merchant",credentialRef:"new"});

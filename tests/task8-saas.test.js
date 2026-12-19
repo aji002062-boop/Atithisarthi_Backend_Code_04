@@ -177,7 +177,8 @@ test("managed business publication is locked at both proof and execution endpoin
   deps.store.stepup=deps.store.execute=async()=>{calls++;return {};};
   const router=createSaasRouter(deps);
   const cmd={operation:"lifecycle.transition",payload:{tenantId,revision:3,state:"approved_for_test",
-    reason:"Check the development lock",release:{propertyId:"1",action:"publish"}}};
+    reason:"Check the development lock",release:{propertyId:"1",action:"publish",domainId:tenantId,
+      hostname:"qa.servehotels.xyz",ordering:false,ownerApproved:true}}};
   for (const [url,fields] of [["/step-up",{password:"test-only-value"}],
     ["/command",{idempotencyKey:"release-test-locked",stepupToken:"test-only-invalid-proof"}]]) {
     const result=await request(router,{method:"POST",url,body:{...cmd,...fields}});

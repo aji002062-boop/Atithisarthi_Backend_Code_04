@@ -1,6 +1,7 @@
 "use strict";
 const { z } = require("zod");
 const legacy = require("./legacy-paid-retry");
+const {readGatewayEvidence,verifiedTestCycle}=require("./gateway-evidence");
 const settlement = require("./settlement-check");
 const bcrypt = require("bcryptjs");
 const { rateLimit } = require("express-rate-limit");
@@ -78,27 +79,17 @@ async function review(scope, offset, gateway) {
     const page = rows.slice(0,30);
     const refunds = await history(c,scope,page.map(i => i.id));
     const historical = await legacy.list(c,scope);
-    const {rows:[proof]} = await c.query(`select max(w.processed_at) filter(where w.status='PROCESSED' and
-      w.event_type in ('payment.captured','order.paid') and i.status='PAID' and i.credential_ref=$5) as last_capture,
-      max(w.processed_at) filter(where w.status='PROCESSED' and w.event_type in ('refund.processed','refund.failed')
-        and i.credential_ref=$5) as last_refund,
-      count(*) filter(where w.status not in ('PROCESSED','IGNORED'))::int as unresolved
-      from public.payment_webhook_inbox w left join public.payment_intents i on w.payment_intent_id=i.id
-        and i.tenant_id=w.tenant_id and i.property_id=w.property_id and w.gateway_account_id=i.gateway_account_id
-        and i.hotel_slug=$3 and i.merchant_ref=$4
-      where w.tenant_id=$1 and w.property_id=$2 and w.merchant_ref=$4 and w.provider='razorpay' and w.gateway_account_id is not null`,
-    [...ids(scope),gateway.merchantRef,gateway.credentialRef]);
+    const proof=await readGatewayEvidence(c,scope,gateway);
     return {
       mode: gateway.mode, liveAllowed: gateway.liveConfigurationAllowed, checkoutOff: gateway.checkoutOff === true,
       routed: gateway.perHotelFeatureEnabled && gateway.status === "ACTIVE" && gateway.resolutionMode === "PER_PROPERTY",
       saved: gateway.configured && gateway.secretConfigured, webhook: gateway.webhookConfigured,
-      lastCapture: proof.last_capture,lastRefund:proof.last_refund,
-      unresolved: proof.unresolved + (gateway.unlinked ?? 0), ...historical,
+      ...proof, testCycleVerified:verifiedTestCycle(gateway,proof), ...historical,
       more: rows.length > 30,
       payments: page.map(i => {
         const ledger = refunds.filter(r => r.intent_id === i.id);
         const {refundedMinor,open} = summary(ledger);
-        const sameAccount=i.merchant_ref===gateway.merchantRef && i.credential_ref===gateway.credentialRef &&
+        const sameAccount=i.gateway_account_id===gateway.accountId && i.merchant_ref===gateway.merchantRef && i.credential_ref===gateway.credentialRef &&
           (gateway.mode==="TEST" || (gateway.mode==="LIVE" && liveApproved()));
         const canCheck = sameAccount && bound(i) && (paid(i) || (["PENDING","CREATED","AUTHORIZED"].includes(i.status) &&
           i.order_status === "payment_pending" && i.payment_status === "unpaid"));
@@ -216,6 +207,20 @@ async function reconcilePending(i,adapter,store = new PaymentIntentStore(supabas
   return "No confirmed capture or decline. Payment remains open.";
 }
 
+// Read only the merchant order. Do not finalize, dispatch or change the ledger.
+async function inspectOpenOrder(i,binding) {
+  check(["PENDING","CREATED","AUTHORIZED"].includes(i.status) && i.payment_status==="unpaid" &&
+    i.order_status==="payment_pending" && !i.payment_verified_at && bound(i),"Only open payments can be inspected.");
+  const adapter=reviewedBinding(i,binding,binding.mode);
+  const order=await adapter.verifyAccountOrder(i);
+  check(["created","attempted","paid"].includes(order?.status) &&
+    Number.isSafeInteger(order.attempts) && order.attempts>=0 &&
+    Number.isSafeInteger(order.amountPaid) && order.amountPaid>=0 &&
+    order.amountPaid<=Number(i.expected_amount_minor),"Merchant order details unavailable.");
+  return {message:"Order #"+i.order_id+" · "+binding.mode+" · "+order.status+" · "+order.attempts+
+    " attempts · ₹"+(order.amountPaid/100).toFixed(2)+" paid. Read only. No changes saved."};
+}
+
 async function action(scope,input) {
   const refund = !!input.requestId;
   const {i,ledger,digest} = await withTenantTransaction(scope,async c => ({
@@ -301,6 +306,13 @@ function registerReview(router,getStatus) {
   const limit = (name,max) => rateLimit({windowMs:900000,limit:max,standardHeaders:true,legacyHeaders:false,
     keyGenerator:req=> name + ":" + req.authPrincipal?.principal_id,
     message:{success:false,message:"Too many attempts. Wait 15 minutes."}});
+  router.post("/inspect",limit("inspect",30),wrap(async(req,scope)=>{
+    const parsed=reconcileSchema.safeParse(req.body);
+    check(parsed.success,"Invalid payment request.",400);
+    const i=await withTenantTransaction(scope,c=>loadIntent(c,scope,parsed.data.intentId),{readOnly:true});
+    const binding=await resolvePaymentGateway({...scope,provider:"razorpay",purpose:PURPOSES.RECONCILE,paymentIntent:i});
+    return inspectOpenOrder(i,binding);
+  }));
   const submit = schema => wrap(async (req,scope) => {
     const parsed = schema.safeParse(req.body);
     check(parsed.success,"Invalid payment request.",400);
@@ -314,4 +326,4 @@ function registerReview(router,getStatus) {
   router.post("/refund",limit("refund",6),submit(liveApproved()?z.union([refundSchema,liveRefundSchema]):refundSchema));
 }
 module.exports = {registerReview,attachRefunds,owner,refundSchema,reconcilePending,testBinding,matchRefund,verifyBalance,
-  authorizeAmount,summary,paid,reviewedBinding,record,history,loadIntent};
+  authorizeAmount,summary,paid,reviewedBinding,record,history,loadIntent,inspectOpenOrder};

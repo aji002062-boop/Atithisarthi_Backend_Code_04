@@ -80,14 +80,19 @@ test("LIVE remains blocked with activation off even if the host runs production 
   }
 });
 test("future LIVE setup requires explicit confirmation, online checkout off and a separate account",async()=>{
-  let on=true;
+  let on=true,complete=false;
   const {send,calls}=gatewayFixture({env:{isProduction:true},readSaasConfig:()=>({productionActivationEnabled:true}),
-    fetchHotelOrderingSettings:async()=>({secureOnlinePaymentEnabled:on})});
+    fetchHotelOrderingSettings:async()=>({secureOnlinePaymentEnabled:on}),
+    readGatewayEvidence:async()=>({}),verifiedTestCycle:()=>complete,
+    reviewAccount:async row=>({accountId:row.gateway_account_id,credentialRef:row.credential_ref})});
   const payload=()=>({mode:"LIVE",keyId:"rzp_live_fixture",keySecret:"example-value",webhookSecret:"another-value",provider:"razorpay"});
   assert.equal((await send("put/",{...payload(),confirmLive:true})).code,409);
   on=false;
   assert.equal((await send("put/",payload())).code,409);
   assert.equal(calls.length,0);
+  assert.equal((await send("put/",{...payload(),confirmLive:true})).code,409);
+  assert.deepEqual(calls,["auth"]);
+  calls.length=0;complete=true;
   assert.equal((await send("put/",{...payload(),confirmLive:true})).code,200);
   assert.equal(calls.length,2);assert.equal(calls[0],"auth");assert.equal(calls[1][1][1],"LIVE");
   assert.equal(calls[1][1][8],null);

@@ -42,11 +42,7 @@ async function inspectDomain(store,req,command,result,options={}) {
     Math.abs(Date.now()-Date.parse(domain.ownershipCheckedAt))>300000)return pending;
   const job={domainId,tenantId,propertyId:String(tenant.propertyId),revision:Number(tenant.revision),
     hostname:domain.hostname,challengeDigest:evidenceDigest,expiresAt:new Date(Date.now()+60000).toISOString()};
-  const probe=(options.createProbe||createDomainVerificationProbe)({
-    enabled:true,expectedIngress:ingress,expectedManifestSha256:await (options.manifestHash||manifestHash)(),
-    authorizeJob:j=>Object.keys(job).every(k=>j[k]===job[k])
-  });
-  const observation=await probe.probe(job);
+  const observation=await observe(job,options);
   const current=await get();
   if(current.tenant?.tenantId!==tenantId||current.tenant.revision!==tenant.revision||
      current.tenant.propertyId!==tenant.propertyId||!current.domains?.some(d=>d.domainId===domainId&&
@@ -55,22 +51,55 @@ async function inspectDomain(store,req,command,result,options={}) {
     build:observation.frontendBuildVerified===true,validUntil:observation.validUntil};
 }
 
-function releaseCheck(detail,tenantId) {
+async function observe(job,options) {
+  const probe=(options.createProbe||createDomainVerificationProbe)({
+    enabled:true,expectedIngress:ingress,expectedManifestSha256:await (options.manifestHash||manifestHash)(),
+    authorizeJob:j=>Object.keys(job).every(k=>j[k]===job[k])
+  });
+  return probe.probe(job);
+}
+
+// Only the server can supply this short-lived observation. Re-check the claim,
+// revision and paid term in the same transaction as the final change.
+async function preparePublication(store,req,command,options={}) {
+  const {tenantId,revision,release}=command.payload;
+  const reject=()=>{throw Object.assign(new Error("Release checks failed"),{code:"TASK8_RELEASE_PENDING",status:409});};
+  const detail=await store.execute(req,{operation:"tenants.get",payload:{tenantId}});
+  const {checks,hostname,orderingRequested,publiclyActive}=releaseCheck(detail,tenantId,options.allowedOrigins);
+  if(!["approved","owner","subscription","website","review","domain","ownership","ordering"].every(k=>checks[k]) ||
+    !checks.origin || !checks.channel || detail.release.publicEnabled!==true || publiclyActive || detail.tenant.revision!==revision ||
+    detail.release.releaseDomain!==release.domainId || String(detail.tenant.propertyId)!==release.propertyId ||
+    hostname!==release.hostname || orderingRequested!==release.ordering || !strictHostname(hostname) ||
+    /^(?:(?:www|admin|api|app|saas)\.)?servehotels\.xyz$/.test(hostname))reject();
+  const lookup={operation:"domains.verify",payload:{tenantId,domainId:release.domainId,simulation:false}};
+  // Match the saved name in the authorized snapshot. Never resolve caller input.
+  await require("./domain-proof").bindDomainProof({execute:async()=>detail},req,lookup,options.resolve);
+  const job={tenantId,revision,hostname,domainId:release.domainId,propertyId:release.propertyId,
+    challengeDigest:lookup.payload.evidenceDigest,expiresAt:new Date(Date.now()+60000).toISOString()};
+  const obs=await observe(job,options).catch(reject);
+  if(!["ownershipVerified","publicAddressesVerified","ingressVerified","tlsReady","frontendBuildVerified"]
+    .every(k=>obs?.[k]===true) || !(Date.parse(obs.validUntil)>Date.now()) ||
+    Date.parse(obs.validUntil)>Date.parse(job.expiresAt) || !/^[a-f0-9]{64}$/.test(obs.evidenceDigest))reject();
+  return {...job,expiresAt:obs.validUntil,evidenceDigest:obs.evidenceDigest,sessionId:req.authSession.session_id};
+}
+
+function releaseCheck(detail,tenantId,allowedOrigins=[]) {
   const {tenant,release:r,operations,readiness:ready,subscription:sub,domains}=detail;
   if(tenant?.tenantId!==tenantId||tenant?.managed!==true||!r)
     throw Object.assign(new Error("Invalid property"),{code:"TASK8_PROPERTY_REQUIRED"});
-  const d=domains?.find(d=>d.domainId===r.releaseDomain && d.state!=="revoked");
+  const d=domains?.find(d=>d.domainId===r.releaseDomain && d.state==="claimed");
   const checks={
     approved:tenant.state==="approved_for_test",owner:operations?.ownerVerified===true,
     subscription:ready?.subscriptionEligible===true && ["paid_active","complimentary"].includes(sub?.status)
       && Date.parse(sub.periodEndsAt)>Date.now(),
     website:r.website===true && r.profileExists===true && ready?.configurationReady===true,
     review:r.reviewed===true,domain:!!d,ownership:!!d && r.ownershipFresh===true,
+    origin:!!d && allowedOrigins.includes("https://"+d.hostname),channel:r.channelReady===true,
     tls:d?.tlsReady===true,ordering:r.orderingRequested===false || (r.orderingRequested===true && r.food===true),
-    privateRestrictionCleared:tenant.privateClient===false,
+    privateRestrictionCleared:tenant.privateClient===false || (r.publicEnabled===true && readSaasConfig().productionActivationEnabled===true),
     approvedForPublicUse:readSaasConfig().productionActivationEnabled===true && r.publicEnabled===true
   };
   return {checks,publiclyActive:tenant.isPubliclyActive===true,hostname:d?.hostname||null,
     orderingRequested:r.orderingRequested===true,changed:false};
 }
-module.exports={inspectDomain,releaseCheck,manifestHash};
+module.exports={inspectDomain,releaseCheck,manifestHash,preparePublication};

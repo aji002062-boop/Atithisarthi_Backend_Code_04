@@ -22,6 +22,7 @@ function safeFailure(error) {
   const code = sqlApplicationCode || String(error?.code || "");
   if (["TASK8_SIGNED_EVIDENCE_REQUIRED","TASK8_MOCK_SIGNATURE_INVALID"].includes(code)) return {status:403,code,message:"Signed test payment evidence is required."};
   if (error?.name === "ZodError" || ["22023", "22P02", "23514", "23503"].includes(code) || ["TASK8_INPUT_INVALID", "TASK8_INVALID_FIELDS"].includes(code)) return { status: 400, code: "TASK8_INPUT_INVALID", message: "Check the configuration fields and try again." };
+  if (code === "TASK8_RELEASE_PENDING") return {status:409,code,message:"Check the selected hostname, current subscription, DNS, TLS and deployed website before release."};
   if (["TASK8_DNS_MISSING","TASK8_DNS_REQUIRED"].includes(code)) return {status:409,code,message:"Check the TXT challenge for this hostname. Allow time for DNS updates."};
   if (code === "23505" && error.constraint === "private_receipt_reference") return {status:409,code:"TASK8_RECEIPT_CONFLICT",message:"This receipt was already recorded. Check invoice history."};
   if (code === "TASK8_OPEN_STAYS_CONFLICT") return {status:409,code,message:"Resolve open bookings before turning off room booking."};
@@ -36,7 +37,7 @@ function safeFailure(error) {
   return { status: 500, code: "TASK8_UNAVAILABLE", message: "The control plane could not complete the request. Retry using the same request identity." };
 }
 
-function createSaasRouter({ sessions = require("../utils/auth-session"), store = createSaasStore(), config = readSaasConfig,
+function createSaasRouter({ sessions = require("../utils/auth-session"), store = createSaasStore(), config = readSaasConfig, allowedOrigins = [],
   compare = bcrypt.compare, hash = bcrypt.hash, credentialSecret = () => require("../config/env").env.refreshTokenHmacSecret,
   // Count all failed attempts and writes against the original budget. A full
   // onboarding also needs many successful reads of the newly saved draft.
@@ -119,12 +120,16 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
     // Payment evidence must pass the signed test-only adapter below.
     if (command.operation === "payments.record") throw task8Error("TASK8_SIGNED_EVIDENCE_REQUIRED");
     await require("./domain-proof").bindDomainProof(store,req,command);
+    if (command.payload.release?.action === "publish") {
+      command.publicationProof = await require("./release-check").preparePublication(store,req,command,{allowedOrigins});
+    }
     const data = await store.execute(req, command);
     if(command.operation==="domains.verify" && command.payload.simulation===false && data?.ownershipVerified===true) {
       const observation=await require("./release-check").inspectDomain(store,req,command,data).catch(()=>null);
       return res.json({success:true,data:{...data,observation}});
     }
     if (command.operation === "lifecycle.transition" && data?.propertySlug) {
+      if (!command.payload.operations) require("../utils/hotel-ordering-settings").invalidateHotelOrderingSettings(data.propertySlug);
       const {invalidateCachedPublicRoutePrefix} = require("../utils/public-route-cache");
       for (const kind of ["hotel","menu","gallery","testimonials","popup-notification","rooms"]) {
         invalidateCachedPublicRoutePrefix(kind+":"+data.propertySlug+":");
@@ -138,7 +143,7 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
   router.post("/release-check",guarded(async (req,res)=>{
     const payload=z.object({tenantId:z.string().uuid()}).strict().parse(req.body);
     const detail=await store.execute(req,{operation:"tenants.get",payload});
-    return res.json({success:true,data:require("./release-check").releaseCheck(detail,payload.tenantId)});
+    return res.json({success:true,data:require("./release-check").releaseCheck(detail,payload.tenantId,allowedOrigins)});
   }));
   router.post("/preview-terms",stepupLimiter,guarded(async (req,res)=>{
     const {password,...selection}=require("./term-rehearsal").input.parse(req.body);

@@ -1,0 +1,81 @@
+"use strict";
+const test=require("node:test");
+const assert=require("node:assert/strict");
+const {randomUUID}=require("node:crypto");
+const {preparePublication,releaseCheck}=require("../saas/release-check");
+const {createSaasStore}=require("../saas/store");
+const {parseCommand}=require("../saas/protocol");
+const {verifiedTestCycle}=require("../payments/gateway-evidence");
+
+function fixture() {
+  const tenantId=randomUUID(),domainId=randomUUID(),hostname="qa-release.servehotels.xyz",propertyId="17";
+  const req={authSession:{session_id:randomUUID(),version:1}};
+  const detail={
+    tenant:{tenantId,managed:true,propertyId,revision:4,state:"approved_for_test",privateClient:true,isPubliclyActive:false},
+    operations:{ownerVerified:true},readiness:{configurationReady:true,subscriptionEligible:true},
+    release:{website:true,profileExists:true,reviewed:true,publicEnabled:true,releaseDomain:domainId,ownershipFresh:true,
+      orderingRequested:true,food:true,channelReady:true},
+    domains:[{domainId,hostname,state:"claimed",tlsReady:false}],
+    subscription:{status:"paid_active",periodEndsAt:new Date(Date.now()+86400000).toISOString()}
+  };
+  const command={operation:"lifecycle.transition",idempotencyKey:"test-release-01",stepupToken:randomUUID(),payload:{
+    tenantId,state:"approved_for_test",revision:4,reason:"Owner approved scope",
+    release:{action:"publish",propertyId,hostname,domainId,ordering:true,ownerApproved:true}}};
+  const observation={ownershipVerified:true,publicAddressesVerified:true,ingressVerified:true,tlsReady:true,
+    frontendBuildVerified:true,evidenceDigest:"f".repeat(64)};
+  const options={allowedOrigins:["https://"+hostname],resolve:async name=>{
+    assert.equal(name,"_saas-verify."+hostname+".");return [["saas-verify-"+randomUUID()]];
+  },manifestHash:async()=>"e".repeat(64),createProbe:({authorizeJob})=>({probe:async job=>{
+    assert(authorizeJob(job));assert(!authorizeJob({...job,revision:7}));
+    return {validUntil:job.expiresAt,...observation};
+  }})};
+  const run=async()=>preparePublication({execute:async()=>detail},req,parseCommand(command),options);
+  return {run,detail,command,req,options,observation};
+}
+test("publication binds the verified session, scope and fresh network proof inside the canonical transaction",async()=>{
+  const {run,detail,command,req}=fixture();
+  assert.equal(releaseCheck(detail,command.payload.tenantId).checks.approvedForPublicUse,false);
+  const proof=await run();
+  assert.equal(proof.sessionId,req.authSession.session_id);
+  assert.equal(proof.domainId,command.payload.release.domainId);
+  assert.equal(proof.revision,command.payload.revision);
+  assert.throws(()=>parseCommand({...command,publicationProof:proof}));
+  assert.throws(()=>parseCommand({...command,payload:{...command.payload,release:{...command.payload.release,tlsReady:true}}}));
+  let tx=0,calls=[];
+  const store=createSaasStore(async fn=>{tx++;return fn({query:async(sql,args)=>{
+    calls.push([sql,args]);return {rows:[{result:{ok:true}}]};
+  }});});
+  await assert.rejects(store.execute(req,command));
+  await store.execute(req,{...command,publicationProof:proof});
+  assert.equal(tx,1);assert.equal(calls.length,2);
+  assert.match(calls[0][0],/set_config.*true/);
+  assert.deepEqual(JSON.parse(calls[0][1][0]),proof);
+  assert.deepEqual(JSON.parse(calls[1][1][3]),command.payload);
+  assert.equal(calls[1][1][5],command.stepupToken);
+});
+test("missing approval, scope changes, stale DNS, expired plans and failed probes block publication",async()=>{
+  for(const mutate of [
+    f=>f.detail.tenant.revision++,f=>f.detail.tenant.propertyId="19",f=>f.detail.tenant.tenantId=randomUUID(),
+    f=>f.detail.tenant.isPubliclyActive=true,f=>f.detail.operations.ownerVerified=false,
+    f=>f.detail.release.reviewed=false,f=>f.detail.domains[0].state="simulated",f=>f.detail.release.publicEnabled=false,
+    f=>f.detail.release.ownershipFresh=false,f=>f.detail.release.food=false,f=>f.detail.release.orderingRequested=false,
+    f=>f.detail.release.channelReady=false,
+    f=>f.command.payload.release.ownerApproved=false,f=>f.command.payload.release.hostname="other.example.org",
+    f=>f.command.payload.release.domainId=randomUUID(),f=>f.options.allowedOrigins=[],
+    f=>f.detail.subscription.status="trialing",f=>f.detail.subscription.periodEndsAt="2020-01-01",
+    f=>f.options.resolve=async()=>[],f=>f.observation.validUntil="2020-01-01",f=>f.observation.validUntil="2099-01-01",
+    ...Object.keys(fixture().observation).map(k=>f=>f.observation[k]=false)
+  ]){const f=fixture();mutate(f);await assert.rejects(f.run(),undefined,String(mutate));}
+  const view=fixture();view.command.payload.release.ordering=false;view.detail.release.orderingRequested=false;
+  view.detail.release.food=false;assert(await view.run());
+});
+test("a TEST rehearsal never supplies evidence for LIVE or outstanding funds",()=>{
+  const g={mode:"TEST",accountId:randomUUID(),merchantRef:"merchant",credentialRef:"cred",
+    perHotelFeatureEnabled:true,configured:true,secretConfigured:true,webhookConfigured:true,
+    resolutionMode:"PER_PROPERTY",status:"ACTIVE"};
+  const proof={lastCapture:new Date(),lastRefund:new Date(),unresolved:0,openPayments:0,openRefunds:0};
+  assert.equal(verifiedTestCycle(g,proof),true);
+  for(const k of Object.keys(proof))assert.equal(verifiedTestCycle(g,{...proof,[k]:proof[k]?null:1}),false);
+  for(const k of Object.keys(g))assert.equal(verifiedTestCycle({...g,[k]:null},proof),false);
+  assert.equal(verifiedTestCycle({...g,mode:"LIVE"},proof),false);
+});

@@ -602,6 +602,7 @@ function createRazorpayCredentialAdapter({
           payment.amount !== amount || payment.currency !== intent.currency ||
           !["captured", "refunded"].includes(payment.status)) throw mismatch;
     }
+    return {status:order.status,attempts:order.attempts,amountPaid:order.amount_paid};
   }
 
   async function getOrderPayments(orderId = "") {

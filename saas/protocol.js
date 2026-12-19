@@ -90,7 +90,9 @@ const release = z.discriminatedUnion("action", [
   }).strict()}).strict(),
   z.object({action:z.literal("website"), propertyId:id, site:website}).strict(),
   z.object({action:z.literal("promotions"), propertyId:id, allow:z.boolean()}).strict(),
-  ...["review","withdraw","publish","restore"].map(action=>z.object({action:z.literal(action),propertyId:id}).strict())
+  z.object({action:z.literal("publish"),propertyId:id,domainId:uuid,hostname:z.string().min(4).max(240),
+    ordering:z.boolean(),ownerApproved:z.literal(true)}).strict(),
+  ...["review","withdraw","restore"].map(action=>z.object({action:z.literal(action),propertyId:id}).strict())
 ]);
 const privateOperations = z.object({
   propertyId: id, etag: z.string().regex(/^[a-f0-9]{64}$/),

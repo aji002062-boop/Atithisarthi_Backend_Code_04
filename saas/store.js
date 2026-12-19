@@ -36,6 +36,13 @@ function createSaasStore(transaction = require("../utils/tenant-database").withA
       }
       const parameters = [...identity(req), command.operation, JSON.stringify(command.payload), command.idempotencyKey || null, command.stepupToken || null];
       const sql = "SELECT saas_control.execute($1::uuid,$2::bigint,$3::text,$4::jsonb,$5::text,$6::text) AS result";
+      if (command.operation==="lifecycle.transition" && command.payload.release?.action==="publish") {
+        if (!command.publicationProof) throw Object.assign(new Error("Missing proof"),{code:"TASK8_RELEASE_PENDING"});
+        return transaction(async client=>{
+          await client.query("SELECT set_config('saas.release_proof',$1,true)",[JSON.stringify(command.publicationProof)]);
+          return (await client.query(sql,parameters)).rows?.[0]?.result ?? null;
+        },{readOnly:false});
+      }
       if (!providerContractGuardEnabled || !["subscriptions.assign", "subscriptions.change", "subscriptions.cancel"].includes(command.operation)) return call(sql, parameters);
       // Keep admission's lifecycle lock until the original canonical RPC commits.
       return transaction(async client => {
