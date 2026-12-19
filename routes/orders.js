@@ -584,7 +584,8 @@ router.post("/", publicOrderLimiter, validateBody(orderSchema), async (req, res)
       return;
     }
 
-    const orderingSettings = await fetchHotelOrderingSettings(hotelSlug);
+    const orderingSettings = require("../saas/site-origin").guestOrdering(
+      await fetchHotelOrderingSettings(hotelSlug),hotelAccess.sh_guest_release);
 
     if (orderingSettings.customerOrderingEnabled === false) {
       return res.status(403).json(buildCustomerOrderingDisabledPayload(orderingSettings));

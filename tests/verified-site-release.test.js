@@ -13,14 +13,14 @@ function fixture() {
   const detail={
     tenant:{tenantId,managed:true,propertyId,revision:4,state:"approved_for_test",privateClient:true,isPubliclyActive:false},
     operations:{ownerVerified:true},readiness:{configurationReady:true,subscriptionEligible:true},
-    release:{website:true,profileExists:true,reviewed:true,publicEnabled:true,releaseDomain:domainId,ownershipFresh:true,
+    release:{website:true,profileExists:true,reviewed:true,publicEnabled:false,activationAvailable:true,releaseDomain:domainId,ownershipFresh:true,
       orderingRequested:true,food:true,channelReady:true},
     domains:[{domainId,hostname,state:"claimed",tlsReady:false}],
     subscription:{status:"paid_active",periodEndsAt:new Date(Date.now()+86400000).toISOString()}
   };
   const command={operation:"lifecycle.transition",idempotencyKey:"test-release-01",stepupToken:randomUUID(),payload:{
     tenantId,state:"approved_for_test",revision:4,reason:"Owner approved scope",
-    release:{action:"publish",propertyId,hostname,domainId,ordering:true,ownerApproved:true}}};
+    release:{action:"publish",propertyId,hostname,domainId,ordering:true,ownerApproved:true,commercialActivation:true}}};
   const observation={ownershipVerified:true,publicAddressesVerified:true,ingressVerified:true,tlsReady:true,
     frontendBuildVerified:true,evidenceDigest:"f".repeat(64)};
   const options={allowedOrigins:["https://"+hostname],resolve:async name=>{
@@ -57,7 +57,8 @@ test("missing approval, scope changes, stale DNS, expired plans and failed probe
   for(const mutate of [
     f=>f.detail.tenant.revision++,f=>f.detail.tenant.propertyId="19",f=>f.detail.tenant.tenantId=randomUUID(),
     f=>f.detail.tenant.isPubliclyActive=true,f=>f.detail.operations.ownerVerified=false,
-    f=>f.detail.release.reviewed=false,f=>f.detail.domains[0].state="simulated",f=>f.detail.release.publicEnabled=false,
+    f=>f.detail.release.reviewed=false,f=>f.detail.domains[0].state="simulated",f=>f.detail.release.activationAvailable=false,
+    f=>f.detail.tenant.privateClient=false,f=>f.detail.release.publicEnabled=true,f=>delete f.command.payload.release.commercialActivation,
     f=>f.detail.release.ownershipFresh=false,f=>f.detail.release.food=false,f=>f.detail.release.orderingRequested=false,
     f=>f.detail.release.channelReady=false,
     f=>f.command.payload.release.ownerApproved=false,f=>f.command.payload.release.hostname="other.example.org",
@@ -68,6 +69,29 @@ test("missing approval, scope changes, stale DNS, expired plans and failed probe
   ]){const f=fixture();mutate(f);await assert.rejects(f.run(),undefined,String(mutate));}
   const view=fixture();view.command.payload.release.ordering=false;view.detail.release.orderingRequested=false;
   view.detail.release.food=false;assert(await view.run());
+});
+test("a verified property can use a new guest origin without trusting staff or platform origins", async()=>{
+  const f=fixture();
+  f.options.allowedOrigins=[];
+  f.options.dynamicOrigins=true;
+  const host=f.detail.domains[0].hostname;
+  assert.equal((await f.run()).hostname,host);
+  const {guestOriginHost,matchesRelease,guestOrdering}=require("../saas/site-origin");
+  const req=(path,origin="https://"+host)=>guestOriginHost({path,method:"GET",headers:{origin}});
+  assert.equal(req("/api/public/hotel/qa"),host);
+  for(const path of ["/api/staff","/api/auth/refresh","/api/admin/saas","/api/payments/init","/api/public/login-branding","/api/orders-fake"])assert.equal(req(path),"");
+  for(const origin of ["https://servehotels.xyz","https://www.servehotels.xyz","http://"+host,"https://"+host+":8443","https://"+host+"/path","https://127.0.0.1","null"])assert.equal(req("/api/tenant/resolve",origin),"");
+  const row={sh_guest_release:"cash",primary_domain:host,is_active:true};
+  assert.equal(matchesRelease(row,host),true);
+  assert.equal(matchesRelease(row,"other.servehotels.xyz"),false);
+  for(const status of ["legacy","off",null,undefined])assert.equal(matchesRelease({...row,sh_guest_release:status},host),false);
+  assert.equal(matchesRelease({...row,is_active:false},host),false);
+  const settings={customerOrderingEnabled:true,secureOnlinePaymentEnabled:true,cashOnDeliveryEnabled:true};
+  assert.equal(guestOrdering(settings,"legacy"),settings);
+  assert.equal(guestOrdering(settings,"on").customerOrderingEnabled,false);
+  assert.equal(guestOrdering(settings,"cash").secureOnlinePaymentEnabled,false);
+  assert.equal(guestOrdering(settings,"cash").customerOrderingEnabled,true);
+  assert.equal(guestOrdering({...settings,customerOrderingEnabled:false},"cash").customerOrderingEnabled,false);
 });
 test("a TEST rehearsal never supplies evidence for LIVE or outstanding funds",()=>{
   const g={mode:"TEST",accountId:randomUUID(),merchantRef:"merchant",credentialRef:"cred",

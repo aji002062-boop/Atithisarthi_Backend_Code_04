@@ -4,13 +4,17 @@ const {
   attachTenantRequestContext
 } = require("./tenant-request-context");
 
+const { matchesRelease } = require("../saas/site-origin");
+const verifiedSite = Symbol("verifiedSite");
+
 const PUBLIC_HOTEL_ACCESS_FIELDS = [
   "id",
   "tenant_id",
   "slug",
   "primary_domain",
   "subdomain",
-  "is_active"
+  "is_active",
+  "sh_guest_release"
 ].join(",");
 
 function normalizePublicText(value = "", maxLength = 255) {
@@ -176,7 +180,15 @@ function isTrustedConfiguredSubdomainHost(hostname = "") {
   return getTrustedPublicSubdomainParentHosts().includes(parentHost);
 }
 
-async function fetchPublicHotelAccess(slug = "") {
+async function admitGuestSite(req, host) {
+  const {data,error}=await supabase.from("hotels").select(PUBLIC_HOTEL_ACCESS_FIELDS)
+    .eq("primary_domain",host).eq("is_active",true).maybeSingle();
+  if (error || !matchesRelease(data,host)) return false;
+  req[verifiedSite]=data;
+  return true;
+}
+
+async function fetchPublicHotelAccess(slug = "", req) {
   const normalizedSlug = normalizePublicHotelSlug(slug);
 
   if (!normalizedSlug) {
@@ -185,7 +197,9 @@ async function fetchPublicHotelAccess(slug = "") {
 
   // Admission is always a fresh canonical read. An in-process TTL cannot
   // coordinate suspension or hostname/slug reassignment across API replicas.
-  const { data, error } = await supabase
+  const admitted=req?.[verifiedSite];
+  if (admitted && admitted.slug !== normalizedSlug) return null;
+  const { data, error } = admitted ? {data:admitted} : await supabase
     .from("hotels")
     .select(PUBLIC_HOTEL_ACCESS_FIELDS)
     .eq("slug", normalizedSlug)
@@ -242,6 +256,9 @@ function extractPublicRequestOriginHost(req) {
 function doesOriginMatchHotel(originHost = "", hotel = {}) {
   const normalizedOriginHost = normalizePublicHostname(originHost);
 
+  if (hotel.sh_guest_release==="on" || hotel.sh_guest_release==="cash") {
+    return !normalizedOriginHost || matchesRelease(hotel,normalizedOriginHost);
+  }
   if (!normalizedOriginHost || isLocalPublicHostname(normalizedOriginHost)) {
     return true;
   }
@@ -289,9 +306,9 @@ async function ensurePublicHotelAccess(req, res, slug = "", options = {}) {
   const forbiddenMessage =
     normalizePublicText(normalizedOptions.forbiddenMessage, 200) ||
     "This hotel content is not available for the current origin";
-  const hotelAccess = await fetchPublicHotelAccess(slug);
+  const hotelAccess = await fetchPublicHotelAccess(slug,req);
 
-  if (!hotelAccess || hotelAccess.is_active !== true) {
+  if (hotelAccess?.is_active !== true || !["legacy","on","cash"].includes(hotelAccess.sh_guest_release)) {
     res.status(404).json({
       success: false,
       message: notFoundMessage
@@ -320,6 +337,7 @@ async function ensurePublicHotelAccess(req, res, slug = "", options = {}) {
 }
 
 module.exports = {
+  admitGuestSite,
   doesOriginMatchHotel,
   ensurePublicHotelAccess,
   extractPublicRequestOriginHost,

@@ -66,7 +66,7 @@ const {
   adminLoginBrandingRouter
 } = require("./routes/login-branding");
 const {
-  getConfiguredTenantAliasOrigins
+  admitGuestSite, getConfiguredTenantAliasOrigins
 } = require("./utils/public-hotel-access");
 
 const saas = require("./saas/config").readSaasConfig();
@@ -466,30 +466,23 @@ const allowedOrigins = [
   .filter(Boolean)
   .filter((origin, index, list) => list.indexOf(origin) === index);
 
-app.use(
-  cors({
-    origin(origin, callback) {
-      if (!origin) return callback(null, true);
-
-      const normalizedOrigin = normalizeOrigin(origin);
-
-      if (allowedOrigins.includes(normalizedOrigin)) {
-        return callback(null, true);
-      }
-
-      logger.warn("Blocked by CORS", {
-        origin: normalizedOrigin,
-        allowedOrigins
-      });
-
-      return callback(new Error("Not allowed by CORS"));
-    },
-    // Cache only the browser's preflight permission. Each API request still
-    // checks the allowed origin, session and permissions.
-    maxAge: 600,
-    credentials: true
-  })
-);
+const {guestOriginHost}=require("./saas/site-origin");
+const guestOriginLimiter=rateLimit({windowMs:60000,limit:180,standardHeaders:true,legacyHeaders:false});
+app.use((req,res,next)=>{
+  const origin=req.headers.origin;
+  const trusted=!origin || allowedOrigins.includes(normalizeOrigin(origin));
+  if (trusted) return cors({origin:true,maxAge:600,credentials:true})(req,res,next);
+  const host=guestOriginHost(req);
+  const deny=()=>next(new Error("Not allowed by CORS"));
+  if (!host || getConfiguredTenantAliasOrigins().includes(origin)) return deny();
+  return guestOriginLimiter(req,res,()=>{
+    admitGuestSite(req,host).then(ok=>{
+      if (!ok) return deny();
+      // Public QR and room requests use credentials. Recheck even after preflight.
+      return cors({origin:true,credentials:true,maxAge:60})(req,res,next);
+    },deny);
+  });
+});
 
 app.use(globalLimiter);
 

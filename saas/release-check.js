@@ -1,7 +1,7 @@
 "use strict";
 const {createHash}=require("node:crypto");
 const {createDomainVerificationProbe,strictHostname}=require("./domain-verification-probe");
-const {readSaasConfig}=require("./config");
+const {isGuestHostname}=require("./site-origin");
 const ingress="www.servehotels.xyz";
 
 // A successful challenge is necessary but insufficient. Compare each verified
@@ -65,9 +65,9 @@ async function preparePublication(store,req,command,options={}) {
   const {tenantId,revision,release}=command.payload;
   const reject=()=>{throw Object.assign(new Error("Release checks failed"),{code:"TASK8_RELEASE_PENDING",status:409});};
   const detail=await store.execute(req,{operation:"tenants.get",payload:{tenantId}});
-  const {checks,hostname,orderingRequested,publiclyActive}=releaseCheck(detail,tenantId,options.allowedOrigins);
+  const {checks,hostname,orderingRequested,publiclyActive}=releaseCheck(detail,tenantId,options.allowedOrigins,options.dynamicOrigins);
   if(!["approved","owner","subscription","website","review","domain","ownership","ordering"].every(k=>checks[k]) ||
-    !checks.origin || !checks.channel || detail.release.publicEnabled!==true || publiclyActive || detail.tenant.revision!==revision ||
+    !checks.origin || !checks.channel || !checks.privateRestrictionCleared || release.commercialActivation!==true || detail.release.publicEnabled!==false || publiclyActive || detail.tenant.revision!==revision ||
     detail.release.releaseDomain!==release.domainId || String(detail.tenant.propertyId)!==release.propertyId ||
     hostname!==release.hostname || orderingRequested!==release.ordering || !strictHostname(hostname) ||
     /^(?:(?:www|admin|api|app|saas)\.)?servehotels\.xyz$/.test(hostname))reject();
@@ -83,21 +83,21 @@ async function preparePublication(store,req,command,options={}) {
   return {...job,expiresAt:obs.validUntil,evidenceDigest:obs.evidenceDigest,sessionId:req.authSession.session_id};
 }
 
-function releaseCheck(detail,tenantId,allowedOrigins=[]) {
+function releaseCheck(detail,tenantId,allowedOrigins=[],dynamicOrigins=false) {
   const {tenant,release:r,operations,readiness:ready,subscription:sub,domains}=detail;
   if(tenant?.tenantId!==tenantId||tenant?.managed!==true||!r)
     throw Object.assign(new Error("Invalid property"),{code:"TASK8_PROPERTY_REQUIRED"});
   const d=domains?.find(d=>d.domainId===r.releaseDomain && d.state==="claimed");
   const checks={
-    approved:tenant.state==="approved_for_test",owner:operations?.ownerVerified===true,
+    approved:tenant.state==="approved_for_test",owner:(operations?.ownerVerified??r.ownerVerified)===true,
     subscription:ready?.subscriptionEligible===true && ["paid_active","complimentary"].includes(sub?.status)
       && Date.parse(sub.periodEndsAt)>Date.now(),
     website:r.website===true && r.profileExists===true && ready?.configurationReady===true,
     review:r.reviewed===true,domain:!!d,ownership:!!d && r.ownershipFresh===true,
-    origin:!!d && allowedOrigins.includes("https://"+d.hostname),channel:r.channelReady===true,
+    origin:!!d && isGuestHostname(d.hostname) && (dynamicOrigins===true || allowedOrigins.includes("https://"+d.hostname)),channel:r.channelReady===true,
     tls:d?.tlsReady===true,ordering:r.orderingRequested===false || (r.orderingRequested===true && r.food===true),
-    privateRestrictionCleared:tenant.privateClient===false || (r.publicEnabled===true && readSaasConfig().productionActivationEnabled===true),
-    approvedForPublicUse:readSaasConfig().productionActivationEnabled===true && r.publicEnabled===true
+    privateRestrictionCleared:tenant.privateClient===true && r.activationAvailable===true,
+    approvedForPublicUse:r.publicEnabled===true && tenant.isPubliclyActive===true
   };
   return {checks,publiclyActive:tenant.isPubliclyActive===true,hostname:d?.hostname||null,
     orderingRequested:r.orderingRequested===true,changed:false};

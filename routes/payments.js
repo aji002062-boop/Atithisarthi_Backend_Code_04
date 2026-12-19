@@ -1066,6 +1066,9 @@ router.post("/init", publicPaymentInitLimiter, validateBody(paymentInitSchema), 
     if (!hotelAccess) {
       return;
     }
+    if (hotelAccess.sh_guest_release !== "legacy") {
+      return res.status(403).json({success:false,message:"Online payment is not enabled for this website."});
+    }
 
     if (!(await ensureHotelFeatureEnabled(res, { featureKey: "food", hotelSlug }))) {
       return;

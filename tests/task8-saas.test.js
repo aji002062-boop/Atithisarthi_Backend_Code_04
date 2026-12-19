@@ -171,7 +171,27 @@ test("successful overview reads have a separate ceiling and failed requests stil
   }
 });
 
-test("managed business publication is locked at both proof and execution endpoints",async()=>{
+test("per-property publication requires explicit consent, enforcement and fresh administrator authentication",async()=>{
+  const command={operation:"lifecycle.transition",password:"synthetic-only",payload:{
+    tenantId,revision:3,state:"approved_for_test",reason:"Confirm one property",
+    release:{propertyId:"1",action:"publish",domainId:tenantId,hostname:"qa.servehotels.xyz",
+      ordering:false,ownerApproved:true,commercialActivation:true}}};
+  let count=0;
+  const check=async(enforcement,auth,expected)=>{
+    const deps=dependencies({config:()=>({controlPlaneEnabled:true,entitlementEnforcementEnabled:enforcement}),compare:async()=>auth});
+    deps.store.stepup=async(_req,saved)=>{count++;assert.deepEqual(saved.payload,command.payload);return {token:"synthetic-proof"};};
+    const result=await request(createSaasRouter(deps),{method:"POST",url:"/step-up",body:command});
+    assert.equal(result.status,expected);
+  };
+  await check(false,true,403);
+  await check(true,false,401);
+  await check(true,true,200);
+  delete command.payload.release.commercialActivation;
+  await check(true,true,403);
+  assert.equal(count,1);
+});
+
+test("older publish requests cannot bypass the per-property switch at either endpoint",async()=>{
   const deps=dependencies();
   let calls=0;
   deps.store.stepup=deps.store.execute=async()=>{calls++;return {};};

@@ -114,14 +114,14 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
   }));
   router.post("/command", guarded(async (req, res) => {
     const command = parseCommand(req.body);
-    if (command.payload.release?.action === "publish" && config().productionActivationEnabled !== true) {
+    if (command.payload.release?.action === "publish" && (command.payload.release.commercialActivation !== true || config().entitlementEnforcementEnabled !== true)) {
       throw task8Error("TASK8_PRODUCTION_ACTIVATION_FORBIDDEN",403);
     }
     // Payment evidence must pass the signed test-only adapter below.
     if (command.operation === "payments.record") throw task8Error("TASK8_SIGNED_EVIDENCE_REQUIRED");
     await require("./domain-proof").bindDomainProof(store,req,command);
     if (command.payload.release?.action === "publish") {
-      command.publicationProof = await require("./release-check").preparePublication(store,req,command,{allowedOrigins});
+      command.publicationProof = await require("./release-check").preparePublication(store,req,command,{allowedOrigins,dynamicOrigins:true});
     }
     const data = await store.execute(req, command);
     if(command.operation==="domains.verify" && command.payload.simulation===false && data?.ownershipVerified===true) {
@@ -143,7 +143,7 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
   router.post("/release-check",guarded(async (req,res)=>{
     const payload=z.object({tenantId:z.string().uuid()}).strict().parse(req.body);
     const detail=await store.execute(req,{operation:"tenants.get",payload});
-    return res.json({success:true,data:require("./release-check").releaseCheck(detail,payload.tenantId,allowedOrigins)});
+    return res.json({success:true,data:require("./release-check").releaseCheck(detail,payload.tenantId,allowedOrigins,true)});
   }));
   router.post("/preview-terms",stepupLimiter,guarded(async (req,res)=>{
     const {password,...selection}=require("./term-rehearsal").input.parse(req.body);
@@ -166,7 +166,7 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
   }));
   router.post("/step-up", stepupLimiter, guarded(async (req, res) => {
     const command = parseCommand(req.body, { stepup: true });
-    if (command.payload.release?.action === "publish" && config().productionActivationEnabled !== true) {
+    if (command.payload.release?.action === "publish" && (command.payload.release.commercialActivation !== true || config().entitlementEnforcementEnabled !== true)) {
       throw task8Error("TASK8_PRODUCTION_ACTIVATION_FORBIDDEN",403);
     }
     await reauthenticate(req, command.password);

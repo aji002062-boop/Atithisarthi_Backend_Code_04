@@ -14,7 +14,8 @@ const PUBLIC_TENANT_FIELDS = [
   "name",
   "primary_domain",
   "subdomain",
-  "is_active"
+  "is_active",
+  "sh_guest_release"
 ].join(",");
 
 /*
@@ -86,7 +87,7 @@ router.get("/resolve", async (req, res) => {
       }
     }
 
-    if (!data) {
+    if (!data || (data.sh_guest_release!=="legacy" && !require("../saas/site-origin").matchesRelease(data,normalizedHost))) {
       return res.status(404).json({
         success: false,
         message: "No hotel found for this host"
@@ -95,7 +96,7 @@ router.get("/resolve", async (req, res) => {
 
     const payload = {
       success: true,
-      hotel: data
+      hotel: Object.fromEntries(Object.entries(data).filter(([key])=>key!=="sh_guest_release"))
     };
 
     res.json(payload);

@@ -222,7 +222,7 @@ router.get("/hotel/:slug", async (req, res) => {
         ...cachedPayload,
         hotel: {
           ...cachedPayload.hotel,
-          ordering: mapPublicOrderingSettings(orderingSettings, cachedPayload.hotel.theme)
+          ordering: mapPublicOrderingSettings(require("../saas/site-origin").guestOrdering(orderingSettings,hotelAccess.sh_guest_release), cachedPayload.hotel.theme)
         }
       };
       res.set("Cache-Control", PUBLIC_ROUTE_CACHE_CONTROL);
@@ -262,7 +262,7 @@ router.get("/hotel/:slug", async (req, res) => {
       success: true,
       hotel: {
         ...data,
-        ordering: mapPublicOrderingSettings(orderingSettings, data.theme)
+        ordering: mapPublicOrderingSettings(require("../saas/site-origin").guestOrdering(orderingSettings,hotelAccess.sh_guest_release), data.theme)
       }
     };
 

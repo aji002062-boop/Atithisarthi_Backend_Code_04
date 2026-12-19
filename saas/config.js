@@ -5,7 +5,7 @@ function readSaasConfig(source = process.env) {
   return Object.freeze({
     controlPlaneEnabled: source.TASK8_CONTROL_PLANE_ENABLED === "true",
     entitlementEnforcementEnabled: source.TASK8_ENTITLEMENT_ENFORCEMENT_ENABLED === "true",
-    // Public activation and real billing deliberately have no enable switch.
+    // Global activation stays locked. Reviewed guest sites are authorized per property.
     productionActivationEnabled: false,
     providerBillingEnabled: false,
     notificationDeliveryEnabled: false
