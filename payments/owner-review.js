@@ -151,7 +151,9 @@ async function record(scope, r, remote) {
 function verifyBalance(i, evidence, ledger, remote) {
   const {refundedMinor,open} = summary(ledger);
   check(!open,"Refund pending. Check status before another request.");
-  check(remote.every(x => x.status === "failed" || ledger.some(r => r.provider_refund_id === x.id && r.status === "processed" &&
+  check(ledger.every(r => r.status !== "processed" ||
+    remote.filter(x => x.id === r.provider_refund_id && x.status === "processed").length === 1) &&
+    remote.every(x => x.status === "failed" || ledger.some(r => r.provider_refund_id === x.id && r.status === "processed" &&
     x.status === "processed" && x.amount === Number(r.amount_minor) && x.payment_id === i.provider_payment_id && x.currency === i.currency)) &&
     evidence.raw.amount_refunded === refundedMinor, "Provider and local refunds differ. Review the merchant dashboard.");
   return refundedMinor;

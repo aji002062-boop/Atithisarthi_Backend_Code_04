@@ -89,7 +89,9 @@ function classifyGatewayAdminError(error = {}) {
   );
 
   let message = "Payment gateway operation could not be completed";
-  if (code === "PROVIDER_LOOKUP_FAILED") {
+  if (code === "GATEWAY_ROTATION_CONTINUITY_FAILED" || code === "GATEWAY_ROTATION_CONTINUITY_UNAVAILABLE") {
+    message = "Cannot verify a previous order with these keys. Confirm the original Razorpay account and mode. Saved keys are unchanged.";
+  } else if (code === "PROVIDER_LOOKUP_FAILED") {
     message = "Razorpay could not verify the account. Check the key pair, mode and API access.";
   } else if (code === "TASK5_DATABASE_PERMISSION_DENIED") {
     message = "Database gateway permissions rejected the operation";

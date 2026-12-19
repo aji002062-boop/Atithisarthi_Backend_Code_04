@@ -583,6 +583,27 @@ function createRazorpayCredentialAdapter({
     });
   }
 
+  // An empty list of attempts does not establish that this credential can
+  // access the original merchant order. Require a specific provider object.
+  async function verifyAccountOrder(intent) {
+    const id = intent.provider_order_id;
+    const amount = Number(intent.expected_amount_minor);
+    const mismatch = new Error("Merchant evidence mismatch");
+    if (!/^order_[A-Za-z0-9]+$/.test(id) || !Number.isSafeInteger(amount) ||
+        amount <= 0 || intent.currency !== "INR") throw mismatch;
+    const order = await providerRequest("/orders/" + id, { method: "GET", redirect: "error" });
+    if (order.entity !== "order" || order.id !== id || order.amount !== amount ||
+        order.currency !== intent.currency) throw mismatch;
+    if (intent.status === "PAID") {
+      const pid = intent.provider_payment_id;
+      if (!/^pay_[A-Za-z0-9]+$/.test(pid) || order.status !== "paid") throw mismatch;
+      const payment = await providerRequest("/payments/" + pid, { method: "GET", redirect: "error" });
+      if (payment.entity !== "payment" || payment.id !== pid || payment.order_id !== id ||
+          payment.amount !== amount || payment.currency !== intent.currency ||
+          !["captured", "refunded"].includes(payment.status)) throw mismatch;
+    }
+  }
+
   async function getOrderPayments(orderId = "") {
     const normalizedId = String(orderId || "").trim();
     if (!normalizedId) {
@@ -623,6 +644,7 @@ function createRazorpayCredentialAdapter({
     createPaymentOrder,
     getPaymentStatus,
     getOrderPayments,
+    verifyAccountOrder,
     listRefunds,
     createTestRefund,
     createLiveRefund,

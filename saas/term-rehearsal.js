@@ -7,6 +7,7 @@ const {z}=require("zod");
 const input=z.object({
   tenantId:z.string().uuid(),contractId:z.string().uuid(),planVersionId:z.string().uuid(),
   amountMinor:z.number().int().positive().max(2000000000000),
+  includePrivateReview:z.boolean().optional(),
   password:z.string().min(8).max(256)
 }).strict();
 function ensure(ok) {
@@ -23,16 +24,19 @@ async function previewTerms(client,session,selection,guard=false) {
     before.tenant.isPubliclyActive===false && before.subscription?.contractId===selection.contractId);
   await client.query("SAVEPOINT private_term_preview");
   const terms=[];
-  let duplicateBlocked=false;
+  let duplicateBlocked=false,privateReview=null;
   try {
     if (guard) await client.query("select saas_provider_review_test.assert_contract_change($1::uuid,$2::bigint,$3::text,$4::uuid)",[...auth,op,tenantId]);
+    async function authorized(operation,payload) {
+      const proof=(await client.query("select saas_control.issue_stepup($1::uuid,$2::bigint,$3::text,$4::jsonb) as result",
+        [...auth,operation,payload])).rows[0].result.token;
+      return (await client.query(execute,[...auth,operation,payload,randomUUID(),proof])).rows[0].result;
+    }
     let contractId=selection.contractId;
     const apply=async reference=>{
       const payload=JSON.stringify({tenantId,planVersionId,contractId,amountMinor,reference,
         method:"bank",reason:"Private subscription preview only. No funds received.",confirmed:true,mode:"offline"});
-      const proof=(await client.query("select saas_control.issue_stepup($1::uuid,$2::bigint,$3::text,$4::jsonb) as result",
-        [...auth,op,payload])).rows[0].result.token;
-      const data=(await client.query(execute,[...auth,op,payload,randomUUID(),proof])).rows[0].result;
+      const data=await authorized(op,payload);
       ensure(data?.tenantId===tenantId && data.customerCharged===false && data.contractId &&
         data.invoiceId && data.number && Number(data.totalMinor)===amountMinor &&
         Date.parse(data.periodEndsAt)>Date.parse(data.periodStart));
@@ -54,6 +58,37 @@ async function previewTerms(client,session,selection,guard=false) {
     ensure(during.subscription.contractId===contractId && during.subscription.recordedStatus==="paid_active" &&
       during.invoices.length===before.invoices.length+2 &&
       during.tenant.state===before.tenant.state && Date.parse(terms[0].periodEndsAt)===Date.parse(terms[1].periodStart));
+    if(selection.includePrivateReview) {
+      ensure(during.release.publicEnabled===false && during.readiness.configurationReady===true &&
+        during.readiness.subscriptionEligible===true && during.operations.ownerVerified===true);
+      let current=during;
+      const transition=async(state,action,settings={})=>{
+        const payload={tenantId,state,revision:current.tenant.revision,reason:"Private lifecycle rehearsal. Discard all preview changes."};
+        if(action)payload.release={propertyId:before.tenant.propertyId,action,...settings};
+        await authorized("lifecycle.transition",JSON.stringify(payload));
+        current=await read();
+        ensure(current.tenant.state===state && current.tenant.isPubliclyActive===false && current.tenant.privateClient===true &&
+          current.tenant.propertyId===before.tenant.propertyId && current.subscription.contractId===contractId &&
+          current.release.reviewed===(action==="review"));
+      };
+      if(current.tenant.state!=="suspended")await transition("suspended");
+      await transition("approved_for_test");
+      if(current.release.website) {
+        // A transaction-local claim only. No DNS, HTTPS or customer traffic.
+        const claim=JSON.stringify({tenantId,propertyId:before.tenant.propertyId,
+          hostname:"preview-"+randomUUID()+".servehotels.xyz",kind:"platform"});
+        const {domainId,dnsChanged,tlsReady}=(await client.query(execute,[...auth,"domains.claim",claim,randomUUID(),null])).rows[0].result;
+        ensure(domainId && dnsChanged===false && tlsReady===false);
+        const ordering=current.release.food===true;
+        await transition("approved_for_test","channels",{domainId,ordering});
+        ensure(current.release.releaseDomain===domainId && current.release.orderingRequested===ordering &&
+          current.release.ownershipFresh===false && current.release.publicEnabled===false);
+        await transition("approved_for_test","review");
+        await transition("approved_for_test","withdraw");
+      }
+      await transition("suspended");
+      privateReview={suspended:true,resumed:true,reviewWithdrawn:current.release.website===true};
+    }
   } finally {
     // The outer transaction also aborts on any error, including rollback failure.
     await client.query("ROLLBACK TO SAVEPOINT private_term_preview");
@@ -61,7 +96,10 @@ async function previewTerms(client,session,selection,guard=false) {
   const after=await read();
   ensure(after.invoices.length===before.invoices.length &&
     after.subscription.contractId===selection.contractId && after.subscription.periodEndsAt===before.subscription.periodEndsAt &&
-    after.tenant.revision===before.tenant.revision && after.tenant.state===before.tenant.state);
-  return {terms,duplicateBlocked,rolledBack:true,customerCharged:false};
+    after.tenant.revision===before.tenant.revision && after.tenant.state===before.tenant.state &&
+    after.release.reviewed===before.release.reviewed && after.tenant.isPubliclyActive===false &&
+    after.domains.length===before.domains.length && after.release.releaseDomain===before.release.releaseDomain &&
+    after.release.orderingRequested===before.release.orderingRequested);
+  return {terms,duplicateBlocked,rolledBack:true,customerCharged:false,privateReview};
 }
 module.exports={input,previewTerms};

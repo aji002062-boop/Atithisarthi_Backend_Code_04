@@ -83,8 +83,10 @@ function fixture(){
   const refund={id:"rfnd_5",payment_id:"pay_1",amount:100,status:"processed",receipt:row.request_id,currency:"INR"};
   const event={provider:"razorpay",gateway_account_id:i.gateway_account_id,webhook_secret_ref:"signed",merchant_ref:"mer",
     tenant_id:tenantId,property_id:7,event_type:"refund.processed",payload:{event:"refund.processed",payload:{
-      payment:{entity:{id:"pay_1",order_id:"order_1",currency:"INR",amount:3150}},refund:{entity:refund}}}};
-  const adapter={publicKeyId:"rzp_test_foo",merchantRef:"mer",credentialRef:"cred",listRefunds:async()=>[{...refund}]};
+      payment:{entity:{id:"pay_1",order_id:"order_1",currency:"INR",amount:3150,captured:true}},refund:{entity:refund}}}};
+  const adapter={publicKeyId:"rzp_test_foo",merchantRef:"mer",credentialRef:"cred",listRefunds:async()=>[{...refund}],
+    getPaymentStatus:async()=>({raw:{id:"pay_1",amount_refunded:refund.status==="processed"?100:0},
+      providerOrderId:"order_1",currency:"INR",amountMinor:3150,status:"captured"})};
   const deps={resolve:async()=>({kind:"PER_PROPERTY",gatewayAccountId:i.gateway_account_id,mode:"TEST",adapter}),
     transaction:async(s,fn)=>fn({query:async sql=>({rows:sql.includes("from public.payment_intents")?[i]:[row]})}),
     record:async(s,r,remote)=>{assert.equal(r,row);row.status=remote.status;row.provider_refund_id=remote.id;}};
@@ -102,4 +104,37 @@ test("refund sync fails closed on unbound merchant, foreign tenant, provider mis
     const f=fixture();Object.assign(f.refund,change);await assert.rejects(f.run());
   }
   const f=fixture();f.adapter.listRefunds=async()=>[{...f.refund,status:"pending"}];await assert.rejects(f.run());
+});
+test("refund notification cannot import an auto-refund, incomplete balance or contradictory payment",async()=>{
+  const auto=fixture();auto.event.payload.payload.payment.entity.captured=false;
+  await assert.rejects(auto.run());
+  for(const patch of [{raw:{id:"pay_1",amount_refunded:0}},{providerOrderId:"order_2"},{status:"failed"}]){
+    const f=fixture(), current=await f.adapter.getPaymentStatus();
+    f.adapter.getPaymentStatus=async()=>({...current,...patch});
+    await assert.rejects(f.run());assert.equal(f.row.status,"unknown");
+  }
+  const f=fixture();f.refund.status="failed";
+  await assert.rejects(f.run());
+  f.event.event_type=f.event.payload.event="refund.failed";
+  await f.run();assert.equal(f.row.status,"failed");assert.equal((await f.run()).duplicate,true);
+});
+test("credential rotation proves the same order and captured payment, including after a refund",async t=>{
+  const adapter=createRazorpayCredentialAdapter({keyId:"rzp_test_fixture",keySecret:randomUUID(),
+    apiBaseUrl:"https://fixture.invalid/v1",merchantRef:"merchant",credentialRef:"new"});
+  const order={id:"order_1",entity:"order",status:"paid",amount:3150,currency:"INR"};
+  const capture={id:"pay_1",entity:"payment",order_id:"order_1",amount:3150,currency:"INR",status:"captured"};
+  let response=order,payment=capture;
+  t.mock.method(global,"fetch",async(url,opts)=>{
+    assert.equal(opts.redirect,"error");assert.equal(opts.method,"GET");
+    if(url==="https://fixture.invalid/v1/orders/order_1")return Response.json(response);
+    assert.equal(url,"https://fixture.invalid/v1/payments/pay_1");return Response.json(payment);
+  });
+  await adapter.verifyAccountOrder(i);
+  for(const patch of [{id:"pay_2"},{order_id:"order_2"},{status:"failed"},{amount:3250},{currency:"USD"}]){
+    payment={...capture,...patch};await assert.rejects(adapter.verifyAccountOrder(i));
+  }
+  payment={...capture,status:"refunded"};await adapter.verifyAccountOrder(i);
+  for(response of [{items:[]},{...order,id:"order_2"},{...order,amount:0},{...order,currency:"USD"},{...order,status:"created"}])
+    await assert.rejects(adapter.verifyAccountOrder(i));
+  await adapter.verifyAccountOrder({...i,status:"CREATED",provider_payment_id:null});
 });

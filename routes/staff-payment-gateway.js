@@ -200,13 +200,15 @@ router.put("/", validateBody(gatewayConfigureSchema), async (req, res) => {
     // same environment may use an earlier order as proof of continuity.
     if (!switching && existing?.configured && existing?.credential_ref) {
       const continuity = await withTenantTransaction(scope, async (client) => firstRow(await client.query(
-        `select provider_order_id
+        `select provider_order_id, provider_payment_id, expected_amount_minor, currency, status
            from public.payment_intents
           where gateway_account_id = $1
+            and tenant_id = $2 and property_id = $3 and hotel_slug = $4
+            and provider = 'razorpay' and merchant_ref = $5
             and provider_order_id is not null
-          order by created_at desc
+          order by (status = 'PAID') desc, created_at desc, id desc
           limit 1`,
-        [existing.gateway_account_id]
+        [existing.gateway_account_id, scope.tenantId, scope.propertyId, scope.propertySlug, existing.merchant_ref]
       )), { readOnly: true });
       if (!continuity?.provider_order_id) {
         const error = new Error("Rotation continuity evidence is unavailable");
@@ -214,7 +216,7 @@ router.put("/", validateBody(gatewayConfigureSchema), async (req, res) => {
         throw error;
       }
       try {
-        await adapter.getOrderPayments(continuity.provider_order_id);
+        await adapter.verifyAccountOrder(continuity);
         continuityVerified = true;
       } catch {
         const error = new Error("Rotation continuity verification failed");
