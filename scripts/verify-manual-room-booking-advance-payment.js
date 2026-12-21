@@ -158,9 +158,7 @@ function verifyImplementationContracts() {
   const validators = read("backend/validators/rooms.js");
   const checkout = read("backend/utils/room-checkout-summary.js");
   const refundMigration = read("backend/scripts/upgrade-production-room-pricing-gst.sql");
-  const adminHtml = read("frontend/admin.html");
   const staffHtml = read("frontend/staff-orders.html");
-  const adminJs = read("frontend/js/admin.js");
   const staffJs = read("frontend/js/staff-orders.js");
 
   requireText(migration, "create_room_booking_with_advance", "atomic booking + advance RPC");
@@ -194,23 +192,24 @@ function verifyImplementationContracts() {
   requireText(refundMigration, "v_next_paid:=greatest(0,v_booking.advance_paid-p_amount)", "refund reduces net paid summary");
   assert(!refundMigration.includes("delete from public.room_booking_payments"), "Refund must preserve original payments");
 
-  requireText(adminHtml, "No Advance / Pay Later", "Manager no-advance option");
-  requireText(adminHtml, "Split Advance", "Manager split option");
+  // The founder entry redirects to /saas/. Owners and staff book in the same Rooms form.
+  const form = staffHtml.match(/<form id="staffRoomBookingForm"[\s\S]*?<\/form>/)?.[0] || "";
+  requireText(form, '<option value="no_advance">No Advance / Pay Later</option>', "no-advance option");
+  requireText(form, '<option value="split">Split Advance</option>', "split option");
+  assert.match(form, /<fieldset id="staffRoomAdvancePolicyPanel"[^>]*data-staff-manager-only[^>]*hidden/);
   requireText(staffHtml, "Booking and Payment Policy", "Manager policy UI");
   requireText(staffHtml, "data-staff-room-advance-method", "permitted method settings");
-  requireText(adminJs, "Creating booking and recording advance...", "Manager local loading state");
-  requireText(staffJs, "Creating booking and recording advance...", "Staff local loading state");
+  requireText(staffJs, "Creating booking and recording advance...", "shared booking loading state");
   requireText(staffJs, "applyStaffRoomAdvanceMethodPolicy", "disabled methods hidden from Staff");
 }
 
 function verifyResponsiveContracts() {
-  const adminHtml = read("frontend/admin.html");
   const staffHtml = read("frontend/staff-orders.html");
-  requireText(adminHtml, "@media (max-width: 720px)", "Manager mobile one-column layout");
-  requireText(staffHtml, "@media (max-width: 720px)", "Staff mobile one-column layout");
-  requireText(adminHtml, 'aria-live="polite"', "Manager announced payment summary");
-  requireText(staffHtml, 'id="staffRoomAdvanceSummary"', "Staff announced payment summary");
-  requireText(staffHtml, 'inputmode="decimal"', "mobile decimal keypad");
+  assert.match(staffHtml, /@media \(max-width: 720px\)\s*\{\s*\.staff-room-advance-grid\s*\{\s*grid-template-columns: 1fr/);
+  for (const id of ["staffRoomAdvanceSummary", "staffRoomAdvancePolicyStatus"]) {
+    assert.match(staffHtml, new RegExp('id="' + id + '"[^>]*aria-live="polite"'));
+  }
+  assert.match(staffHtml, /id="staffRoomAdvanceAmountInput"[^>]*inputmode="decimal"/);
 }
 
 const started = process.hrtime.bigint();

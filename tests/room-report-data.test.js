@@ -63,3 +63,59 @@ test("two report cards share only concurrent reads in an identical authorized sc
   assert.equal(calls,5);
   assert.equal(await read(req2,input),6);
 });
+
+test("dashboard report handlers read only the authenticated hotel and reject missing scope", async () => {
+  const source = require("node:fs").readFileSync(require.resolve("../routes/staff"), "utf8");
+  const handlers = new Map(), reads = [];
+  const start = new Date("2026-01-01T00:00:00Z");
+  const context = {
+    router: { get(path, ...chain) { handlers.set(path, chain.at(-1)); } },
+    requireStaffAuth() {}, requireStaffManagerAccess() {}, requireStaffFoodReports() {},
+    require, STAFF_REPORT_BATCH_SIZE: 10, foodSalesRows: rows => rows,
+    getStaffOperationalReportStarts: () => ({ earliestStart: start }),
+    buildStaffOperationalReports: rows => rows, buildStaffItemSalesReports: rows => rows,
+    buildStaffOrderTrend: () => ({}), getStaffOrderTotalAmount: () => 0,
+    supabase: { from(table) {
+      assert.equal(table, "orders");
+      return {
+        select() { return this; }, order() { return this; }, range() { return this; },
+        eq(column, slug) {
+          assert.equal(column, "hotel_slug");
+          reads.push(slug);
+          this.data = [{ slug }];
+          return this;
+        },
+        gte(column, value) {
+          assert.equal(column, "created_at");
+          assert.equal(value, start.toISOString());
+          return this;
+        }
+      };
+    } }
+  };
+  const query = source.slice(source.indexOf("async function fetchStaffOrdersForReports("),
+    source.indexOf("async function fetchStaffOrdersForBusinessReport("));
+  const routes = source.slice(source.indexOf("const readDashboardOrders ="),
+    source.indexOf('router.get("/reports/business"'));
+  require("node:vm").runInNewContext(query + routes, context);
+  async function invoke(path, slug) {
+    const req = { path, staffHotelSlug: slug, query: { hotelSlug: "ignored" },
+      authSession: { session_id: "session-" + slug, version: 1 }, tenant: { id: slug }, property: { id: slug, slug } };
+    const res = { code: 200, status(code) { this.code = code; return this; }, json(body) { this.body = body; } };
+    await handlers.get(path)(req, res);
+    return res;
+  }
+  for (const path of ["/orders-reports", "/orders-item-sales-reports"]) {
+    const denied = await invoke(path, "");
+    assert.equal(denied.code, 403);
+    assert.equal(denied.body.success, false);
+  }
+  assert.deepEqual(reads, []);
+  await Promise.all(["harbor", "garden"].flatMap(slug => [...handlers.keys()].map(async path => {
+    const result = await invoke(path, slug);
+    assert.equal(result.code, 200);
+    assert.equal(result.body.hotelSlug, slug);
+    assert.equal((result.body.reports || result.body.itemSalesReports)[0].slug, slug);
+  })));
+  assert.deepEqual(reads.sort(), ["garden", "harbor"]);
+});

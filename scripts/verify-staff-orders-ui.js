@@ -96,7 +96,6 @@ function verifyReferenceSidebarContracts(html, frontend, failures) {
 
   checkPatterns(frontend, "Frontend reference sidebar", [
     { name: "hotel footer update", pattern: /function\s+updateStaffWorkspaceHotelBadge[\s\S]*?staffSidebarHotelName[\s\S]*?sidebarHotelName\.textContent\s*=\s*hotelSlug/m },
-    { name: "role footer update", pattern: /function\s+updateStaffWorkspaceHotelBadge[\s\S]*?staffSidebarRoleBadge[\s\S]*?Owner access[\s\S]*?Staff access[\s\S]*?classList\.toggle\("is-owner",\s*isManager\)/m },
     { name: "role-based destinations preserved", pattern: /function\s+applyStaffRoleWorkspaceAccess[\s\S]*?allowedViews\.includes\(view\)[\s\S]*?button\.hidden\s*=\s*!isAllowed/m },
     { name: "gateway destination remains owner-only", pattern: /function\s+applyStaffRoleWorkspaceAccess[\s\S]*?data-staff-owner-only[\s\S]*?isStaffOwnerSession/m },
     { name: "mobile focus restoration preserved", pattern: /function\s+setStaffSidebarExpanded[\s\S]*?restoreFocus[\s\S]*?staffSidebarLastFocusedElement/m }
@@ -182,7 +181,6 @@ function verifyReferenceHeaderContracts(html, frontend, failures) {
   checkPatterns(frontend, "Frontend reference header", [
     { name: "time-aware greeting", pattern: /function\s+getStaffHeaderGreetingPeriod[\s\S]*?getHours\(\)[\s\S]*?Good morning[\s\S]*?Good afternoon[\s\S]*?Good evening/m },
     { name: "trusted session display target", pattern: /function\s+getStaffHeaderDisplayTarget[\s\S]*?staffUser\?\.displayName[\s\S]*?staffUser\?\.hotelSlug/m },
-    { name: "role-aware profile label", pattern: /function\s+updateStaffReferenceHeader[\s\S]*?isStaffManagerSession\(staffUser\)[\s\S]*?Owner access[\s\S]*?Staff access/m },
     { name: "role-filtered search options", pattern: /function\s+updateStaffHeaderSearchOptions[\s\S]*?getAllowedStaffViews\(staffUser\)[\s\S]*?getStaffViewMeta\(view\)\.badge/m },
     { name: "existing view navigation reuse", pattern: /function\s+submitStaffHeaderSearch[\s\S]*?resolveStaffHeaderSearchView\(query\)[\s\S]*?openStaffView\(view\)/m },
     { name: "search invalid-state feedback", pattern: /Choose an available workspace section\.[\s\S]*?reportValidity\(\)/m },
@@ -836,11 +834,101 @@ function verifyDashboardContracts(html, frontend, failures) {
     { name: "isolated order widget retry", pattern: /data-staff-dashboard-orders-retry[\s\S]*?loadStaffOrders\(\)/m }
   ], failures);
 
-  checkPatterns(html, "Dashboard scripts", [
-    { name: "deployable local Chart.js and review notification dependencies load before Staff Orders", pattern: /<script src="vendor\/chart\.umd\.js" defer><\/script>\s*<script src="js\/review-avatar\.js" defer><\/script>\s*<script src="js\/staff-notification-cards\.js" defer><\/script>\s*<script src="js\/staff-orders\.js" defer><\/script>/m }
+  // Deferred scripts run in document order even with dialogs between the tags.
+  const tags = Array.from(html.replace(/<!--[\s\S]*?-->/g, "").matchAll(/<script\b[^>]*>/gi), match => match[0]);
+  let previous = -1;
+  for (const asset of ["vendor/chart.umd.js", "js/review-avatar.js", "js/staff-notification-cards.js", "js/staff-orders.js"]) {
+    const matches = tags.filter(tag => tag.match(/\ssrc\s*=\s*["']([^"']+)["']/i)?.[1].split("?")[0] === asset);
+    const index = tags.indexOf(matches[0]);
+    if (matches.length !== 1 || index <= previous || !/\sdefer\b/i.test(matches[0]) || /\sasync\b/i.test(matches[0]) ||
+        !fs.existsSync(path.join(path.dirname(staffHtmlPath), asset))) {
+      failures.push("Dashboard scripts: expected one ordered, deferred local asset " + asset);
+    }
+    previous = index;
+  }
+}
+
+
+function verifyRoleAndPaymentRuntime(context, failures) {
+  const original = context.document.querySelector;
+  let ownerStyle;
+  const footer = { classList: { toggle(name, value) { if (name === "is-owner") ownerStyle = value; } } };
+  const profile = {};
+  context.document.querySelector = selector => ({
+    "#staffSidebarRoleBadge": footer,
+    "#staffHeaderRoleLabel": profile
+  })[selector] || null;
+  try {
+    for (const [user, expected] of [
+      [{ role: "owner", isManager: true }, "Owner access"],
+      [{ role: "staff", access: { job: "manager" } }, "Manager"],
+      [{ role: "staff", access: { job: "receptionist" } }, "Receptionist"],
+      [{ role: "staff" }, "Staff access"]
+    ]) {
+      context.updateStaffWorkspaceHotelBadge(user);
+      if (footer.textContent !== expected || ownerStyle !== (user.role === "owner")) {
+        failures.push("Sidebar role or owner styling incorrect for " + expected);
+      }
+      if (profile.textContent !== expected) failures.push("Profile role incorrect for " + expected);
+    }
+    const normal = vm.runInContext("STAFF_ORDER_STATUS_OPTIONS", context);
+    const exceptions = vm.runInContext("STAFF_ORDER_PAYMENT_EXCEPTION_STATUSES", context);
+    const { gatewayControlsOrder } = require("../utils/gateway-order");
+    for (const status of ["payment_pending", "payment_failed", "paid_history"]) {
+      if (normal.includes(status) || !exceptions.includes(status) || !gatewayControlsOrder({status}) ||
+          !context.isStaffGatewayControlledOrderStatus(status) || !context.getStaffOrderPaymentExceptionMeta(status).visible) {
+        failures.push("Gateway-controlled order is not isolated from operational actions: " + status);
+      }
+    }
+    for (const status of normal) {
+      if (context.isStaffGatewayControlledOrderStatus(status) || gatewayControlsOrder({status})) {
+        failures.push("Normal order status incorrectly locked: " + status);
+      }
+    }
+  } finally {
+    context.document.querySelector = original;
+  }
+}
+
+function verifyPolicyStartup(frontend, failures) {
+  // Bound each check to its own function. A later event listener is not a login path.
+  const body = name => {
+    const start = frontend.indexOf("function " + name + "(");
+    const end = frontend.indexOf("\n}", start);
+    return start < 0 || end < 0 ? "" : frontend.slice(start, end);
+  };
+  checkPatterns(body("checkExistingStaffSession"), "Session restore", [
+    { name: "authenticate /me before starting the same session", pattern: /await staffFetchJson\([^\n]*\/me[^\n]*\)[\s\S]*?!sameStaffSession\(token, getStaffToken\(\)\)[\s\S]*?return false;[\s\S]*?startStaffWorkspace\(result\.staffUser/ }
+  ], failures);
+  checkPatterns(body("bindStaffLoginForm"), "Sign-in", [
+    { name: "store authenticated token before workspace startup", pattern: /await pendingLogin;[\s\S]*?setStaffToken\(result\.token\);\s*startStaffWorkspace\(result\.staffUser/ }
+  ], failures);
+  checkPatterns(body("startStaffWorkspace"), "Room advance policy", [
+    { name: "load from the authenticated workspace with Rooms access", pattern: /showStaffDashboardView\(user\)[\s\S]*?if \(canStaffAccessView\("rooms"\)\) first\.push\(loadStaffRooms\(\), loadStaffRoomAdvancePolicySafely\(\)\)/ }
+  ], failures);
+  checkPatterns(body("loadStaffRoomAdvancePolicySafely"), "Room advance policy", [
+    { name: "require session and room access before fetching", pattern: /!session\s*\|\|\s*!getStaffToken\(\)\s*\|\|\s*!canStaffAccessView\("rooms", session\)[\s\S]*?return;[\s\S]*?await staffFetchJson\([^\n]*\/room-booking\/advance-policy/ }
   ], failures);
 }
 
+function verifyScopedDashboardReports(backend, failures) {
+  const start = backend.indexOf("async function fetchStaffOrdersForReports(");
+  const fetcher = backend.slice(start, backend.indexOf("\n}", start));
+  checkPatterns(fetcher, "Report query", [
+    { name: "read only the specified hotel's orders", pattern: /\.from\("orders"\)[\s\S]*?\.eq\("hotel_slug", hotelSlug\)/ }
+  ], failures);
+  checkPatterns(backend, "Report query", [
+    { name: "share reads through the scoped report helper", pattern: /const readDashboardOrders = require\("\.\.\/utils\/staff-report-read"\)\.concurrentReportRead\(fetchStaffOrdersForReports\)/ }
+  ], failures);
+  for (const route of ["/orders-reports", "/orders-item-sales-reports"]) {
+    const offset = backend.indexOf('router.get("' + route + '"');
+    const handler = backend.slice(offset, backend.indexOf("\n});", offset));
+    checkPatterns(handler, route, [
+      { name: "authenticated with reporting access", pattern: /requireStaffAuth,\s*requireStaffManagerAccess,\s*requireStaffFoodReports,/ },
+      { name: "reject missing authenticated hotel before reading scoped data", pattern: /const hotelSlug = String\(req\.staffHotelSlug \|\| ""\)\.trim\(\);[\s\S]*?if \(!hotelSlug\) \{\s*return res\.status\(403\)[\s\S]*?await readDashboardOrders\(req, \{\s*hotelSlug,\s*startDate: reportStarts\.earliestStart\s*\}\)/ }
+    ], failures);
+  }
+}
 
 function verifyNewestFirstRuntime(frontend, failures) {
   try {
@@ -884,6 +972,7 @@ function verifyNewestFirstRuntime(frontend, failures) {
     vm.runInContext(frontend, context, {
       filename: "frontend/js/staff-orders.js"
     });
+    verifyRoleAndPaymentRuntime(context, failures);
     vm.runInContext(
       "globalThis.__staffOrdersSortHooks = { normalizeStaffOrdersForDisplay, getStaffOrdersScrollAnchorState, restoreStaffOrdersScrollAnchorState, getStaffOrderSourceFreshCount, markStaffOrderSourcesFresh, clearStaffOrderSourceFreshCount, getStaffOrderSourceAsyncState, syncStaffOrderSourceCardSelection, revealStaffOrdersManagement, getStaffDashboardActiveOrderSummary, getStaffDashboardOrderSourceSummary, state: STAFF_STATE };",
       context
@@ -1220,6 +1309,8 @@ function main() {
   verifyReferenceManagerInsightsContracts(html, frontend, failures);
   verifyReferenceOperationalAttentionContracts(html, frontend, failures);
   verifyDashboardContracts(html, frontend, failures);
+  verifyPolicyStartup(frontend, failures);
+  verifyScopedDashboardReports(backend, failures);
   verifyStaffTrendRuntime(failures);
 
   const sourceFreshIndicatorCount = (html.match(/data-staff-order-source-fresh/g) || []).length;
@@ -1253,6 +1344,7 @@ function main() {
     { name: "room-service filter", pattern: /option value="room-service">Room service orders<\/option>/m },
     { name: "payment-pending filter", pattern: /data-staff-order-status-filter="payment_pending"/m },
     { name: "payment-failed filter", pattern: /data-staff-order-status-filter="payment_failed"/m },
+    { name: "paid history filter and option", pattern: /data-staff-order-status-filter="paid_history"[\s\S]*?id="staffOrdersStatusInput"[^>]*>[\s\S]*?<option value="paid_history">/m },
     { name: "mobile sidebar close control", pattern: /id="staffSidebarCloseBtn"/m },
     { name: "mobile sidebar backdrop", pattern: /id="staffSidebarBackdrop"/m },
     { name: "1080px breakpoint", pattern: /@media\s*\(max-width:\s*1080px\)/m },
@@ -1264,7 +1356,6 @@ function main() {
 
   checkPatterns(frontend, "Frontend", [
     { name: "normal order statuses unchanged", pattern: /const\s+STAFF_ORDER_STATUS_OPTIONS\s*=\s*\["new",\s*"confirmed",\s*"preparing",\s*"completed",\s*"cancelled"\];/m },
-    { name: "payment exceptions kept separate", pattern: /const\s+STAFF_ORDER_PAYMENT_EXCEPTION_STATUSES\s*=\s*\["payment_pending",\s*"payment_failed"\];/m },
     { name: "source card state", pattern: /selectedOrderSourceCard:\s*""/m },
     { name: "QR source mapping", pattern: /qr:\s*\{[\s\S]*?sourceKeys:\s*\["qr-table"\]/m },
     { name: "Staff and room-service source mapping", pattern: /staff:\s*\{[\s\S]*?sourceKeys:\s*\["staff-table",\s*"room-service"\]/m },
@@ -1301,8 +1392,6 @@ function main() {
     { name: "scroll restored after order render", pattern: /renderCurrentStaffOrders\(\);\s*restoreStaffOrdersScrollAnchorState\(scrollAnchorState\);\s*restoreStaffOrdersFocusState\(focusState\);/m },
     { name: "refresh render signature", pattern: /function\s+getStaffOrdersRenderSignature\(orders\s*=\s*\[\]\)/m },
     { name: "non-overlapping production polling intervals", pattern: /const\s+STAFF_AUTO_REFRESH_INTERVAL_MS\s*=\s*15\s*\*\s*1000;[\s\S]*?const\s+STAFF_KDS_AUTO_REFRESH_INTERVAL_MS\s*=\s*5\s*\*\s*1000;[\s\S]*?staffAutoRefreshInFlight/m },
-    { name: "advance policy only after existing-session authentication", pattern: /function\s+checkExistingStaffSession[\s\S]*?staffFetchJson\(`\$\{STAFF_API_BASE\}\/me`\)[\s\S]*?loadStaffRoomAdvancePolicySafely\(\)/m },
-    { name: "advance policy only after login token storage", pattern: /setStaffToken\(result\.token\)[\s\S]*?loadStaffRoomAdvancePolicySafely\(\)/m },
     { name: "rate-limited slow-request diagnostics", pattern: /STAFF_SLOW_REQUEST_WARNING_MS\s*=\s*3000[\s\S]*?STAFF_SLOW_REQUEST_WARNING_COOLDOWN_MS\s*=\s*60\s*\*\s*1000[\s\S]*?staffSlowRequestWarningAtByPath/m },
     { name: "loading skeleton", pattern: /staff-orders-skeleton-card/m },
     { name: "retry action", pattern: /data-staff-orders-retry/m },
@@ -1328,7 +1417,6 @@ function main() {
     { name: "totals response shaping", pattern: /totals:[\s\S]*?includeFinancials\s*&&\s*order\.totals/m },
     { name: "route-transfer response shaping", pattern: /routeTransfer:\s*includeFinancials\s*\?/m }
     ,{ name: "manager-protected trend contract", pattern: /router\.get\("\/orders-reports",\s*requireStaffAuth,\s*requireStaffManagerAccess/m }
-    ,{ name: "trusted tenant trend scope", pattern: /router\.get\("\/orders-reports"[\s\S]*?req\.staffHotelSlug[\s\S]*?fetchStaffOrdersForReports\(\{[\s\S]*?hotelSlug/m }
     ,{ name: "trend query selects status", pattern: /fetchStaffOrdersForReports[\s\S]*?\.select\("id, status,[^"]*created_at"\)/m }
     ,{ name: "additive trend response", pattern: /trend:\s*\{[\s\S]*?financialsVisible:\s*true[\s\S]*?buildStaffOrderTrend/m }
   ], failures);
