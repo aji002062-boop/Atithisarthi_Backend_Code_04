@@ -41,12 +41,13 @@ test("offers reject unsafe URLs, scoped identifiers and invalid schedules",()=>{
 });
 test("promotions require owner, correct scope, active website entitlement and current grant",async t=>{
   const express=require("express"),app=express();
-  let role="staff",property=1,website=true,approved=false,active=true,accesses=0;
+  let role="staff",property=1,website=true,approved=false,active=true,accesses=0,legacy=false;
   function auth(req,res,next){
     attachTenantRequestContext(req,{tenantId,propertyId:1,propertySlug:"demo",source:"staff_jwt_hotel"});
     req.staffRole=role;req.staffHotelSlug="demo";req.authSession={session_id:"fixture"};
     req.authPrincipal={role,principal_type:"hotel_staff",tenant_id:tenantId,property_id:property,hotel_slug:"demo"};
-    req.staffPlan={allowed:true,managed:true,commercialActive:active,capabilities:{website}};
+    req.staffPlan=legacy?{allowed:true,managed:false,legacyWebsite:true}:
+      {allowed:true,managed:true,commercialActive:active,capabilities:{website}};
     next();
   }
   const transaction=(_,work)=>work({query:async(sql,args)=>{
@@ -68,4 +69,12 @@ test("promotions require owner, correct scope, active website entitlement and cu
   const res=await fetch(url+"9",{method:"DELETE",headers:{"Content-Type":"application/json"},body:'{"stamp":"stale"}'});
   assert.equal(res.status,409);
   approved=false;await get(403);assert.equal(accesses,2);
+  legacy=true;
+  const denied=await fetch(url);
+  assert.equal(denied.status,403);
+  assert.match((await denied.json()).message,/administrator.*website promotions/i);
+  approved=true;await get(200);
+  property=2;await get(403);property=1;role="staff";await get(403);
+  role="owner";approved=false;await get(403);
+  assert.equal(accesses,3);
 });

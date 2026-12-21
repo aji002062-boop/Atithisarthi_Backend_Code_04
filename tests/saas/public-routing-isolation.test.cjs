@@ -5,7 +5,7 @@ const root = path.resolve(__dirname, "../..");
 const { normalizeTenantResolveHost, publicIdentityCacheKey, createCanonicalPublicReadClient } = require("../../utils/public-identity-cache");
 const cache = require("../../utils/public-route-cache");
 const TENANT = "11111111-1111-4111-8111-111111111111";
-const hotel = (extra = {}) => ({ id: "7", tenant_id: TENANT, slug: "fixture-hotel", primary_domain: "hotel.example.com", subdomain: "fixture-hotel", is_active: true, ...extra });
+const hotel = (extra = {}) => ({ id: "7", tenant_id: TENANT, slug: "fixture-hotel", primary_domain: "hotel.example.com", subdomain: "fixture-hotel", is_active: true, sh_guest_release: "legacy", ...extra });
 function load(relative, mocks) {
   const filename = path.join(root, relative), module = { exports: {} }, localRequire = createRequire(filename);
   vm.runInNewContext("(function(require,module,exports){" + fs.readFileSync(filename, "utf8") + "\n})", { URL, console, Buffer, process: { env: {} } })(
@@ -16,8 +16,14 @@ function database(initial) {
   let rows = initial, calls = [];
   return { calls, setRows: value => { rows = value; }, supabase: { from(table) {
     const filters = []; calls.push({ table, filters });
-    return { select() { return this; }, eq(key, value) { filters.push([key, value]); return this; }, async maybeSingle() {
-      const result = rows.filter(row => filters.every(([key, value]) => row[key] === value));
+    return { select() { return this; }, eq(key, value) { filters.push([key, value]); return this; },
+      ilike(key, value) {
+        if (/[%_*]/.test(value)) throw new Error("Expected a literal hostname");
+        filters.push([key, value.toLowerCase(), "ilike"]); return this;
+      },
+      async maybeSingle() {
+      const result = rows.filter(row => filters.every(([key, value, op]) =>
+        (op === "ilike" ? row[key]?.toLowerCase() : row[key]) === value));
       return result.length > 1 ? { error: new Error("conflicting canonical rows") } : { data: result[0] || null, error: null };
     } };
   } } };
@@ -78,6 +84,18 @@ test("exact configured preview alias resolves only its configured active propert
   assert.equal((await resolve("preview.example.com")).status, 200);
   assert.equal((await resolve("www.preview.example.com")).status, 404);
   db.setRows([hotel({ is_active: false })]); assert.equal((await resolve("preview.example.com")).status, 404);
+});
+test("commercial sites follow the current release on their exact domain and never on a preview alias", async () => {
+  const db = database([]), resolve = tenant(db, [{ hostname: "preview.example.com", hotelSlug: "fixture-hotel" }]);
+  for (const release of ["on", "cash", "off", null]) {
+    db.setRows([hotel({ primary_domain: "Hotel.Example.COM", sh_guest_release: release })]);
+    const result = await resolve("hotel.example.com");
+    assert.equal(result.status, release === "on" || release === "cash" ? 200 : 404);
+    assert.equal(result.headers["Cache-Control"], "no-store");
+    assert.equal(result.body.hotel?.sh_guest_release, undefined);
+    assert.equal((await resolve("preview.example.com")).status, 404);
+    assert.equal((await resolve("fixture-hotel.serve.example.com")).status, 404);
+  }
 });
 test("duplicate custom mappings fail closed instead of selecting one tenant", async () => {
   const db = database([hotel(), hotel({ id: "9", tenant_id: "22222222-2222-4222-8222-222222222222" })]);

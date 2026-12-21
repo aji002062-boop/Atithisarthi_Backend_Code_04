@@ -78,6 +78,9 @@ function present(row,access){
     }
   }
   if(data.profile&&!data.profile.address)data.profile.address=row.location?.address||"";
+  // Older homepages keep the headline alongside the nested hero statistics.
+  if(data.website&&!data.website.headline&&typeof row.hero?.stats?.titleLine1==="string")
+    data.website.headline=row.hero.stats.titleLine1;
   if(data.restaurant)data.restaurant.channelEnabled=row.channel===true;
   const billing={};
   if(access.food)billing.foodGST=row.gst_percent;
@@ -94,6 +97,9 @@ function apply(row,section,changes){
     obj[keys.at(-1)]=value;
   }
   for(const [k,value] of Object.entries(changes))set(definitions[section][k][0],value);
+  if(section==="website"&&Object.hasOwn(changes,"headline")&&row.hero?.stats&&
+    !Array.isArray(row.hero.stats)&&Object.hasOwn(row.hero.stats,"titleLine1"))
+    set("hero.stats.titleLine1",changes.headline);
   if(section==="profile"&&Object.hasOwn(changes,"address"))set("location.address",changes.address);
   if(changes.week)set("footer.openingHours",changes.week.map(({open,close,closed},i)=>({
     label:days[i],value:closed?"Closed":open===close?"24 hours":open+" – "+close+(open>close?" (+1 day)":"")
@@ -166,7 +172,9 @@ function settingsRouter({transaction,fail,run}){
         const {rows}=await c.query(select.replace("select ","select saas_control.owner_settings($4,$5,$6,$7) as access, ")+
           (writing?" for update of p":""),[...ids,s.sid,s.version,s.actor,writing]);
         const row=rows[0],access=row?.access;
-        if(!access||writing&&access[section]!==true)fail(403,"Editing is disabled for this plan or business.");
+        if(!access||writing&&access[section]!==true)fail(403,req.staffPlan?.legacyWebsite===true
+          ?"Ask your SaaS administrator to enable editing in Business permissions."
+          :"Editing is disabled for this plan or business.");
         if(writing){
           if(row.stamp!==stamp)fail(409,"Settings changed elsewhere. Reopen Business settings before saving.");
           const updates=apply(row,section,changes);

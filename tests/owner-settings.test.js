@@ -40,6 +40,12 @@ test("strict field changes preserve existing payment data, unrelated columns and
   assert.equal(patch.theme.hero.layoutVariant,"split");assert.equal(row.theme.payment.deliveryCharge,undefined);
   const result=present(row,{website:true});assert.deepEqual(Object.keys(result.data),["website"]);
   assert(!JSON.stringify(result).includes("private"));
+  const stats=[{value:"7"}];
+  assert.deepEqual(apply({hero:{stats}},"website",{headline:"New"}),{hero:{stats,titleLine1:"New"}});
+  const legacy={hero:{titleLine1:"Current",stats:{titleLine1:"Previous",stats}}};
+  assert.equal(present(legacy,{website:true}).data.website.headline,"Current");
+  assert.deepEqual(apply(legacy,"website",{tagline:"Updated"}),{tagline:"Updated"});
+  assert.deepEqual(present(legacy,{profile:true}).data.website,undefined);
 });
 test("owner PIN rejects weak credentials, shared staff grants do not include configuration",()=>{
   for(const pin of ["123456","12345678","000000","999999999","456789","12341234","234","abc987","987654321","555555123456"]){
@@ -99,6 +105,54 @@ test("HTTP settings and sessions deny stale, foreign, over-posted and non-owner 
   assert.equal(await call("/sessions",{action:"revoke",id:randomUUID()},"POST"),404);
   property=2;assert.equal(await call("/settings",undefined,"GET"),403);property=1;role="staff";
   assert.equal(await call("/sessions",undefined,"GET"),403);assert.equal(await call("/pin",{},"POST"),403);
+});
+
+test("legacy owner sees only granted website fields and loses write access immediately on revocation",async t=>{
+  const express=require("express"),app=express(),tenantId=randomUUID(),sid=randomUUID();
+  let grant=false,eligible=true,writes=0;
+  const profile={hero:{stats:{titleLine1:"Original",stats:[{value:"3"}]}},tagline:"Before",stamp:"1"};
+  function auth(req,res,next){
+    attachTenantRequestContext(req,{tenantId,propertyId:1,propertySlug:"demo",source:"staff_jwt_hotel"});
+    req.staffRole="owner";req.staffHotelSlug="demo";
+    req.staffPlan={allowed:true,managed:false,reason:"unmanaged",legacyWebsite:eligible};
+    req.authSession={session_id:sid,version:1};
+    req.authPrincipal={principal_id:"17",role:"owner",principal_type:"hotel_staff",tenant_id:tenantId,property_id:1,hotel_slug:"demo"};
+    next();
+  }
+  const transaction=(_,work)=>work({query:async(sql,args)=>{
+    assert.deepEqual(args.slice(0,3),[tenantId,"1","demo"]);
+    if(sql.includes("saas_control.owner_settings")){
+      assert.deepEqual(args.slice(3),[sid,1,"17",sql.includes("for update")]);
+      return {rows:[{...profile,access:grant?{website:true}:null}]};
+    }
+    assert.match(sql,/^update public.hotel_profiles set hero=\$4,updated_at=/);
+    writes++;profile.hero=args[3];profile.stamp="2";
+    return {rowCount:1,rows:[{stamp:profile.stamp}]};
+  }});
+  app.use(express.json(),buildOwnerRouter({auth,transaction}));
+  const server=app.listen(0,"127.0.0.1");
+  t.after(()=>server.close());
+  await require("node:events").once(server,"listening");
+  const url="http://127.0.0.1:"+server.address().port+"/settings";
+  const save=(section,changes)=>fetch(url,{method:"PATCH",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({section,stamp:profile.stamp,changes})});
+  const denied=await fetch(url);
+  assert.equal(denied.status,403);
+  assert.match((await denied.json()).message,/administrator.*business permissions/i);
+  assert.equal((await save("website",{headline:"Blocked"})).status,403);
+  grant=true;
+  const initial=await (await fetch(url)).json();
+  assert.deepEqual(Object.keys(initial.data),["website"]);
+  assert.equal(initial.data.website.headline,"Original");
+  assert.equal((await save("profile",{name:"Other"})).status,403);
+  assert.equal((await save("website",{headline:""})).status,200);
+  assert.equal(profile.hero.titleLine1,"");assert.equal(profile.hero.stats.titleLine1,"");
+  assert.deepEqual(profile.hero.stats.stats,[{value:"3"}]);
+  assert.equal((await (await fetch(url)).json()).data.website.headline,"");
+  eligible=false;assert.equal((await fetch(url)).status,403);
+  eligible=true;grant=false;
+  assert.equal((await save("website",{headline:"Revoked"})).status,403);
+  assert.equal(writes,1);
 });
 
 async function ownerSessionApp(t){

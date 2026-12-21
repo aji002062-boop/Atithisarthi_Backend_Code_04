@@ -36,7 +36,8 @@ const columns = `id::text,title,description,image_url as "imageUrl",cta_text as 
 const decline = (status,message)=>({status,body:{success:false,message}});
 const forbidden = ()=>decline(403,"An active owner account, website plan and founder permission are required.");
 async function promotions(client, keys, method, id, value) {
-  if ((await client.query("select saas_control.promotion_access() as allowed")).rows[0]?.allowed!==true) return forbidden();
+  if ((await client.query("select saas_control.promotion_access() as allowed")).rows[0]?.allowed!==true)
+    return decline(403,"Ask your SaaS administrator to enable website promotions for this business.");
   if (method==="GET") {
     const {rows}=await client.query(`select ${columns} from public.hotel_popup_notifications
       where ${scope} order by updated_at desc,id desc`, keys);
