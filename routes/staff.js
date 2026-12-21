@@ -2077,7 +2077,14 @@ function buildStaffPerformanceReport(orders = [], staffById = new Map()) {
     .slice(0, STAFF_BUSINESS_REPORT_STAFF_LIMIT);
 }
 
-function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(), period, truncated = false }) {
+async function readFoodCollections(req,period) {
+  const scope=getTenantRequestScope(req);
+  const ctx={keys:[scope.tenantId,scope.propertyId,req.staffHotelSlug]};
+  return require("../utils/tenant-database").withTenantTransaction(scope,
+    db=>require("../utils/property-day-close").foodMethods(db,ctx,period),{readOnly:true});
+}
+
+function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(), period, truncated = false, byMethod = [] }) {
   const summary = {
     totalOrders: 0,
     totalRevenue: 0,
@@ -2096,7 +2103,6 @@ function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(
     highestOrderValue: 0
   };
   const paymentStatusMap = new Map();
-  const paymentMethodMap = new Map();
   const sourceMap = new Map();
   const tableMap = new Map();
   const orderStatusMap = new Map();
@@ -2106,7 +2112,6 @@ function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(
   orders.forEach((order) => {
     const total = getStaffOrderTotalAmount(order);
     const paymentStatus = normalizeStatusValue(order.payment_status) || "unpaid";
-    const paymentMethod = normalizeStatusValue(order.payment_method) || "not_provided";
     const orderStatus = normalizeStatusValue(receiptStatus(order)) || "new";
     const sourceLabel = getStaffBusinessOrderSourceLabel(order);
     const tableNumber = normalizeStaffText(order.table_number, 80);
@@ -2150,7 +2155,6 @@ function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(
     }
 
     incrementStaffReportGroup(paymentStatusMap, paymentStatus, recognizedRevenue).label = paymentStatus;
-    incrementStaffReportGroup(paymentMethodMap, paymentMethod, recognizedRevenue).label = paymentMethod;
     const sourceGroup = incrementStaffReportGroup(sourceMap, sourceLabel, recognizedRevenue);
     sourceGroup.label = sourceLabel;
     if (isCancelled) sourceGroup.cancellations += 1;
@@ -2213,7 +2217,7 @@ function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(
     staffPerformance: buildStaffPerformanceReport(orders, staffById),
     payments: {
       byStatus: finalizeStaffReportGroups(paymentStatusMap, 20),
-      byMethod: finalizeStaffReportGroups(paymentMethodMap, 20)
+      byMethod
     },
     orderSources: finalizeStaffReportGroups(sourceMap, 20),
     orderStatuses: finalizeStaffReportGroups(orderStatusMap, 20),
@@ -4915,19 +4919,22 @@ router.get("/reports/business", requireStaffAuth, requireStaffManagerAccess, asy
     let report = null;
 
     if (reportType === "food") {
-      const { orders, truncated } = await fetchStaffOrdersForBusinessReport({ hotelSlug, period });
+      const [{ orders, truncated },byMethod] = await Promise.all([
+        fetchStaffOrdersForBusinessReport({ hotelSlug, period }),readFoodCollections(req,period)
+      ]);
       const [staffById] = await Promise.all([getOrderCreatedByStaffMap(supabase, orders), attachRefunds(req, orders)]);
       report = {
         reportType: "food",
-        ...buildStaffBusinessReport({ hotelSlug, orders, staffById, period, truncated })
+        ...buildStaffBusinessReport({ hotelSlug, orders, staffById, period, truncated, byMethod })
       };
     } else if (reportType === "rooms") {
       const roomData = await fetchStaffRoomReportData({ hotelSlug, period });
       report = buildStaffRoomBusinessReport({ hotelSlug, period, data: roomData });
     } else {
-      const [foodResult, roomData] = await Promise.all([
+      const [foodResult, roomData, byMethod] = await Promise.all([
         fetchStaffOrdersForBusinessReport({ hotelSlug, period }),
-        fetchStaffRoomReportData({ hotelSlug, period })
+        fetchStaffRoomReportData({ hotelSlug, period }),
+        readFoodCollections(req,period)
       ]);
       const [staffById] = await Promise.all([getOrderCreatedByStaffMap(supabase, foodResult.orders), attachRefunds(req, foodResult.orders)]);
       const foodReport = {
@@ -4937,7 +4944,7 @@ router.get("/reports/business", requireStaffAuth, requireStaffManagerAccess, asy
           orders: foodResult.orders,
           staffById,
           period,
-          truncated: foodResult.truncated
+          truncated: foodResult.truncated,byMethod
         })
       };
       const roomReport = buildStaffRoomBusinessReport({ hotelSlug, period, data: roomData });

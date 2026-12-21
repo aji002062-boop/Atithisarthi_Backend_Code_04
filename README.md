@@ -1,5 +1,13 @@
 # ServeHotels backend
 
+## Receipt corrections and signed hotel nights
+
+* Food and combined reports show net food collections by payment date using the daily close timezone. Split receipts contribute one entry per recorded method per order. Sales by order creation date and room revenue recognition remain separate. Unpaid orders and TEST settlements do not count as collections.
+* In Orders, expand a paid manual order and choose View POS receipt → Correct allocation. Only an active owner can change the methods, split or references for that order. Enter the reason and current owner PIN and verify the total. Reverse last correction restores the prior allocation. Both actions append a signed-in owner record. They never move funds, cancel an order, reverse an actual payment or change an invoice.
+* Recheck any signed close for the original receipt date, including combined reports. A closed drawer retains its signed handover and shows the subsequent difference. Open drawers recalculate immediately. Reopen a changed preview before signing.
+* A normal next-day checkout no longer reopens the prior night. Its original occupancy, balance and exceptions remain visible. Backdated receipts require a new close, and changed check-in or departure events for a signed night require a fresh audit.
+* Deploy the pos_tender_corrections migration before the API. Never drop correction history. If a rollback is needed, disable new edits by reverting the UI first. Retain the allocation-aware read paths after the first correction, as earlier builds only read original tenders.
+
 ## Cashier and property closing · 21 December 2026
 
 * Orders → Cashier shifts opens a POS drawer per staff account. Enter the float before taking cash. Count the float and POS cash together at handover. Explain differences. Owners can close a lost or abandoned shift with a note. Keep room payments in a separate drawer. Off-shift receipts remain visible in reconciliation.

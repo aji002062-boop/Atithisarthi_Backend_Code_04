@@ -12,11 +12,13 @@ const minor = z.number().int().min(0).max(99999999999);
 const note = z.string().trim().max(400);
 const stamp = z.string().regex(/^[a-f0-9]{64}$/);
 const uuid = z.string().uuid();
-const payment = z.object({
-  receipt:uuid, stamp,
-  parts:z.array(z.object({method:z.enum(methods), amount:minor.positive(),
-    reference:z.string().trim().max(50).regex(/^[a-z0-9._ /-]*$/i).default("")}).strict()).min(1).max(4)
-}).strict();
+const tenderParts=z.array(z.object({method:z.enum(methods), amount:minor.positive(),
+    reference:z.string().trim().max(50).regex(/^[a-z0-9._ /-]*$/i).default("")}).strict()).min(1).max(4);
+const payment=z.object({receipt:uuid,stamp,parts:tenderParts}).strict();
+// Project the latest append-only allocation for an order without rewriting its receipt.
+const effectiveParts=`coalesce((select a.after_parts from public.pos_tender_corrections a
+  where a.tenant_id=p.tenant_id and a.property_id=p.property_id and a.order_id=p.order_id
+    and a.hotel_slug=p.hotel_slug order by a.revision desc limit 1),p.parts)`;
 const shiftInput = z.discriminatedUnion("action",[
   z.object({action:z.literal("open"),id:uuid,opening:minor}).strict(),
   z.object({action:z.literal("close"),id:uuid,stamp,counted:minor,note}).strict()
@@ -135,15 +137,16 @@ async function shifts(db,ctx,id=null) {
     order by closed_at desc nulls first,opened_at desc limit case when $6::uuid is null then
       (select count(*)+20 from public.pos_shifts where ${scope} and closed_at is null) else 1 end
   ) select s.*,coalesce(lines,'[]') as lines from selected s left join lateral (
-    select json_agg(json_build_object('order',order_id::text,'parts',parts) order by order_id) as lines
-    from public.pos_collections where ${scope} and shift_id=s.id and s.closed_at is null
+    select json_agg(json_build_object('order',order_id::text,'parts',${effectiveParts}) order by order_id) as lines
+    from public.pos_collections p where ${scope} and shift_id=s.id
   ) x on true order by s.closed_at desc nulls first,s.opened_at desc`,[...keys,owner,actor,id]);
   return rows.map(row=>{
     const sums=totals();
     for (const line of row.lines) for (const part of line.parts) sums[part.method]=plus(sums[part.method],part.amount);
     const opening=Number(row.opening_minor);
     return {id:row.id,cashier:row.cashier_name,mine:String(row.cashier_id)===actor,opened:row.opened_at,
-      closed:row.closed_at,opening,...(row.close_summary || {sums,expected:plus(opening,sums.cash),
+      closed:row.closed_at,opening,...(row.close_summary ? {...row.close_summary,
+        currentSums:sums,cashAdjustment:sums.cash-row.close_summary.sums.cash} : {sums,expected:plus(opening,sums.cash),
         orders:row.lines.length,stamp:hash([row.id,row.lines])})};
   });
 }
@@ -180,4 +183,4 @@ async function shiftAction(db,ctx,body) {
   return (await shifts(db,ctx,data.id))[0];
 }
 
-module.exports={scope,methods,minor,note,stamp,hash,parse,check,plus,totals,zone,lock,quote,allocate,collect,shifts,shiftAction};
+module.exports={scope,methods,tenderParts,effectiveParts,minor,note,stamp,hash,parse,check,plus,totals,zone,lock,quote,allocate,collect,shifts,shiftAction};

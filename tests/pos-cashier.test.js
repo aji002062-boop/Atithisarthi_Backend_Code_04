@@ -20,6 +20,16 @@ test("cashier and manager cannot sign owner closes or acquire each other's right
     for (const preset of Object.values(jobs.presets)) assert.equal(jobs.allows(preset,task),preset.includes(right));
   }
   assert.equal(jobs.taskFor("POST","/api/staff/cashier/day"),undefined);
+  assert.equal(jobs.taskFor("POST","/api/staff/cashier/receipt/:id/correct"),undefined);
+});
+
+test("food method periods are local calendar dates even on a UTC host",()=>{
+  const {collectionWindow}=require("../utils/property-day-close");
+  const window=(range,extra={})=>collectionWindow({range,...extra},"Asia/Kolkata",
+    new Date("2026-03-31T20:00:00Z")).map(d=>d.toISOString().slice(0,16));
+  assert.deepEqual(window("today"),["2026-03-31T18:30","2026-04-01T18:30"]);
+  assert.deepEqual(window("last_month"),["2026-02-28T18:30","2026-03-31T18:30"]);
+  assert.deepEqual(window("month",{label:"2024-02"}),["2024-01-31T18:30","2024-02-29T18:30"]);
 });
 
 // Opt-in only on a disposable loopback PostgreSQL cluster. No application URL is used.
@@ -46,10 +56,12 @@ test("isolated PostgreSQL 17 cashier workflows",{skip:!process.env.CASHIER_PG_PA
     create table room_checkout_receipts(${scope},id bigint,booking_id bigint,paid_at timestamptz,food_amount numeric,payment_method text,payment_status text);
     create table room_bookings(${scope},id bigint,room_id bigint,check_in_date date,check_out_date date,booking_status text,checked_in_at timestamptz,checked_out_at timestamptz,balance_amount numeric,total_amount numeric);
     create table rooms(${scope},is_active boolean);
+    create table hotel_staff_access(${scope},id bigint,role text,is_active boolean,pin_hash text);
     grant select on all tables in schema public to app_tenant_runtime;
-    grant update on orders to app_tenant_runtime;
+    grant update on orders,hotel_staff_access to app_tenant_runtime;
   `);
   await pool.query(fs.readFileSync(path.join(__dirname,"../supabase/migrations/20261221070952_cashier_day_close.sql"),"utf8"));
+  await pool.query(fs.readFileSync(path.join(__dirname,"../supabase/migrations/20261221073422_pos_tender_corrections.sql"),"utf8"));
   const a={keys:[randomUUID(),"71","fixture"],actor:"7",name:"Demo",owner:true,types:["food","rooms","combined"]};
   const b={...a,keys:[randomUUID(),"72","fixture-two"]};
   const cashier={...a,actor:"8",owner:false};
@@ -65,7 +77,7 @@ test("isolated PostgreSQL 17 cashier workflows",{skip:!process.env.CASHIER_PG_PA
     finally {db.release();}
   }
   await pool.query(`insert into orders(tenant_id,property_id,hotel_slug,id,parent_order_id)
-    select $1,$2,$3,i,case when i in (2,3) then '1' end from generate_series(1,9)i`,a.keys);
+    select $1,$2,$3,i,case when i in (2,3) then '1' end from generate_series(1,10)i`,a.keys);
   await pool.query(`update orders set payment_status='paid',paid_at=now() where id=3;
     update orders set room_service_charge_to_room=true where id=4;
     update orders set payment_gateway='razorpay' where id=5;
@@ -171,6 +183,84 @@ test("isolated PostgreSQL 17 cashier workflows",{skip:!process.env.CASHIER_PG_PA
     await save(sign(today));
     await assert.rejects(save(sign(await read("rooms"))),/midnight/);
   });
+  await t.test("a normal next-day checkout does not reopen yesterday, but a late receipt does",async()=>{
+    const date="2025-05-14";
+    await pool.query("update room_bookings set checked_out_at='2025-05-15 05:30Z',booking_status='checked_out',balance_amount=0 where id=2");
+    const signed=await read("combined",date);
+    assert.equal(signed.stage,null);
+    assert.equal(signed.result.stay.inHouseDue,12000);
+    assert.equal(signed.result.stay.occupied,1);
+    assert.equal(signed.history.length,2);
+    await pool.query("insert into room_booking_payments values($1,$2,$3,4,2,'2025-05-14 07:00Z',1,'cash','additional_advance','paid')",a.keys);
+    const changed=await read("combined",date);
+    assert.equal(changed.stale,true);
+    assert.equal(changed.stage,"daily");
+    assert.equal(changed.result.total,14100);
+  });
+  await t.test("collection report uses actual tenders on payment date, excluding unpaid and TEST rows",async()=>{
+    const {foodMethods}=require("../utils/property-day-close");
+    const view=await read("food");
+    const rows=await exec(db=>foodMethods(db,a,{range:"today"}));
+    assert.deepEqual(Object.fromEntries(rows.map(r=>[r.key,r.revenue])),{cash:21.03,upi:9.06,card:10.03,other:10.03});
+    assert.equal(rows.reduce((s,r)=>s+Math.round(r.revenue*100),0),view.result.total);
+    const old=await exec(db=>foodMethods(db,a,{range:"custom",from:"2025-05-14T00:00:00.000Z",to:"2025-05-15T00:00:00.000Z"}));
+    assert.deepEqual(old.map(r=>[r.key,r.revenue]),[["cash",50]]);
+  });
+  await t.test("owner reauthentication, audited correction, closed drawer, stale, replay, reversal and RLS",async()=>{
+    const {adjust,receipt}=require("../utils/pos-adjustments");
+    const {foodMethods}=require("../utils/property-day-close");
+    const bcrypt=require("bcryptjs"),pin="739154";
+    await pool.query("insert into hotel_staff_access values($1,$2,$3,7,'owner',true,$4)",[...a.keys,await bcrypt.hash(pin,4)]);
+    const details=()=>exec(db=>receipt(db,a,"1"));
+    const change={requestId:randomUUID(),action:"correct",reason:"Recorded cash instead of UPI",currentPin:pin,
+      revision:0,parts:[{method:"upi",amount:1003}]};
+    const apply=(data,ctx=a,id="1")=>run(ctx,db=>adjust(db,ctx,id,data));
+    await assert.rejects(apply(change,cashier),/owner/i);
+    await assert.rejects(apply({...change,currentPin:"123456"}),/PIN/);
+    await assert.rejects(apply({...change,parts:[cash(1002)]}),/balance/);
+    await assert.rejects(apply({...change,reason:""}));
+    await assert.rejects(apply(change,a,"5"),/receipt/i);
+    const race=await Promise.allSettled([apply(change),apply({...change,requestId:randomUUID()})]);
+    assert.equal(race.filter(r=>r.status==="fulfilled").length,1);
+    const first=race.find(r=>r.status==="fulfilled").value;
+    assert.equal(first.revision,1);
+    assert.equal(first.parts[0].method,"upi");
+    const same=await apply({...change,requestId:first.history[0].requestId});
+    assert.equal(same.revision,1);
+    await assert.rejects(apply({...change,requestId:randomUUID()}),/changed/);
+    assert.equal((await details()).original[0].method,"cash");
+    assert.equal((await current()).expected,7103);
+    assert.equal((await current()).cashAdjustment,-1003);
+    const corrected=await read("food");
+    assert.equal(corrected.stale,true);
+    assert.equal(corrected.result.net.cash,1100);
+    assert.equal(corrected.result.net.upi,1909);
+    assert.equal(corrected.result.shifts[0].cashAdjustment,-1003);
+    assert.equal((await exec(db=>foodMethods(db,a,{range:"today"}))).find(r=>r.key==="upi").revenue,19.09);
+    await save(sign(corrected));
+    assert.equal((await run(b,db=>db.query("select * from pos_tender_corrections"))).rowCount,0);
+    await assert.rejects(exec(db=>db.query("update pos_tender_corrections set reason='rewrite'")),/permission/);
+    const reverse=await apply({requestId:randomUUID(),action:"reverse",reason:"Undo original entry correction",revision:1,currentPin:pin});
+    assert.equal(reverse.revision,2);
+    assert.deepEqual(reverse.parts,reverse.original);
+    assert.equal(reverse.history.length,2);
+    assert.equal((await read("food")).result.net.cash,2103);
+    assert.equal((await read("food")).stale,true);
+    assert.equal((await pool.query("select payment_method from orders where id=1")).rows[0].payment_method,"COD");
+    assert.equal(JSON.stringify(reverse).includes(pin),false);
+  });
+  await t.test("open shift reflects a corrected split and rejects its previous close preview",async()=>{
+    const {adjust}=require("../utils/pos-adjustments");
+    await exec(db=>shiftAction(db,a,{...open,id:randomUUID()}));
+    const live=await q("9",false);
+    await record(payment(live,[cash(1003)]),"9",false);
+    const s=await current();
+    assert.equal(s.expected,6003);
+    await exec(db=>adjust(db,a,"9",{requestId:randomUUID(),action:"correct",reason:"Card plus cash",
+      revision:0,currentPin:"739154",parts:[cash(503),{method:"card",amount:500}]}));
+    assert.equal((await current()).expected,5503);
+    await assert.rejects(exec(db=>shiftAction(db,a,{id:s.id,action:"close",stamp:s.stamp,counted:6003,note:""})),/preview/);
+  });
   await t.test("HTTP scope, report type and role checks against restricted Postgres",async()=>{
     process.env.NODE_ENV="test";
     process.env.SUPABASE_URL="https://example.invalid";
@@ -200,9 +290,13 @@ test("isolated PostgreSQL 17 cashier workflows",{skip:!process.env.CASHIER_PG_PA
     try {
       await new Promise(resolve=>server.once("listening",resolve));
       const get=(route,options)=>fetch("http://127.0.0.1:"+server.address().port+"/api/staff/cashier/"+route,options);
-      assert.equal((await (await get("receipt/1")).json()).receipt.parts[0].amount,1003);
+      const visible=(await (await get("receipt/1")).json()).receipt;
+      assert.equal(visible.parts[0].amount,1003);
+      assert.equal(visible.history,undefined);
+      assert.equal((await get("receipt/1/correct",{method:"POST",headers:{"content-type":"application/json"},body:"{}"})).status,403);
       assert.equal((await get("day?type=rooms")).status,403);
-      assert.equal((await get("quote/9")).status,200);
+      assert.equal((await get("quote/9")).status,409);
+      assert.equal((await get("quote/10")).status,200);
       pos=false;
       assert.equal((await get("quote/9")).status,403);
       rights=["reports"];

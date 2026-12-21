@@ -7,7 +7,9 @@ const {getTenantRequestScope}=require("../utils/tenant-request-context");
 const {fetchHotelFeatureConfig}=require("../utils/hotel-feature-settings");
 const {projectFeatures}=require("../saas/entitlements");
 const {supabase}=require("../utils/supabase");
-const {check,scope,quote,collect,shifts,shiftAction,zone}=require("../utils/pos-cashier");
+const {check,quote,collect,shifts,shiftAction,zone}=require("../utils/pos-cashier");
+const {adjust,receipt}=require("../utils/pos-adjustments");
+const {rateLimit}=require("express-rate-limit");
 const {day}=require("../utils/property-day-close");
 
 function context(req) {
@@ -48,19 +50,23 @@ function buildCashierRouter({auth=requireStaffAuth,transaction=withTenantTransac
         check(ctx.owner || ctx.rights.includes(task),"Access denied.",403);
         const f=projectFeatures(await features(req.staffHotelSlug),req.staffPlan);
         ctx.types=["food","rooms","combined"].filter((_,i)=>[f.canUseFoodReports,f.canUseRoomReports,f.canUseCombinedReports][i]);
-        if (task==="collect") check(f.canUseFood,"Restaurant access required.",403);
+        if (task==="collect" || task==="adjust") check(f.canUseFood,"Restaurant access required.",403);
         const data=await transaction(ctx.scope,db=>fn(db,ctx,req),{readOnly:req.method==="GET"});
         res.json({success:true,...data});
       } catch (error) { return failure(res,error); }
+      finally { if (task==="adjust" && req.body?.currentPin) req.body.currentPin=""; }
     };
   }
   router.get("/quote/:id",auth,handle("collect",(db,c,r)=>quote(db,c,r.params.id,r.query.family==="1")));
-  router.get("/receipt/:id",auth,handle("collect",async(db,c,r)=>{
-    check(/^[1-9]\d{0,17}$/.test(r.params.id),"Invalid order number.",400);
-    const {rows}=await db.query(`select paid_at,shift_id is not null as tracked,parts from public.pos_collections
-      where ${scope} and order_id=$4`,[...c.keys,r.params.id]);
-    return {receipt:rows[0]||null,timezone:zone()};
-  }));
+  router.get("/receipt/:id",auth,handle("collect",async(db,c,r)=>({
+    receipt:await receipt(db,c,r.params.id),timezone:zone()
+  })));
+  const attempts=rateLimit({windowMs:15*60000,limit:5,skipSuccessfulRequests:true,
+    standardHeaders:true,legacyHeaders:false,keyGenerator:req=>"pos:"+req.authPrincipal?.principal_id,
+    message:{success:false,message:"Too many failed approvals. Try again in 15 minutes."}});
+  router.post("/receipt/:id/correct",auth,attempts,handle("adjust",async(db,c,r)=>({
+    receipt:await adjust(db,c,r.params.id,r.body),timezone:zone()
+  })));
   router.get("/shifts",auth,handle("collect",async(db,c)=>({shifts:await shifts(db,c),timezone:zone()})));
   router.post("/shifts",auth,handle("collect",async(db,c,r)=>({shift:await shiftAction(db,c,r.body)})));
   router.get("/day",auth,handle("reports",(db,c,r)=>day(db,c,r.query)));

@@ -4,7 +4,7 @@ const {z} = require("zod");
 const {getZonedDateKey,getZonedDayStart,addCalendarDays} = require("./staff-order-trend");
 const {appliedOrderTotals} = require("./gateway-order");
 const {getTrustedOrderTotal} = require("./food-order-bill");
-const {scope,stamp,hash,parse,check,plus,totals,zone,lock,note} = require("./pos-cashier");
+const {scope,stamp,hash,parse,check,plus,totals,zone,lock,note,effectiveParts} = require("./pos-cashier");
 
 const buckets=()=>({...totals(),online:0,other:0});
 const count=z.number().int().min(-99999999999).max(99999999999);
@@ -24,16 +24,20 @@ const during=field=>`${field}>=$4 and ${field}<$5`;
 
 // All source rows use one PostgreSQL statement snapshot. A combined checkout
 // writes its room portion into payments. Only its food portion is added here.
-async function sources(db,ctx,type,date,start,end) {
+async function sources(db,ctx,type,date,start,end,methodsOnly=false) {
   const sql=[];
   function rows(key,query) {
     sql.push(`(select coalesce(json_agg(x),'[]') from (${query}) x) as "${key}"`);
   }
   if (type!=="rooms") {
-    rows("shifts",`select id,cashier_name,opened_at,closed_at,opening_minor,close_summary
-      from public.pos_shifts where ${scope} and opened_at<$5 and (closed_at is null or closed_at>=$4)
+    if (!methodsOnly) rows("shifts",`select id,cashier_name,opened_at,closed_at,opening_minor,close_summary,
+      case when closed_at is not null then (select coalesce(sum((line->>'amount')::bigint),0)
+        from public.pos_collections p cross join lateral jsonb_array_elements(${effectiveParts}) line
+        where p.tenant_id=s.tenant_id and p.property_id=s.property_id and p.shift_id=s.id
+          and line->>'method'='cash')-(close_summary#>>'{sums,cash}')::bigint end as cash_adjustment
+      from public.pos_shifts s where ${scope} and opened_at<$5 and (closed_at is null or closed_at>=$4)
       order by opened_at,id`);
-    rows("pos",`select order_id::text,paid_at,parts,shift_id from public.pos_collections
+    rows("pos",`select order_id::text,paid_at,${effectiveParts} as parts,shift_id from public.pos_collections p
       where ${scope} and ${during("paid_at")} order by order_id`);
     rows("legacy",`select id::text,paid_at,totals,payment_method,payment_gateway,
         case when payment_metadata->>'keyId' like 'rzp\\_test\\_%' then 'test'
@@ -42,7 +46,7 @@ async function sources(db,ctx,type,date,start,end) {
       and room_service_charge_to_room is not true and not exists (
         select from public.pos_collections p where p.tenant_id=o.tenant_id and p.property_id=o.property_id and p.order_id=o.id)
       order by o.id`);
-    rows("outstanding",`select id::text,totals,status from public.orders where ${scope}
+    if (!methodsOnly) rows("outstanding",`select id::text,totals,status from public.orders where ${scope}
       and ${during("created_at")} and payment_status not in ('paid','refunded')
       and room_service_charge_to_room is not true and status not in ('cancelled','payment_failed','payment_pending')
       order by orders.id`);
@@ -109,7 +113,8 @@ function summarize(raw,start,end,date) {
     const c=s.close_summary;
     shifts.push({id:s.id,cashier:s.cashier_name,opened:s.opened_at,closed:s.closed_at,
       opening:Number(s.opening_minor),expected:c?.expected,counted:c?.counted,variance:c?.variance,
-      note:c?.note,closedBy:c?.closedBy});
+      note:c?.note,closedBy:c?.closedBy,cashAdjustment:Number(s.cash_adjustment||0)});
+    if (Number(s.cash_adjustment)) issues.push(s.cashier_name+" · cash allocation changed after handover");
     if (c?.variance) issues.push(s.cashier_name+" · cash difference");
   }
   for (const p of raw.payments||[]) record(p.payment_type||"Room",p.booking_id,p.paid_at,method(p.payment_method),amount(p.amount));
@@ -144,6 +149,54 @@ function audit(rows,rooms,start,end,date) {
   return {rooms,occupied:nights.size,scheduledArrivals,scheduledDepartures,arrivals,departures,noShows,inHouseDue,issues};
 }
 
+// Use the same paid-date window and effective tenders as reconciliation. Sales
+// remain on the existing order date basis. Never send tender references to reports.
+function collectionWindow(period,timezone=zone(),now=new Date()) {
+  const today=getZonedDateKey(now,timezone);
+  let from=period.from?.slice(0,10),to=period.to?.slice(0,10);
+  if (period.range==="all") return ["-infinity","infinity"];
+  if (period.range==="today" || period.range==="yesterday" || period.range==="week") {
+    from=addCalendarDays(today,period.range==="week"?-6:period.range==="yesterday"?-1:0);
+    to=period.range==="yesterday"?today:addCalendarDays(today,1);
+  }
+  if (period.range==="last_month" || period.label==="Current month") {
+    from=today.slice(0,7)+"-01";
+    to=addCalendarDays(today,1);
+    if (period.range==="last_month") {
+      to=from;
+      from=addCalendarDays(to,-1).slice(0,7)+"-01";
+    }
+  } else if (period.range==="month" && /^\d{4}-\d\d$/.test(period.label)) {
+    from=period.label+"-01";
+    to=addCalendarDays(from,32).slice(0,7)+"-01";
+  }
+  return [getZonedDayStart(from,timezone),getZonedDayStart(to,timezone)];
+}
+async function foodMethods(db,ctx,period) {
+  const [start,end]=collectionWindow(period);
+  const raw=await sources(db,ctx,"food",null,start,end,true);
+  const {entries,net}=summarize(raw,start,end);
+  const labels={cash:"Cash",upi:"UPI",card:"Card",bank:"Bank transfer",online:"Razorpay",other:"Other / verify"};
+  const count=buckets();
+  for (const entry of entries) count[entry.key]++;
+  return Object.keys(labels).filter(key=>count[key]).map(key=>({
+    key,label:labels[key],orders:count[key],revenue:net[key]/100
+  }));
+}
+
+// Only movements in the signed night can invalidate its occupancy check.
+// A future checkout, future balance or capacity change is not a backdated event.
+function nightEvents(stays,start,end) {
+  return (stays||[]).flatMap(s=>{
+    const arrival=s.checked_in_at && new Date(s.checked_in_at);
+    const departure=s.checked_out_at && new Date(s.checked_out_at);
+    const enters=arrival && arrival>=start && arrival<end;
+    const leaves=departure && departure>=start && departure<end;
+    const occupies=arrival && arrival<end && (!departure || departure>=end);
+    return enters || leaves || occupies ? [[s.id,enters?+arrival:null,leaves?+departure:null,!!occupies]] : [];
+  });
+}
+
 async function day(db,ctx,input,write=false) {
   const timezone=zone(),today=getZonedDateKey(new Date(),timezone);
   const value=parse(write?signature:data.strict(),{date:today,...input});
@@ -154,7 +207,8 @@ async function day(db,ctx,input,write=false) {
   const start=getZonedDayStart(date,timezone),end=getZonedDayStart(addCalendarDays(date,1),timezone);
   const raw=await sources(db,ctx,type,date,start,end);
   const result=summarize(raw,start,end,date);
-  const digest=hash([timezone,type,date,raw]);
+  const digest=hash([timezone,type,date,raw.pos,raw.legacy,raw.refunds,raw.foodAtCheckout,raw.payments,raw.roomRefunds]);
+  const nightDigest=hash([digest,nightEvents(raw.stays,start,end)]);
   const args=[...ctx.keys,date,type];
   const history=(await db.query(`select stage,revision,actor_name as "by",signed_at as at,
     source_hash as digest,summary-'report' as details,summary->'report'->'net' as net,
@@ -164,11 +218,17 @@ async function day(db,ctx,input,write=false) {
   const daily=history.find(h=>h.stage==="daily"),night=history.find(h=>h.stage==="night");
   const open=result.shifts.some(s=>!s.closed);
   const stale=daily && daily.digest!==digest;
-  const stage=!daily || stale ? "daily" : type!=="food" && (!night || night.digest!==digest ||
+  const stage=!daily || stale ? "daily" : type!=="food" && (!night || night.digest!==nightDigest ||
     night.details.dailyRevision!==daily.revision) ? "night" : null;
   const blocked=open?"Close the open POS shifts first.":stage==="night" && date===today?
     "Night audit is available after local midnight.":"";
-  const current=hash([digest,daily?.revision,night?.revision]);
+  // Even when only the review context changes, a stale preview cannot be signed.
+  const current=hash([digest,raw,daily?.revision,night?.revision]);
+  if (!stage && night?.stay) {
+    result.stay=night.stay;
+    result.issues=night.issues;
+    result.signedNight=true;
+  }
   if (write) {
     const key=hash([ctx.actor,value]);
     if (history.some(h=>h.details.signature===key)) return {saved:true,replay:true};
@@ -184,9 +244,9 @@ async function day(db,ctx,input,write=false) {
     const revision=((stage==="daily"?daily:night)?.revision||0)+1;
     await db.query(`insert into public.property_day_closes
       (tenant_id,property_id,hotel_slug,business_date,report_type,stage,revision,source_hash,actor_id,actor_name,summary)
-      values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,[...args,stage,revision,digest,ctx.actor,ctx.name,summary]);
+      values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,[...args,stage,revision,stage==="night"?nightDigest:digest,ctx.actor,ctx.name,summary]);
     return {saved:true,revision};
   }
   return {date,today,timezone,type,result,history,stage,blocked,stale:!!stale,stamp:current,owner:ctx.owner};
 }
-module.exports={day,summarize,audit};
+module.exports={day,summarize,audit,foodMethods,collectionWindow};
