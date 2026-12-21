@@ -16,6 +16,15 @@ const { createMockBillingAdapter } = require("../saas/mock-billing-adapter");
 const tenantId = "11111111-1111-4111-8111-111111111111";
 const sessionId = "22222222-2222-4222-8222-222222222222";
 const noop = (_req, _res, next) => next();
+test("automatic provisioning requires a platform administrator and fresh reauthentication",async()=>{
+  const body={tenantId,propertyId:"1",revision:2,preview:false,label:"orchard",password:"fake-password"};
+  const run=deps=>request(createSaasRouter(deps),{method:"POST",url:"/platform-site",body});
+  const deps=dependencies({compare:async()=>false});
+  assert.equal((await run(deps)).body.code,"TASK8_REAUTHENTICATION_FAILED");
+  deps.sessions.verifyAccessToken=()=>({principal_type:"hotel_staff"});
+  assert.equal((await run(deps)).body.code,"TASK8_SESSION_REQUIRED");
+  assert.equal((await run(dependencies({store:{platformContext:async()=>{throw Object.assign(Error("TASK8_GRANT_REQUIRED"),{code:"P0001"})}}}))).status,403);
+});
 const principal = { principal_type: "platform_admin", principal_id: "1", session_id: sessionId, version: "1", email: "admin@example.invalid" };
 function dependencies(overrides = {}) {
   return { config: () => ({ controlPlaneEnabled: true }), limiter: noop, stepupLimiter: noop,

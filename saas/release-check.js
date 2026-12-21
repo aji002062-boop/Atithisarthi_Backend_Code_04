@@ -73,11 +73,20 @@ async function preparePublication(store,req,command,options={}) {
     hostname!==release.hostname || orderingRequested!==release.ordering || !strictHostname(hostname) ||
     /^(?:(?:www|admin|api|app|saas)\.)?servehotels\.xyz$/.test(hostname))reject();
   const lookup={operation:"domains.verify",payload:{tenantId,domainId:release.domainId,simulation:false}};
-  // Match the saved name in the authorized snapshot. Never resolve caller input.
-  await require("./domain-proof").bindDomainProof({execute:async()=>detail},req,lookup,options.resolve);
+  // The database confirms the claim kind, property, revision and release
+  // selection. A client cannot choose the proof method in a release request.
+  let platform=null;
+  if(detail.tenant.legacyEnrolled!==true && require("./platform-name").platformName(hostname) && store.platformContext) {
+    platform=await store.platformContext(req,{tenantId,propertyId:release.propertyId,revision,hostname},"publish");
+    if(platform && (platform.domainId!==release.domainId || platform.hostname!==hostname ||
+       platform.tenantId!==tenantId || platform.propertyId!==release.propertyId || platform.revision!==revision ||
+       !/^[a-f0-9]{64}$/.test(platform.challengeDigest)))reject();
+  }
+  if(!platform) await require("./domain-proof").bindDomainProof({execute:async()=>detail},req,lookup,options.resolve);
   const job={tenantId,revision,hostname,domainId:release.domainId,propertyId:release.propertyId,
-    challengeDigest:lookup.payload.evidenceDigest,expiresAt:new Date(Date.now()+60000).toISOString()};
-  const obs=await observe(job,options).catch(reject);
+    challengeDigest:platform?.challengeDigest||lookup.payload.evidenceDigest,expiresAt:new Date(Date.now()+60000).toISOString()};
+  const obs=await observe(job,platform ? {...options,createProbe:options.createPlatformProbe ||
+    require("./domain-verification-probe").createPlatformProbe} : options).catch(reject);
   if(!["ownershipVerified","publicAddressesVerified","ingressVerified","tlsReady","frontendBuildVerified"]
     .every(k=>obs?.[k]===true) || !(Date.parse(obs.validUntil)>Date.now()) ||
     Date.parse(obs.validUntil)>Date.parse(job.expiresAt) || !/^[a-f0-9]{64}$/.test(obs.evidenceDigest))reject();
@@ -103,4 +112,4 @@ function releaseCheck(detail,tenantId,allowedOrigins=[],dynamicOrigins=false) {
   return {checks,publiclyActive:tenant.isPubliclyActive===true,hostname:d?.hostname||null,
     orderingRequested:r.orderingRequested===true,changed:false};
 }
-module.exports={inspectDomain,releaseCheck,manifestHash,preparePublication};
+module.exports={inspectDomain,releaseCheck,manifestHash,preparePublication,observe};

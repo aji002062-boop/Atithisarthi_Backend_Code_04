@@ -32,6 +32,25 @@ function fixture() {
   const run=async()=>preparePublication({execute:async()=>detail},req,parseCommand(command),options);
   return {run,detail,command,req,options,observation};
 }
+test("only a matching stored platform claim selects wildcard verification at launch",async()=>{
+  const {detail,req,command,options}=fixture();
+  let txt=0,platform=0;
+  const row={tenantId:detail.tenant.tenantId,propertyId:"17",revision:4,domainId:detail.release.releaseDomain,
+    hostname:detail.domains[0].hostname,challengeDigest:"a".repeat(64)};
+  const store={execute:async()=>detail,platformContext:async()=>row};
+  options.createPlatformProbe=opts=>{platform++;return options.createProbe(opts);};
+  const resolve=options.resolve;
+  options.resolve=name=>{txt++;return resolve(name);};
+  const run=()=>preparePublication(store,req,parseCommand(command),options);
+  assert.equal((await run()).challengeDigest,row.challengeDigest);
+  assert.equal(platform,1);assert.equal(txt,0);
+  row.tenantId=randomUUID();
+  await assert.rejects(run,{code:"TASK8_RELEASE_PENDING"});
+  detail.tenant.legacyEnrolled=true;detail.release.legacyHostname=row.hostname;
+  await run();assert.equal(txt,1);assert.equal(platform,1);
+  detail.tenant.legacyEnrolled=false;store.platformContext=async()=>null;
+  await run();assert.equal(txt,2);assert.equal(platform,1);
+});
 test("publication binds the verified session, scope and fresh network proof inside the canonical transaction",async()=>{
   const {run,detail,command,req}=fixture();
   assert.equal(releaseCheck(detail,command.payload.tenantId).checks.approvedForPublicUse,false);

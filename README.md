@@ -1,5 +1,14 @@
 # ServeHotels backend
 
+## Automatic ServeHotels addresses
+
+1. In SaaS Admin finish private client approval and assign a website plan. In **Domains** select the business. Under **ServeHotels web address** check the suggested subdomain or type a different single label such as `royalpalace`. **Test setup** uses a transaction that discards the reservation and verification. Suspended private clients can only test.
+2. Choose **Set up address** and confirm the administrator password. The server checks the existing wildcard ingress, every returned IPv4 and IPv6 peer, the trusted zone certificate and the current release manifest. The shared wildcard already serves new names. No DNS API key, new DNS entry, hosting project or per-client deployment is needed. If checks fail, correct the address or retry after the edge is healthy. The address stays private.
+3. In **Business Go Live → Release settings**, select the saved hostname and review any order request. Check release readiness and review the private website. Use **Recheck address** if verification is over 24 hours old. **Turn public activation ON** requires separate permission and owner approval. Publication repeats the network checks and the existing commercial checks. Confirm the guest website before sharing the link.
+4. Custom domains still need their DNS routing, HTTPS and unique TXT record. Existing managed legacy sites retain their current hostname and verification flow. Do not remove existing TXT records or point arbitrary customer domains at the wildcard.
+
+Database migration `20261221114006_platform_site_context.sql` was applied as hosted version `20261221114945`. It adds one private, session-checked lookup and changes no existing rows. The established domain commands handle writes and audit. On rollback pause new setup and publication, roll the UI back before the API and retain claims and the compatible function. Active routing remains separate. Restore the compatible API before attempting to publish an automatically provisioned address again.
+
 ## Property websites and owner permissions
 
 1. Use Website & promotions in the founder workspace. Choose the property and check the hostname in Business Go Live. Enrolled legacy properties can edit their existing guest website without changing publication, billing, subscriptions, staff roles or access. Commercial OFF can still have an existing guest site.

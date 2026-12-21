@@ -97,8 +97,12 @@ function validateJob(input, now) {
   return Object.freeze({ ...input });
 }
 
-function createDomainVerificationProbe({ enabled = false, expectedIngress, expectedManifestSha256,
-  authorizeJob, resolverFactory = options => new Resolver(options), request = https.request, clock = Date.now } = {}) {
+function createDomainVerificationProbe(options) { return makeProbe(options, false); }
+// Selected only by the server for platform claims. No browser/job field can
+// switch a delegated or custom hostname from TXT to platform verification.
+function createPlatformProbe(options) { return makeProbe(options, true); }
+function makeProbe({ enabled = false, expectedIngress, expectedManifestSha256,
+  authorizeJob, resolverFactory = options => new Resolver(options), request = https.request, clock = Date.now } = {}, platform) {
   requireValue(enabled === true, "DISABLED");
   requireValue(strictHostname(expectedIngress) && typeof expectedManifestSha256 === "string" && DIGEST.test(expectedManifestSha256)
     && typeof authorizeJob === "function" && typeof resolverFactory === "function"
@@ -178,6 +182,11 @@ function createDomainVerificationProbe({ enabled = false, expectedIngress, expec
           const cert = socket.getPeerCertificate();
           requireValue(cert && typeof cert.subjectaltname === "string" && cert.subjectaltname.length > 0
             && !tls.checkServerIdentity(job.hostname, cert), "TLS_HOSTNAME_MISMATCH");
+          if (platform) {
+            const names = cert.subjectaltname.toLowerCase().split(/,\s*/);
+            requireValue(names.includes("dns:*.servehotels.xyz") && names.includes("dns:servehotels.xyz")
+              && !tls.checkServerIdentity(expectedIngress, cert), "TLS_HOSTNAME_MISMATCH");
+          }
           const notBefore = Date.parse(cert.valid_from), notAfter = Date.parse(cert.valid_to), now = currentTime();
           requireValue(Number.isFinite(notBefore) && Number.isFinite(notAfter) && notBefore <= now && now < notAfter, "TLS_CERTIFICATE_EXPIRED");
           validUntil = Math.min(validUntil, notAfter);
@@ -241,13 +250,7 @@ function createDomainVerificationProbe({ enabled = false, expectedIngress, expec
         } catch (error) { finish(error); }
       });
 
-      const run = async () => {
-        // A trusted restricted-store authorizer must bind every job field to the
-        // current approved claim, revision and hostname before any DNS or HTTP.
-        requireValue(await authorizeJob(job) === true, "UNAUTHORIZED");
-        active();
-        resolver = resolverFactory({ timeout: 1500, tries: 1 });
-        requireValue(resolver && ["resolveTxt", "resolveCname", "resolve4", "resolve6", "cancel"].every(method => typeof resolver[method] === "function"), "RESOLVER_INVALID");
+      const checkTxt = async () => {
         const records = await resolve("resolveTxt", "_saas-verify." + job.hostname);
         requireValue(records.length <= 32, "TXT_LIMIT");
         let total = 0, matched = false;
@@ -261,11 +264,23 @@ function createDomainVerificationProbe({ enabled = false, expectedIngress, expec
         }
         requireValue(matched, "OWNERSHIP_UNVERIFIED");
         flags.ownershipVerified = true;
+      };
+      const run = async () => {
+        requireValue(await authorizeJob(job) === true, "UNAUTHORIZED");
+        if (platform) requireValue(expectedIngress === "www.servehotels.xyz" &&
+          require("./platform-name").platformName(job.hostname), "UNAUTHORIZED");
+        active();
+        resolver = resolverFactory({ timeout: 1500, tries: 1 });
+        requireValue(resolver && ["resolveTxt", "resolveCname", "resolve4", "resolve6", "cancel"].every(method => typeof resolver[method] === "function"), "RESOLVER_INVALID");
+        if (platform) {
+          requireValue(!(await resolve("resolveNs",job.hostname,undefined,true)).length,"INGRESS_UNVERIFIED");
+        } else await checkTxt();
         let name = job.hostname, hops = 0, flattened = false;
         const visited = new Set([name]);
         while (name !== expectedIngress) {
           requireValue(hops < 4, "CNAME_LIMIT");
           const answers = await resolve("resolveCname", name, undefined, true);
+          if (platform) requireValue(answers.length === 0,"INGRESS_UNVERIFIED");
           // Cloudflare flattens proxied records. Only our own direct subdomains
           // may substitute identical ingress sets for a visible CNAME chain.
           if (!answers.length && !hops && expectedIngress==="www.servehotels.xyz" &&
@@ -290,6 +305,7 @@ function createDomainVerificationProbe({ enabled = false, expectedIngress, expec
         for (const address of chosen) { active(); await manifest(address); }
         active();
         flags.frontendBuildVerified = true;
+        if (platform) flags.ownershipVerified = true;
         return PREFIX + "OBSERVED";
       };
 
@@ -311,4 +327,4 @@ function createDomainVerificationProbe({ enabled = false, expectedIngress, expec
   });
 }
 
-module.exports = { createDomainVerificationProbe, isPublicAddress, strictHostname };
+module.exports = { createDomainVerificationProbe, createPlatformProbe, isPublicAddress, strictHostname };

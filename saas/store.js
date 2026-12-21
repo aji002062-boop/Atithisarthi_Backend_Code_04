@@ -51,6 +51,10 @@ function createSaasStore(transaction = require("../utils/tenant-database").withA
         return (await client.query(sql, parameters)).rows?.[0]?.result ?? null;
       }, { readOnly: false });
     },
+    platformContext: (req, scope, purpose) => transaction(client =>
+      require("./platform-site").context(client,req.authSession,scope,purpose),{readOnly:false}),
+    commitPlatform: (req, checked) => transaction(client =>
+      require("./platform-site").commit(client,req.authSession,checked),{readOnly:false}),
     previewTerms: (req, selection) => transaction(client =>
       require("./term-rehearsal").previewTerms(client,req.authSession,selection,providerContractGuardEnabled)),
     stepup: (req, command) => call("SELECT saas_control.issue_stepup($1::uuid,$2::bigint,$3::text,$4::jsonb) AS result",

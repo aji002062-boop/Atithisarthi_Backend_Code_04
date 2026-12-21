@@ -20,6 +20,8 @@ function safeFailure(error) {
   // Only exact application error identifiers can influence the public response.
   const sqlApplicationCode = error?.code === "P0001" && /^TASK8_[A-Z_]+$/.test(String(error?.message || "")) ? error.message : "";
   const code = sqlApplicationCode || String(error?.code || "");
+  if (["TASK8_PLATFORM_PENDING","TASK8_PLATFORM_SCOPE","TASK8_DOMAIN_CONFLICT"].includes(code))
+    return {status:409,code,message:"Check this property's address and eligibility before retrying."};
   if (["TASK8_SIGNED_EVIDENCE_REQUIRED","TASK8_MOCK_SIGNATURE_INVALID"].includes(code)) return {status:403,code,message:"Signed test payment evidence is required."};
   if (error?.name === "ZodError" || ["22023", "22P02", "23514", "23503"].includes(code) || ["TASK8_INPUT_INVALID", "TASK8_INVALID_FIELDS"].includes(code)) return { status: 400, code: "TASK8_INPUT_INVALID", message: "Check the configuration fields and try again." };
   if (code === "TASK8_ENROLLMENT_CONFLICT") return {status:409,code,message:"The property or its owner has changed. Refresh and review the enrollment again."};
@@ -145,6 +147,15 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
     const payload=z.object({tenantId:z.string().uuid()}).strict().parse(req.body);
     const detail=await store.execute(req,{operation:"tenants.get",payload});
     return res.json({success:true,data:require("./release-check").releaseCheck(detail,payload.tenantId,allowedOrigins,true)});
+  }));
+  router.post("/platform-site",stepupLimiter,guarded(async (req,res)=>{
+    const sites = require("./platform-site");
+    if(typeof req.body?.label==="string" && !require("./platform-name").platformName(req.body.label.trim().toLowerCase()+".servehotels.xyz"))
+      throw task8Error("TASK8_PLATFORM_NAME",400);
+    const {password,...selection} = sites.input.parse(req.body);
+    await reauthenticate(req,password);
+    const data = await sites.provision(store,req,selection);
+    return res.json({success:true,data});
   }));
   router.post("/preview-terms",stepupLimiter,guarded(async (req,res)=>{
     const {password,...selection}=require("./term-rehearsal").input.parse(req.body);
