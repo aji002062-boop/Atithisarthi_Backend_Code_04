@@ -55,7 +55,8 @@ const reservationSchema = z.object({
   phone: z.string().trim().min(8).max(20),
   date: z.string().trim().min(1).max(50),
   time: z.string().trim().min(1).max(50),
-  guests: z.union([z.string(), z.number()]),
+  guests: z.union([z.string().trim().min(1).max(80), z.number()]),
+  occasion: z.string().trim().max(80).regex(/^[^<>\x00-\x1f]*$/).optional(),
   note: z.string().max(1000).optional()
 });
 

@@ -70,8 +70,9 @@ function buildPromotionRouter({auth=requireStaffAuth,transaction=withTenantTrans
     res.set("Cache-Control","private, no-store");
     const p=req.authPrincipal, plan=req.staffPlan;
     if (req.staffRole!=="owner" || p?.role!=="owner" || p.principal_type!=="hotel_staff" ||
-        !req.authSession?.session_id || !plan?.allowed || !plan.managed || !plan.commercialActive ||
-        !plan.capabilities?.website || !p.hotel_slug || p.hotel_slug!==req.staffHotelSlug) {
+        !req.authSession?.session_id || !plan?.allowed ||
+        (plan.legacyWebsite!==true && (!plan.managed || !plan.commercialActive || !plan.capabilities?.website)) ||
+        !p.hotel_slug || p.hotel_slug!==req.staffHotelSlug) {
       return res.status(403).json(forbidden().body);
     }
     const id=req.params.id;

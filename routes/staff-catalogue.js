@@ -187,7 +187,7 @@ function buildCatalogueRouter({auth=requireStaffAuth,transaction=withTenantTrans
     res.set("Cache-Control","private, no-store");
     const p=req.authPrincipal, plan=req.staffPlan;
     if(req.staffRole!=="owner" || p?.role!=="owner" || p.principal_type!=="hotel_staff" ||
-      !req.authSession?.session_id || !plan?.allowed || !plan.managed || !plan.commercialActive ||
+      !req.authSession?.session_id || !plan?.allowed || (plan.legacyWebsite!==true&&(!plan.managed||!plan.commercialActive)) ||
       !p.hotel_slug || p.hotel_slug!==req.staffHotelSlug) return res.status(403).json({success:false,message:"An active, subscribed owner account is required."});
     next();
   });
@@ -216,9 +216,11 @@ function buildCatalogueRouter({auth=requireStaffAuth,transaction=withTenantTrans
           values.image=placed.url;
         }
       }
-      const caps=req.staffPlan.capabilities||{};
+      const caps=req.staffPlan.legacyWebsite===true?{website:true}:req.staffPlan.capabilities||{};
       const result=await transaction(ctx,async client=>{
         const limits=await resources(client,write);
+        if(req.staffPlan.legacyWebsite===true && !["items","categories","combos","gallery"].some(k=>limits?.[k]?.allowed))
+          fail(403,"Ask the administrator to enable catalogue editing.");
         if(!kind)return {resources:limits,channels:{website:!!caps.website,qr:!!caps.qr_ordering}};
         checkRules(limits,kind,create);
         if(!write)return {resources:limits,...await list(client,keys,kind,req.query)};

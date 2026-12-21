@@ -84,7 +84,8 @@ function buildOwnerRouter({auth=requireStaffAuth,transaction=withTenantTransacti
     // Both identifiers are from the authenticated scope, never a URL or request body.
     const legacySessionsOnly=req.staffPlan.managed===false && req.staffPlan.reason==="unmanaged" &&
       scope.propertyId==="1" && scope.propertySlug==="hotel-sai-raj";
-    if(req.staffPlan.managed!==true&&!legacySessionsOnly)fail(403,"An authorized owner is required.");
+    const websiteOnly=req.staffPlan.legacyWebsite===true && req.path==="/settings" && ["GET","PATCH"].includes(req.method);
+    if(req.staffPlan.managed!==true&&!websiteOnly&&!(legacySessionsOnly&&req.path==="/sessions"))fail(403,"An authorized owner is required.");
     req.ownerScope={...scope,actor:p.principal_id,sid:session.session_id,version:session.version,legacySessionsOnly};
     next();
   }));
@@ -118,6 +119,8 @@ function buildOwnerRouter({auth=requireStaffAuth,transaction=withTenantTransacti
     if(action==="all")clearRefreshCookie(res,PRINCIPAL_HOTEL_STAFF);
     res.json({success:true});
   }));
+  // The settings RPC rechecks the enrolled owner, section grant and property inside the transaction.
+  router.use("/settings",settingsRouter({transaction,fail,run}));
   // Keep every other owner route, including future ones, managed-only.
   router.use((req,res,next)=>{
     if(req.staffPlan.managed!==true)fail(403,"An authorized owner is required.");
@@ -130,7 +133,6 @@ function buildOwnerRouter({auth=requireStaffAuth,transaction=withTenantTransacti
     clearRefreshCookie(res,PRINCIPAL_HOTEL_STAFF);
     res.json({success:true});
   }));
-  router.use("/settings",settingsRouter({transaction,fail,run}));
   router.use((error,req,res,next)=>{
     if(res.headersSent)return next(error);
     if(error.ownerStatus||error.catalogueStatus)return res.status(error.ownerStatus||error.catalogueStatus).json({success:false,message:error.message});

@@ -1,5 +1,15 @@
 # ServeHotels backend
 
+## Property websites and owner permissions
+
+1. Use Website & promotions in the founder workspace. Choose the property and check the hostname in Business Go Live. Enrolled legacy properties can edit their existing guest website without changing publication, billing, subscriptions, staff roles or access. Commercial OFF can still have an existing guest site.
+2. Edit the headline, colours, visibility, order, About, images, highlights, events, guest forms, map, social links, hours-based table reservations, extra information pages or SEO. Use public HTTPS image URLs and the Google Maps embed URL. Save, enter a reason and reauthenticate. Open the public site to check results. Restore previous website consumes the one saved version if the profile is unchanged. Refresh before applying a conflicting edit.
+3. Business permissions controls owner access per property. Enrolled legacy properties start with no new grants. Explicitly allow the relevant catalogue limits and business sections for the verified owner. Use Allow promotions separately. Existing room and staff limits, owner security and financial rights remain independent. New managed clients still require an eligible plan and approval.
+4. Automatic table slots use business time, the weekly schedule and restaurant hours together. With no saved hours the original 6–10 PM range is used. A custom range can cross midnight. Closing times are excluded. The server rechecks every request. Occasion and optional form answers travel in the existing guest notes and messages.
+5. Page metadata is applied in the browser. Clients that only parse static HTML may use fallback previews. Additional information pages open as accessible text dialogs. Payment logic, required form fields, invoices and public activation remain outside this editor.
+
+Apply 20261221081655_property_website_controls.sql before enabling the updated API and workspace. The migration updates scoped functions without changing saved property rows. For recovery revert the frontend first, then the backend, keeping the compatible database functions and property history in place.
+
 ## Receipt corrections and signed hotel nights
 
 * Food and combined reports show net food collections by payment date using the daily close timezone. Split receipts contribute one entry per recorded method per order. Sales by order creation date and room revenue recognition remain separate. Unpaid orders and TEST settlements do not count as collections.

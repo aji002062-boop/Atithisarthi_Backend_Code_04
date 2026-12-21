@@ -71,6 +71,17 @@ const appearance = z.object({
   "content.footerLabels.findUsHeading":label(160),
   "content.footerLabels.copyrightSuffix":label(160)
 }).partial().strict();
+const changes = z.object({
+  etag: z.string().regex(/^[a-f0-9]{64}$/),
+  content: require("./website-content").content,
+  options: appearance,
+  brand:copy.optional(),tagline:copy.optional(),headline:copy.optional(),
+  layout:z.enum(["default","split","stacked"]).optional(),
+  colors:z.object(Object.fromEntries(colorIds.map(k=>[k,hex.optional()]))).strict(),
+  sections:z.object({...Object.fromEntries(sectionIds.map(k=>[k,z.boolean().optional()])),
+    order:z.array(z.enum(sectionIds)).length(sectionIds.length).refine(v=>new Set(v).size===sectionIds.length).optional()
+  }).strict()
+}).strict();
 const website = z.object({
   options:appearance.optional(),
   brand:copy, tagline:copy, headline:copy, layout:z.enum(["default","split","stacked"]),
@@ -88,7 +99,7 @@ const release = z.discriminatedUnion("action", [
     items:quota, categories:quota, combos:quota, gallery:quota, rooms:inheritedQuota, staff:inheritedQuota,
     settings:z.object(Object.fromEntries(["profile","hours","restaurant","hotel","website","billing","advance"].map(k=>[k,z.boolean()]))).strict().optional()
   }).strict()}).strict(),
-  z.object({action:z.literal("website"), propertyId:id, site:website}).strict(),
+  z.object({action:z.literal("website"), propertyId:id, site:z.union([changes,website])}).strict(),
   z.object({action:z.literal("promotions"), propertyId:id, allow:z.boolean()}).strict(),
   z.object({action:z.literal("publish"),propertyId:id,domainId:uuid,hostname:z.string().min(4).max(240),
     ordering:z.boolean(),ownerApproved:z.literal(true),commercialActivation:z.literal(true).optional()}).strict(),

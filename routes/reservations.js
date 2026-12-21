@@ -25,6 +25,7 @@ router.post("/", publicReservationLimiter, validateBody(reservationSchema), asyn
       date,
       time,
       guests,
+      occasion,
       note
     } = req.validatedBody;
 
@@ -44,9 +45,10 @@ router.post("/", publicReservationLimiter, validateBody(reservationSchema), asyn
     // (Optional: manual validation can be removed since schema handles it)
 
     const database = getTenantMutationClient(req, supabase);
-    if (await require("../utils/business-hours").closed(database,hotelAccess.slug)) {
-      return res.status(409).json({success:false,message:"New reservations are temporarily paused."});
-    }
+    const issue=await require("../utils/table-schedule").reservationPolicy(database,hotelAccess.slug,req.validatedBody);
+    if(issue)return res.status(409).json({success:false,message:issue});
+    // The existing staff, notification and export views all consume the note.
+    const guestNote=[occasion && "Occasion — "+occasion,note].filter(Boolean).join("\n");
     const { data, error, intentPersisted } = await insertPublicNotificationSource({
       databaseClient:database,sourceType:"reservation",record:{
           tenant_id: hotelAccess.tenant_id,
@@ -58,7 +60,7 @@ router.post("/", publicReservationLimiter, validateBody(reservationSchema), asyn
           date,
           time,
           guests,
-          note: note || "",
+          note: guestNote,
           status: "new"
       }
     });
@@ -82,7 +84,7 @@ router.post("/", publicReservationLimiter, validateBody(reservationSchema), asyn
         date: data.date || date,
         time: data.time || time,
         guests: data.guests || guests,
-        note: data.note || note || "",
+        note: data.note || guestNote,
         status: data.status || "new"
       }
     });
