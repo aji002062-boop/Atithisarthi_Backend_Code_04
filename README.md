@@ -1,5 +1,14 @@
 # ServeHotels backend
 
+## Cashier and property closing · 21 December 2026
+
+* Orders → Cashier shifts opens a POS drawer per staff account. Enter the float before taking cash. Count the float and POS cash together at handover. Explain differences. Owners can close a lost or abandoned shift with a note. Keep room payments in a separate drawer. Off-shift receipts remain visible in reconciliation.
+* Orders → Order details → Mark Paid or Mark Full Table Paid records confirmed manual cash, UPI, card or bank receipts against the stored balance. Enter the first amount, then use Split payment for the remainder. View POS receipt shows the allocation for a paid order. Original method, prices and issued invoices stay intact. Never record a card number, PIN or secret. Gateway and charge-to-room orders use their existing settlement paths.
+* Reports → Daily reconciliation or Day close & night audit uses the reporting timezone (APP_TIMEZONE, default Asia/Kolkata). Select the date and scope and load the day. Use the combined scope where available. Food includes food collected at room checkout. Rooms includes room components, advances and completed refunds. Compare net collections with handovers and statements. COD alone cannot prove cash. Review Other and off-shift receipts. Exclude TEST payments and the opening float. This is an operational collection report, separate from sales by creation date and provider payouts.
+* Staff with reports access can review and export. Only owners sign. Close open POS shifts first. Differences and outstanding items require notes. After midnight, reload the signed hotel or combined day, review arrivals, departures, no-shows, occupied rooms and pending balances, then sign night audit. Current room capacity and outstanding balances are review-time figures. No auto-posting, cancellations or booking changes. A changed source requires a fresh signed revision, preserving history.
+* Apply Supabase migration 20261221070952 before the API and frontend. No backfill. For recovery, roll the frontend back first and drain open shifts before reverting the API. Retain the RLS-protected tables and signed records. Reconcile receipts recorded by older builds separately. Never replay a payment to repair a report.
+* Run `node --test tests/pos-cashier.test.js`. PostgreSQL coverage requires an isolated disposable loopback PG17 cluster on port 57419, user postgres, password supplied via CASHIER_PG_PASSWORD and APP_TIMEZONE set to Asia/Kolkata. This fixture creates its own database and roles. Never point it at production.
+
 ## Private paid terms, website release and Razorpay review · 19 December 2026
 
 Global activation remains locked. Each website requires explicit commercial approval. Keep provider billing in mock_test. Do not put live keys into the TEST form. These controls do not debit a hotel, start auto-renewal, publish a website, or transfer funds.

@@ -83,6 +83,8 @@ allow("bill","PATCH /orders/:id/mark-billed","PATCH /orders/:id/mark-family-bill
   "GET /food-order-bill/format","GET /food-order-bill/orders/:id",
   "POST /food-order-bill/orders/:id/reprint","POST /food-order-bill/orders/:id/audit");
 allow("collect","PATCH /orders/:id/mark-paid","PATCH /orders/:id/mark-family-paid");
+allow("collect","GET /cashier/quote/:id","GET /cashier/receipt/:id","GET /cashier/shifts","POST /cashier/shifts");
+allow("reports","GET /cashier/day");
 allow("support","GET /support-requests","PATCH /support-requests/:id/status");
 allow("reservations","GET /reservations","PATCH /reservations/:id/status");
 allow("reports","GET /orders-reports","GET /orders-item-sales-reports","GET /reports/business","GET /room-management/reports/summary");

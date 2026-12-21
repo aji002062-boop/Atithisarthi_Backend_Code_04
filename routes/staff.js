@@ -5678,7 +5678,15 @@ router.patch("/orders/:id/mark-billed", requireStaffAuth, requireStaffManagerAcc
   }
 });
 
+async function renderPosCollection(rows) {
+  const staff=await getOrderCreatedByStaffMap(supabase,rows);
+  return rows.map(order=>buildStaffOrderResponse(order,staff));
+}
+
 router.patch("/orders/:id/mark-paid", requireStaffAuth, requireStaffManagerAccess, requireStaffFoodModule, requireStandaloneFoodCharge, async (req, res) => {
+  if (req.body && Object.keys(req.body).length) {
+    return require("./staff-cashier").saveCollection(req,res,false,renderPosCollection);
+  }
   try {
     const hotelSlug = String(req.staffHotelSlug || "").trim();
     const orderId = String(req.params.id || "").trim();
@@ -5933,6 +5941,9 @@ router.patch("/orders/:id/mark-family-billed", requireStaffAuth, requireStaffMan
 });
 
 router.patch("/orders/:id/mark-family-paid", requireStaffAuth, requireStaffManagerAccess, requireStaffFoodModule, requireStandaloneFoodCharge, async (req, res) => {
+  if (req.body && Object.keys(req.body).length) {
+    return require("./staff-cashier").saveCollection(req,res,true,renderPosCollection);
+  }
   try {
     const hotelSlug = String(req.staffHotelSlug || "").trim();
     const orderId = String(req.params.id || "").trim();
