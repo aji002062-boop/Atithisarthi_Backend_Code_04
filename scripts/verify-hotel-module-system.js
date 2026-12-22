@@ -192,17 +192,22 @@ const staffJs = read("frontend/js/staff-orders.js");
 [
   "function normalizeStaffFeatureConfig",
   "function getAllowedStaffViews",
-  "function renderStaffRoomBusinessReport",
-  "function renderStaffCombinedBusinessReport",
+  "function renderStaffBusinessReport",
+  "StaffReports.render(" ,
   "function downloadStaffBusinessReport",
-  '/^[\\s\\u0000-\\u001f]*[=+\\-@]/',
   'canStaffUseFeature("room_service")'
 ].forEach((contract) => assert(staffJs.includes(contract), `Missing staff JS contract: ${contract}`));
 
+const reportsJs = read("frontend/js/staff-reports.js");
+for(const contract of ["Room trading statement","Consolidated trading statement","function workbook(", "function csv(", "/^[\\s\\u0000-\\u001f]*[=+@-]/"]) {
+  assert(reportsJs.includes(contract),"Missing statement contract: "+contract);
+}
 const adminHtml = read("frontend/admin.html");
 const adminJs = read("frontend/js/admin.js");
-assert(adminHtml.includes("Hotel Modules and Features"));
-assert(adminHtml.includes('id="hotelBusinessTypeInput"'));
+// The retired admin page now sends administrators to the founder workspace.
+assert(adminHtml.includes('url=/saas/'));
+const workspace = read("frontend/saas/workspace.js");
+assert(workspace.includes('name:"businessType"') && workspace.includes('"hotel_restaurant"'));
 assert(adminJs.includes("syncHotelFeatureDependencies"));
 assert(adminJs.includes("Historical records will not be deleted"));
 

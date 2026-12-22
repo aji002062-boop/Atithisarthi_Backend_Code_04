@@ -261,20 +261,8 @@ async function optionalTaxConfiguration(hotelSlug) {
   return { schemaReady: true, settings: settings.data || null, rules: rules.data || [] };
 }
 
-async function optionalRoomRefunds(hotelSlug, from, to) {
-  const result = await supabase
-    .from("room_booking_refunds")
-    .select("id,booking_id,amount,payment_method,status,created_at,tax_adjustment_snapshot")
-    .eq("hotel_slug", hotelSlug)
-    .gte("created_at", `${from}T00:00:00Z`)
-    .lte("created_at", `${to}T23:59:59Z`)
-    .limit(2000);
-  if (result.error) {
-    if (isMissingRoomTaxSchemaError(result.error)) return [];
-    throw result.error;
-  }
-  return result.data || [];
-}
+const { reportRows } = require("../utils/room-report-data");
+const { reportPeriod } = require("../utils/business-registers");
 
 function taxSettingsPayload(body, version) {
   return {
@@ -1094,40 +1082,35 @@ router.post("/bookings/:id/extend",validateBody(stayExtensionSchema),async(req,r
 router.get("/reports/summary", async (req, res) => {
   try {
     const hotelSlug = scope(req);
-    const from = String(
-      req.query.from || new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10)
-    );
-    const to = String(req.query.to || new Date().toISOString().slice(0, 10));
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from) {
-      return res.status(400).json({ success: false, message: "Valid report dates are required" });
+    const {isHotelFeatureEnabled,buildFeatureDisabledPayload}=require("../utils/hotel-feature-settings");
+    if (!isHotelFeatureEnabled(req.hotelFeatureConfig,"room_reports")) {
+      return res.status(403).json(buildFeatureDisabledPayload("room_reports"));
     }
-
-    const [bookings, payments, shifts, maintenance, refunds] = await Promise.all([
-      supabase.from("room_bookings")
-        .select("id,room_id,total_nights,room_price,tax_amount,discount_amount,total_amount,pricing_snapshot,booking_status,booking_source,check_in_date,check_out_date")
-        .eq("hotel_slug", hotelSlug).gte("check_in_date", from).lte("check_in_date", to).limit(2000),
-      supabase.from("room_booking_payments")
-        .select("id,booking_id,amount,payment_method,payment_status,paid_at,created_at")
-        .eq("hotel_slug", hotelSlug).gte("created_at", `${from}T00:00:00Z`).lte("created_at", `${to}T23:59:59Z`).limit(2000),
-      supabase.from("room_shifts")
-        .select("id,booking_id,shift_kind,rate_difference,effective_at")
-        .eq("hotel_slug", hotelSlug).gte("effective_at", `${from}T00:00:00Z`).lte("effective_at", `${to}T23:59:59Z`).limit(1000),
-      supabase.from("room_maintenance")
-        .select("id,room_id,status,cost,start_at,end_at")
-        .eq("hotel_slug", hotelSlug).gte("start_at", `${from}T00:00:00Z`).lte("start_at", `${to}T23:59:59Z`).limit(1000),
-      optionalRoomRefunds(hotelSlug, from, to)
+    const {addCalendarDays}=require("../utils/staff-order-trend");
+    const today=reportPeriod({range:"today"}).from;
+    const from=String(req.query.from||addCalendarDays(today,-29));
+    const to=String(req.query.to||today);
+    const range=reportPeriod({range:"custom",fromDate:from,toDate:to});
+    if (!range.ok) return res.status(400).json({success:false,message:range.message});
+    const activity=(table,fields,column,limit=2000)=>reportRows(opts=>supabase.from(table)
+      .select(fields,opts).eq("hotel_slug",hotelSlug)
+      .gte(column,range.fromDate.toISOString()).lt(column,range.toDate.toISOString()).order(column).order("id"),limit);
+    const [rows,payments,shifts,maintenance,refunds] = await Promise.all([
+      reportRows(opts=>supabase.from("room_bookings")
+        .select("id,room_id,total_nights,room_price,tax_amount,discount_amount,total_amount,pricing_snapshot,booking_status,booking_source,check_in_date,check_out_date",opts)
+        .eq("hotel_slug",hotelSlug).gte("check_in_date",from).lte("check_in_date",to).order("check_in_date").order("id"),2000),
+      activity("room_booking_payments","id,booking_id,amount,payment_method,payment_status,paid_at,created_at","paid_at"),
+      activity("room_shifts","id,booking_id,shift_kind,rate_difference,effective_at","effective_at",1000),
+      activity("room_maintenance","id,room_id,status,cost,start_at,end_at","start_at",1000),
+      activity("room_booking_refunds","id,booking_id,amount,payment_method,status,created_at","created_at")
     ]);
-    const requestError = [bookings, payments, shifts, maintenance].find((result) => result.error)?.error;
-    if (requestError) throw requestError;
-
-    const rows = bookings.data || [];
     const completed = rows.filter((booking) => booking.booking_status === "checked_out");
     const occupiedNights = completed.reduce((sum, booking) => sum + Number(booking.total_nights || 0), 0);
     const roomSubtotal = completed.reduce((sum, booking) => sum + Number(booking.room_price || 0), 0);
     const discountTotal = completed.reduce((sum, booking) => sum + Number(booking.discount_amount || 0), 0);
     const taxTotal = completed.reduce((sum, booking) => sum + Number(booking.tax_amount || 0), 0);
     const netRoomRevenue = Math.max(0, roomSubtotal - discountTotal);
-    const paymentTotal = (payments.data || [])
+    const paymentTotal = payments
       .filter((payment) => payment.payment_status === "paid")
       .reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
     const refundTotal = refunds
@@ -1141,13 +1124,15 @@ router.get("/reports/summary", async (req, res) => {
       return totals;
     }, {});
 
+    res.set("Cache-Control","private, no-store");
     res.json({
       success: true,
       hotelSlug,
+      timeZone:range.timeZone,
       period: { from, to },
       dataWindow: {
-        truncated: rows.length >= 2000 || (payments.data || []).length >= 2000 ||
-          (shifts.data || []).length >= 1000 || (maintenance.data || []).length >= 1000 ||
+        truncated: rows.length >= 2000 || payments.length >= 2000 ||
+          shifts.length >= 1000 || maintenance.length >= 1000 ||
           refunds.length >= 2000,
         limits: { bookings: 2000, payments: 2000, refunds: 2000, shifts: 1000, maintenance: 1000 }
       },
@@ -1172,14 +1157,11 @@ router.get("/reports/summary", async (req, res) => {
         payments: paymentTotal,
         refunds: Math.round(refundTotal * 100) / 100,
         netPayments: Math.round((paymentTotal - refundTotal) * 100) / 100,
-        roomShifts: (shifts.data || []).length,
-        maintenanceEvents: (maintenance.data || []).length
+        roomShifts: shifts.length,
+        maintenanceEvents: maintenance.length
       },
-      bookings: rows,
-      payments: payments.data || [],
-      refunds,
-      shifts: shifts.data || [],
-      maintenance: maintenance.data || []
+      bookings: rows.map(({pricing_snapshot,...row})=>row),
+      payments, refunds, shifts, maintenance
     });
   } catch (error) {
     return fail(res, error, "Failed to load Room Reports");

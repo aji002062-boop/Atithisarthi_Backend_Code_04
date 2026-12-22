@@ -1434,6 +1434,7 @@ module.exports = {
   buildLiveFoodBill,
   buildTask6FoodBillFinalizationCandidates,
   buildTask6FoodBillNumber,
+  buildTaxLines,
   buildTotals,
   getFoodBillDocumentStatus,
   getFoodBillFormat,

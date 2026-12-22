@@ -94,11 +94,11 @@ function main() {
       },
       {
         label: "month-wise filter exists",
-        pattern: /<option value="month_select">Month Wise<\/option>/m
+        pattern: /<option value="month_select">Choose month<\/option>/m
       },
       {
         label: "custom date range filter exists",
-        pattern: /<option value="custom">Custom Date Range<\/option>/m
+        pattern: /<option value="custom">Custom dates<\/option>/m
       },
       {
         label: "export pdf button exists",

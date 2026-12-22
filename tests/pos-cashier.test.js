@@ -201,6 +201,16 @@ test("isolated PostgreSQL 17 cashier workflows",{skip:!process.env.CASHIER_PG_PA
     const {foodMethods}=require("../utils/property-day-close");
     const view=await read("food");
     const rows=await exec(db=>foodMethods(db,a,{range:"today"}));
+    const {reportCollections}=require("../utils/property-day-close");
+    const period=require("../utils/business-registers").reportPeriod({range:"today"});
+    for (const type of ["food","rooms"]) {
+      const report=await exec(db=>reportCollections(db,a,period,type));
+      const result=(await read(type)).result;
+      assert.equal(report.daily.reduce((s,r)=>s+Math.round(r.total*100),0),result.total);
+      assert.equal(report.byMethod.reduce((s,r)=>s+Math.round(r.revenue*100),0),result.total);
+      assert.equal(report.excludedTest*100,result.test);
+      assert(!JSON.stringify(report).includes("reference"));
+    }
     assert.deepEqual(Object.fromEntries(rows.map(r=>[r.key,r.revenue])),{cash:21.03,upi:9.06,card:10.03,other:10.03});
     assert.equal(rows.reduce((s,r)=>s+Math.round(r.revenue*100),0),view.result.total);
     const old=await exec(db=>foodMethods(db,a,{range:"custom",from:"2025-05-14T00:00:00.000Z",to:"2025-05-15T00:00:00.000Z"}));

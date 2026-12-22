@@ -134,7 +134,7 @@ const {
   isMissingHotelOrderingSettingsTableError
 } = require("../utils/hotel-ordering-settings");
 const { resolveTableForOrder } = require("../utils/restaurant-tables");
-const { issueFoodBillSnapshotIfFinal } = require("../utils/food-order-bill");
+const { issueFoodBillSnapshotIfFinal, buildTaxLines, getTrustedOrderTotal } = require("../utils/food-order-bill");
 const {
   TASK6_POS_BILLING_SCOPES,
   finalizeTask6PosBilling
@@ -274,8 +274,6 @@ const STAFF_BUSINESS_REPORT_MAX_ORDERS = 5000;
 const STAFF_ITEM_REPORT_LIMIT = 5;
 const STAFF_BUSINESS_REPORT_ITEM_LIMIT = 10;
 const STAFF_BUSINESS_REPORT_CUSTOMER_LIMIT = 10;
-const STAFF_BUSINESS_REPORT_STAFF_LIMIT = 10;
-const STAFF_BUSINESS_REPORT_TABLE_LIMIT = 10;
 const STAFF_BUSINESS_REPORT_MAX_ROOM_BOOKINGS = 5000;
 const { gatewayControlsOrder, appliedOrderTotals, foodSalesRows, receiptStatus } = require("../utils/gateway-order");
 const STAFF_ORDER_STATUSES = ["new", "confirmed", "preparing", "completed", "cancelled"];
@@ -1352,97 +1350,9 @@ function getStaffOrdersRangeStart(range) {
   return null;
 }
 
-function parseStaffReportDate(value = "") {
-  const normalizedValue = String(value || "").trim();
-
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalizedValue)) {
-    return null;
-  }
-
-  const parsedDate = new Date(`${normalizedValue}T00:00:00.000Z`);
-  return Number.isNaN(parsedDate.getTime()) ? null : parsedDate;
-}
-
+const registers = require("../utils/business-registers");
 function getStaffReportPeriod(query = {}) {
-  const now = new Date();
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const tomorrowStart = new Date(todayStart);
-  tomorrowStart.setDate(todayStart.getDate() + 1);
-  const normalizedRange = String(query.range || "month").trim().toLowerCase();
-  const month = Number.parseInt(String(query.month || "").trim(), 10);
-  const year = Number.parseInt(String(query.year || "").trim(), 10);
-  let fromDate = null;
-  let toDate = null;
-  let label = "Current month";
-  let range = "month";
-
-  if (normalizedRange === "today") {
-    fromDate = todayStart;
-    toDate = tomorrowStart;
-    label = "Today";
-    range = "today";
-  } else if (normalizedRange === "yesterday") {
-    toDate = todayStart;
-    fromDate = new Date(todayStart);
-    fromDate.setDate(todayStart.getDate() - 1);
-    label = "Yesterday";
-    range = "yesterday";
-  } else if (normalizedRange === "week") {
-    fromDate = new Date(todayStart);
-    fromDate.setDate(todayStart.getDate() - 6);
-    toDate = tomorrowStart;
-    label = "Current week";
-    range = "week";
-  } else if (normalizedRange === "last_month") {
-    fromDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    toDate = new Date(now.getFullYear(), now.getMonth(), 1);
-    label = "Last month";
-    range = "last_month";
-  } else if (normalizedRange === "all") {
-    label = "All time";
-    range = "all";
-  } else if (normalizedRange === "custom") {
-    fromDate = parseStaffReportDate(query.fromDate || query.from_date);
-    const parsedToDate = parseStaffReportDate(query.toDate || query.to_date);
-
-    if (!fromDate || !parsedToDate || parsedToDate < fromDate) {
-      return {
-        ok: false,
-        message: "Valid fromDate and toDate are required for custom reports"
-      };
-    }
-
-    toDate = new Date(parsedToDate);
-    toDate.setDate(toDate.getDate() + 1);
-    label = "Custom range";
-    range = "custom";
-  } else if (
-    Number.isInteger(month) &&
-    month >= 1 &&
-    month <= 12 &&
-    Number.isInteger(year) &&
-    year >= 2000 &&
-    year <= 2100
-  ) {
-    fromDate = new Date(year, month - 1, 1);
-    toDate = new Date(year, month, 1);
-    label = `${year}-${String(month).padStart(2, "0")}`;
-    range = "month";
-  } else {
-    fromDate = new Date(now.getFullYear(), now.getMonth(), 1);
-    toDate = tomorrowStart;
-  }
-
-  return {
-    ok: true,
-    range,
-    label,
-    fromDate,
-    toDate,
-    from: fromDate ? fromDate.toISOString() : "",
-    to: toDate ? toDate.toISOString() : "",
-    generatedAt: new Date().toISOString()
-  };
+  return registers.reportPeriod(query);
 }
 
 function getStaffNumberValue(value) {
@@ -1606,7 +1516,7 @@ async function fetchStaffOrdersForBusinessReport({ hotelSlug, period }) {
   while (orders.length < STAFF_BUSINESS_REPORT_MAX_ORDERS) {
     let query = supabase
       .from("orders")
-      .select("id,hotel_slug,hotel_name,order_type,table_number,order_source,status,payment_method,payment_status,payment_verified_at,billing_status,items,totals,note,created_at,customer_name,customer_phone,created_by_staff_id")
+      .select("id,hotel_slug,hotel_name,order_type,table_number,order_source,status,payment_method,payment_status,payment_verified_at,billing_status,bill_number,items,totals,note,created_at,customer_name,customer_phone,created_by_staff_id")
       .eq("hotel_slug", hotelSlug)
       .order("created_at", { ascending: false })
       .order("id", { ascending: false })
@@ -1939,8 +1849,8 @@ function maskStaffReportPhone(value = "") {
 function getStaffBusinessOrderSourceLabel(order = {}) {
   const source = normalizeStatusValue(order.order_source);
 
+  if (source === "room_service" || source === "room-service" || order.order_type==="room_service") return "Room Service";
   if (source === "staff") return "Staff-assisted";
-  if (source === "room_service" || source === "room-service") return "Room Service";
   if (source === "qr") return "QR";
   if (source === "whatsapp") return "WhatsApp";
   if (source === "online" || source === "website") return "Website";
@@ -1962,32 +1872,10 @@ function getStaffOrderTotalsValue(order = {}, keys = []) {
   return 0;
 }
 
-function buildStaffDailySalesBreakdown(orders = []) {
-  const dailyMap = new Map();
-
-  orders.forEach((order) => {
-    const dateKey = String(order.created_at || "").slice(0, 10);
-    if (!dateKey) return;
-
-    const total = getStaffOrderTotalAmount(order);
-    const existing = dailyMap.get(dateKey) || {
-      date: dateKey,
-      orders: 0,
-      revenue: 0,
-      paidRevenue: 0
-    };
-
-    existing.orders += 1;
-    existing.revenue += total;
-
-    if (normalizeStatusValue(order.payment_status) === "paid") {
-      existing.paidRevenue += total;
-    }
-
-    dailyMap.set(dateKey, existing);
-  });
-
-  return [...dailyMap.values()].sort((left, right) => left.date.localeCompare(right.date));
+function netFoodSale(order) {
+  if (normalizeStatusValue(order.status)==="cancelled" || normalizeStatusValue(order.payment_status)==="refunded") return 0;
+  const total = getTrustedOrderTotal(order.totals) ?? getStaffOrderItemsSubtotal(order);
+  return Math.max(0, total - (Number(order.confirmedRefund) || 0));
 }
 
 function buildStaffCustomerReport(orders = []) {
@@ -2000,7 +1888,7 @@ function buildStaffCustomerReport(orders = []) {
 
     if (!key) return;
 
-    const total = getStaffOrderTotalAmount(order);
+    const total = netFoodSale(order);
     const existing = customerMap.get(key) || {
       customerName: name || "Guest",
       phoneMasked: maskStaffReportPhone(phone),
@@ -2039,7 +1927,7 @@ function buildStaffPerformanceReport(orders = [], staffById = new Map()) {
   orders.forEach((order) => {
     const staff = getOrderCreatedByStaffResponse(order, staffById);
     const staffId = staff?.id || "unassigned";
-    const total = getStaffOrderTotalAmount(order);
+    const total = netFoodSale(order);
     const existing = staffMap.get(staffId) || {
       staffId,
       staffName: staff?.displayName || "Unassigned",
@@ -2073,18 +1961,19 @@ function buildStaffPerformanceReport(orders = [], staffById = new Map()) {
       right.totalSales - left.totalSales ||
       right.ordersTaken - left.ordersTaken ||
       left.staffName.localeCompare(right.staffName)
-    ))
-    .slice(0, STAFF_BUSINESS_REPORT_STAFF_LIMIT);
+    ));
 }
 
-async function readFoodCollections(req,period) {
+async function readReportCollections(req,period,type) {
   const scope=getTenantRequestScope(req);
   const ctx={keys:[scope.tenantId,scope.propertyId,req.staffHotelSlug]};
   return require("../utils/tenant-database").withTenantTransaction(scope,
-    db=>require("../utils/property-day-close").foodMethods(db,ctx,period),{readOnly:true});
+    db=>require("../utils/property-day-close").reportCollections(db,ctx,period,type),{readOnly:true});
 }
 
-function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(), period, truncated = false, byMethod = [] }) {
+function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(), period, truncated = false, collections = {} }) {
+  const register = [], taxSummary = new Map();
+  const dateOf = registers.dayKey(period.timeZone);
   const summary = {
     totalOrders: 0,
     totalRevenue: 0,
@@ -2110,7 +1999,7 @@ function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(
   let recognizedOrderCount = 0;
 
   orders.forEach((order) => {
-    const total = getStaffOrderTotalAmount(order);
+    const total = getTrustedOrderTotal(order.totals) ?? getStaffOrderItemsSubtotal(order);
     const paymentStatus = normalizeStatusValue(order.payment_status) || "unpaid";
     const orderStatus = normalizeStatusValue(receiptStatus(order)) || "new";
     const sourceLabel = getStaffBusinessOrderSourceLabel(order);
@@ -2120,7 +2009,22 @@ function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(
     const isRefunded = paymentStatus === "refunded" || (refund > 0 && refund === total);
     const recognizedRevenue = isCancelled ? 0 : total - refund;
     const discounts = getStaffOrderTotalsValue(order, ["gpayDiscount", "discount", "discountAmount"]);
-    const taxes = getStaffOrderTotalsValue(order, ["gst", "tax", "taxAmount"]);
+    const taxLines = buildTaxLines(order.totals || {});
+    const taxes = taxLines.reduce((sum,line)=>sum+line.amount,0);
+    if (!isCancelled) for (const line of taxLines) {
+      const group = taxSummary.get(line.label) || {label:line.label,count:0,amount:0};
+      group.count++;
+      group.amount+=line.amount;
+      taxSummary.set(line.label,group);
+    }
+    register.push({
+      date:dateOf(order.created_at), orderId:String(order.id), bill:order.bill_number || "",
+      source:sourceLabel, table:tableNumber, status:orderStatus, payment:paymentStatus,
+      value:total, gross:isCancelled ? 0 : total, discount:isCancelled ? 0 : discounts,
+      tax:isCancelled ? 0 : taxes, refund:isCancelled ? 0 : refund, net:recognizedRevenue,
+      paid:paymentStatus==="paid" ? recognizedRevenue : 0,
+      due:paymentStatus==="paid" ? 0 : recognizedRevenue
+    });
 
     summary.totalOrders += 1;
     if (!isCancelled && !isRefunded) recognizedOrderCount += 1;
@@ -2129,7 +2033,7 @@ function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(
     summary.discounts += isCancelled ? 0 : discounts;
     summary.taxes += isCancelled ? 0 : taxes;
     summary.totalRevenue += recognizedRevenue;
-    summary.highestOrderValue = Math.max(summary.highestOrderValue, total);
+    summary.highestOrderValue = Math.max(summary.highestOrderValue, recognizedRevenue);
 
     if (sourceLabel === "Room Service") {
       summary.roomServiceRevenue += recognizedRevenue;
@@ -2172,18 +2076,23 @@ function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(
     ? summary.totalRevenue / recognizedOrderCount
     : 0;
 
-  const revenueOrders = orders.filter((order) => {
-    const status = normalizeStatusValue(order.status);
-    const paymentStatus = normalizeStatusValue(order.payment_status);
-    return status !== "cancelled" && paymentStatus !== "refunded";
-  });
-  const itemSales = buildStaffItemSalesSummary(revenueOrders);
+  const revenueOrders = orders.filter(order => netFoodSale(order)>0);
+  const itemMap = new Map();
+  for (const order of revenueOrders) addStaffOrderItemsToSalesMap(itemMap,order);
+  const itemRows = sortStaffTopSellingItems(finalizeStaffItemSalesEntries(itemMap));
+  const itemSales = {
+    totalDistinctItems:itemRows.length, totalUnitsSold:itemRows.reduce((sum,i)=>sum+i.quantitySold,0),
+    totalRevenue:itemRows.reduce((sum,i)=>sum+i.revenue,0),
+    topItems:itemRows,lowItems:sortStaffLowSellingItems(itemRows)
+  };
   const categorySales = buildStaffCategorySalesSummary(revenueOrders);
   const comboOrders = revenueOrders.filter((order) =>
     Array.isArray(order.items) &&
     order.items.some((item) => String(item?.itemType || "single").trim() === "combo")
   );
-  const comboSales = buildStaffItemSalesSummary(comboOrders);
+  const comboSales = buildStaffItemSalesSummary(comboOrders.map(order=>({
+    ...order,items:order.items.filter(item=>item?.itemType==="combo")
+  })));
   const hotelName =
     orders.find((order) => normalizeStaffText(order.hotel_name, 160))?.hotel_name ||
     hotelSlug;
@@ -2194,6 +2103,7 @@ function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(
     period: {
       range: period.range,
       label: period.label,
+      timeZone: period.timeZone,
       from: period.from,
       to: period.to,
       generatedAt: period.generatedAt
@@ -2204,7 +2114,10 @@ function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(
       truncated
     },
     summary,
-    dailySales: buildStaffDailySalesBreakdown(revenueOrders),
+    register,
+    taxSummary:[...taxSummary.values()],
+    dailySales: registers.dailyFood(register),
+    itemRows,
     items: {
       totalDistinctItems: itemSales.totalDistinctItems,
       totalUnitsSold: itemSales.totalUnitsSold,
@@ -2217,12 +2130,12 @@ function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(
     staffPerformance: buildStaffPerformanceReport(orders, staffById),
     payments: {
       byStatus: finalizeStaffReportGroups(paymentStatusMap, 20),
-      byMethod
+      ...collections
     },
     orderSources: finalizeStaffReportGroups(sourceMap, 20),
     orderStatuses: finalizeStaffReportGroups(orderStatusMap, 20),
-    cancellations: cancellationRows.slice(0, 100),
-    tables: finalizeStaffReportGroups(tableMap, STAFF_BUSINESS_REPORT_TABLE_LIMIT),
+    cancellations: cancellationRows,
+    tables: finalizeStaffReportGroups(tableMap, tableMap.size),
     combos: {
       totalComboOrders: comboOrders.length,
       totalDistinctCombos: comboSales.totalDistinctItems,
@@ -2319,10 +2232,15 @@ const { roomReportData } = require("../utils/room-report-data");
 async function fetchStaffRoomReportData({ hotelSlug, period }) {
   return roomReportData(supabase, hotelSlug,
     getStaffReportDateKey(period?.from), getStaffReportDateKey(period?.to),
-    STAFF_BUSINESS_REPORT_MAX_ROOM_BOOKINGS);
+    STAFF_BUSINESS_REPORT_MAX_ROOM_BOOKINGS, true);
 }
 
-function buildStaffRoomBusinessReport({ hotelSlug, period, data = {} }) {
+function buildStaffRoomBusinessReport({ hotelSlug, period, data = {}, collections = {} }) {
+  const credits = new Map();
+  for (const refund of data.refunds || []) {
+    const id = String(refund.booking_id);
+    credits.set(id,(credits.get(id)||0)+Number(refund.amount));
+  }
   const bookings = Array.isArray(data.bookings) ? data.bookings : [];
   const rooms = Array.isArray(data.rooms) ? data.rooms : [];
   const roomTypes = Array.isArray(data.roomTypes) ? data.roomTypes : [];
@@ -2344,12 +2262,20 @@ function buildStaffRoomBusinessReport({ hotelSlug, period, data = {} }) {
   const bookingStatusMap = new Map();
   const bookingSourceMap = new Map();
   const bookingSourceGroupMap = new Map();
-  const paymentMethodMap = new Map();
   const roomPerformanceMap = new Map();
   const roomTypePerformanceMap = new Map();
   const guestStays = [];
   const arrivals = [];
-  const departures = [];
+  const stayIdentity = booking => ({
+    bookingId:String(booking.id), guestName:booking.guest_name || "Guest",
+    phoneMasked:maskStaffReportPhone(booking.guest_phone),
+    roomNumber:roomById.get(String(booking.room_id))?.room_number || "",
+    checkInDate:booking.check_in_date, checkOutDate:booking.check_out_date,
+    nights:Number(booking.total_nights || 0), status:normalizeStatusValue(booking.booking_status) || "pending",
+    paymentStatus:booking.payment_status || "unpaid"
+  });
+  const current = row => !["cancelled","no_show"].includes(row.status);
+  const departures = (data.openingDepartures||[]).map(stayIdentity).filter(current);
   const summary = {
     grossRoomRevenue: 0,
     netRoomRevenue: 0,
@@ -2387,13 +2313,16 @@ function buildStaffRoomBusinessReport({ hotelSlug, period, data = {} }) {
     const paidPayments = bookingPayments
       .filter((payment) => normalizeStatusValue(payment.payment_status) === "paid")
       .reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
-    const refundedPayments = bookingPayments
+    // Completed credits are authoritative. Legacy ledgers recorded reversals in payments.
+    const refundedPayments = credits.get(String(booking.id)) ?? bookingPayments
       .filter((payment) => normalizeStatusValue(payment.payment_status) === "refunded")
       .reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
     const paidAmount = bookingPayments.length
       ? Math.max(0, paidPayments - refundedPayments)
       : Math.max(0, status === "checked_out" ? Number(booking.total_amount) - Number(booking.balance_amount) : Number(booking.advance_paid || 0));
-    const recognizedPaid = Math.min(grossAmount, paidAmount * recognitionRatio);
+    const refundAmount = Math.min(grossAmount,refundedPayments * recognitionRatio);
+    const netAmount = Math.max(0,grossAmount-refundAmount);
+    const recognizedPaid = Math.min(netAmount, paidAmount * recognitionRatio);
 
     incrementStaffReportGroup(bookingStatusMap, status, grossAmount).label = status;
     const bookingSourceEntry = incrementStaffReportGroup(bookingSourceMap, source, grossAmount);
@@ -2402,21 +2331,13 @@ function buildStaffRoomBusinessReport({ hotelSlug, period, data = {} }) {
     const channelEntry = incrementStaffReportGroup(bookingSourceGroupMap, sourceGroup, grossAmount);
     channelEntry.label = sourceGroup === "website" ? "Website" : sourceGroup === "manual" ? "Manual" : "Legacy / Other";
     if (status === "cancelled") channelEntry.cancellations += 1;
-    bookingPayments.forEach((payment) => {
-      const method = normalizeStatusValue(payment.payment_method) || "not_provided";
-      const amount = normalizeStatusValue(payment.payment_status) === "refunded"
-        ? -Number(payment.amount || 0)
-        : Number(payment.amount || 0);
-      incrementStaffReportGroup(paymentMethodMap, method, amount).label = method;
-    });
-
     if (isRevenueEligible) {
       summary.grossRoomRevenue += grossAmount;
       summary.taxes += taxAmount;
       summary.discounts += discountAmount;
-      summary.refunds += refundedPayments * recognitionRatio;
+      summary.refunds += refundAmount;
       summary.paidAmount += recognizedPaid;
-      summary.unpaidAmount += Math.max(0, grossAmount - recognizedPaid);
+      summary.unpaidAmount += Math.max(0, netAmount - recognizedPaid);
       summary.advances += Math.min(grossAmount, Number(booking.advance_paid || 0) * recognitionRatio);
       summary.roomNightsSold += overlapNights;
     }
@@ -2451,29 +2372,26 @@ function buildStaffRoomBusinessReport({ hotelSlug, period, data = {} }) {
     typeEntry.revenue += grossAmount;
     roomTypePerformanceMap.set(roomTypeKey, typeEntry);
 
-    guestStays.push({
-      guestName: booking.guest_name || "Guest",
-      phoneMasked: maskStaffReportPhone(booking.guest_phone),
-      roomNumber: room.room_number || "",
-      checkInDate: booking.check_in_date || "",
-      checkOutDate: booking.check_out_date || "",
-      nights: totalNights,
-      status,
-      paymentStatus: booking.payment_status || "unpaid"
-    });
-
-    if (booking.check_in_date >= range.fromDate && booking.check_in_date < range.toDate) {
-      arrivals.push(guestStays[guestStays.length - 1]);
-    }
-    if (booking.check_out_date > range.fromDate && booking.check_out_date <= range.toDate) {
-      departures.push(guestStays[guestStays.length - 1]);
-    }
+    const stay = {
+      ...stayIdentity(booking), nights:totalNights, source:getRoomBookingSourceLabel(source),
+      periodNights:isRevenueEligible ? overlapNights : 0,
+      gross:grossAmount, tax:taxAmount, discount:discountAmount, refund:refundAmount, net:netAmount,
+      paid:recognizedPaid, due:netAmount-recognizedPaid,
+      advance:Math.min(grossAmount,Number(booking.advance_paid||0)*recognitionRatio),
+      bookingTotal:Number(booking.total_amount||0),
+      balance:booking.balance_amount == null ? null : Number(booking.balance_amount)
+    };
+    guestStays.push(stay);
+    if (current(stay) && booking.check_in_date >= range.fromDate && booking.check_in_date < range.toDate) arrivals.push(stay);
+    if (current(stay) && booking.check_out_date >= range.fromDate &&
+        (booking.check_out_date < range.toDate || period.range==="all")) departures.push(stay);
   });
 
   summary.netRoomRevenue = Math.max(0, summary.grossRoomRevenue - summary.refunds);
   const revenueBookingCount = bookings.filter((booking) => !["cancelled", "no_show"].includes(normalizeStatusValue(booking.booking_status))).length;
   summary.averageBookingValue = revenueBookingCount ? summary.netRoomRevenue / revenueBookingCount : 0;
   summary.adr = calculateAdr(summary.netRoomRevenue, summary.roomNightsSold);
+  summary.revpar = summary.availableRoomNights ? summary.netRoomRevenue / summary.availableRoomNights : null;
   summary.occupancyRate = calculateOccupancyRate(
     summary.roomNightsSold,
     summary.availableRoomNights
@@ -2503,8 +2421,9 @@ function buildStaffRoomBusinessReport({ hotelSlug, period, data = {} }) {
     period: {
       range: period.range,
       label: period.label,
-      from: `${range.fromDate}T00:00:00.000Z`,
-      to: `${range.toDate}T00:00:00.000Z`,
+      timeZone: period.timeZone,
+      from: range.fromDate,
+      to: range.toDate,
       generatedAt: period.generatedAt
     },
     basis: {
@@ -2519,12 +2438,13 @@ function buildStaffRoomBusinessReport({ hotelSlug, period, data = {} }) {
     bookingStatuses: finalizeStaffReportGroups(bookingStatusMap, 20),
     bookingSourceGroups: finalizeStaffReportGroups(bookingSourceGroupMap, 3),
     bookingSources: finalizeStaffReportGroups(bookingSourceMap, 20),
-    payments: { byMethod: finalizeStaffReportGroups(paymentMethodMap, 20) },
+    payments: collections,
+    dailyRooms: registers.dailyRooms(guestStays,range,sellableRooms.length),
     roomPerformance,
     roomTypePerformance,
-    guestStays: guestStays.slice(0, 100),
-    arrivals: arrivals.slice(0, 100),
-    departures: departures.slice(0, 100),
+    guestStays,
+    arrivals,
+    departures: departures.sort((a,b)=>a.checkOutDate.localeCompare(b.checkOutDate)),
     maintenance: activeRooms
       .filter((room) => normalizeStatusValue(room.status) === "maintenance")
       .map((room) => ({ roomNumber: room.room_number || "", status: room.status || "maintenance" }))
@@ -4925,22 +4845,24 @@ router.get("/reports/business", requireStaffAuth, requireStaffManagerAccess, asy
     let report = null;
 
     if (reportType === "food") {
-      const [{ orders, truncated },byMethod] = await Promise.all([
-        fetchStaffOrdersForBusinessReport({ hotelSlug, period }),readFoodCollections(req,period)
+      const [{ orders, truncated },collections] = await Promise.all([
+        fetchStaffOrdersForBusinessReport({ hotelSlug, period }),readReportCollections(req,period,"food")
       ]);
       const [staffById] = await Promise.all([getOrderCreatedByStaffMap(supabase, orders), attachRefunds(req, orders)]);
       report = {
         reportType: "food",
-        ...buildStaffBusinessReport({ hotelSlug, orders, staffById, period, truncated, byMethod })
+        ...buildStaffBusinessReport({ hotelSlug, orders, staffById, period, truncated, collections })
       };
     } else if (reportType === "rooms") {
-      const roomData = await fetchStaffRoomReportData({ hotelSlug, period });
-      report = buildStaffRoomBusinessReport({ hotelSlug, period, data: roomData });
+      const [roomData,collections] = await Promise.all([
+        fetchStaffRoomReportData({ hotelSlug, period }), readReportCollections(req,period,"rooms")
+      ]);
+      report = buildStaffRoomBusinessReport({ hotelSlug, period, data: roomData, collections });
     } else {
-      const [foodResult, roomData, byMethod] = await Promise.all([
+      const [foodResult, roomData, collections, roomCollections] = await Promise.all([
         fetchStaffOrdersForBusinessReport({ hotelSlug, period }),
         fetchStaffRoomReportData({ hotelSlug, period }),
-        readFoodCollections(req,period)
+        readReportCollections(req,period,"food"),readReportCollections(req,period,"rooms")
       ]);
       const [staffById] = await Promise.all([getOrderCreatedByStaffMap(supabase, foodResult.orders), attachRefunds(req, foodResult.orders)]);
       const foodReport = {
@@ -4950,10 +4872,10 @@ router.get("/reports/business", requireStaffAuth, requireStaffManagerAccess, asy
           orders: foodResult.orders,
           staffById,
           period,
-          truncated: foodResult.truncated,byMethod
+          truncated: foodResult.truncated, collections
         })
       };
-      const roomReport = buildStaffRoomBusinessReport({ hotelSlug, period, data: roomData });
+      const roomReport = buildStaffRoomBusinessReport({ hotelSlug, period, data: roomData, collections:roomCollections });
       report = buildStaffCombinedBusinessReport({
         hotelSlug,
         period,
@@ -4962,6 +4884,7 @@ router.get("/reports/business", requireStaffAuth, requireStaffManagerAccess, asy
       });
     }
 
+    res.set("Cache-Control","private, no-store");
     res.json({
       success: true,
       reportType,

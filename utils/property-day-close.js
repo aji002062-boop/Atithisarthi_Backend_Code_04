@@ -61,18 +61,18 @@ async function sources(db,ctx,type,date,start,end,methodsOnly=false) {
     rows("roomRefunds",`select id::text,booking_id::text,created_at,amount,payment_method
       from public.room_booking_refunds where ${scope} and status='completed' and ${during("created_at")}
       order by room_booking_refunds.id`);
-    rows("stays",`select id::text,room_id::text,check_in_date,check_out_date,booking_status,checked_in_at,checked_out_at,
+    if (!methodsOnly) rows("stays",`select id::text,room_id::text,check_in_date,check_out_date,booking_status,checked_in_at,checked_out_at,
         balance_amount,total_amount from public.room_bookings where ${scope} and (
           check_in_date=$6 or check_out_date=$6 or (${during("checked_in_at")}) or (${during("checked_out_at")})
           or (checked_in_at<$5 and (checked_out_at is null or checked_out_at>=$5))
           or (check_in_date<=$6 and booking_status in ('checked_in','confirmed','pending')))
         order by room_bookings.id`);
-    sql.push(`(select count(*)::int from public.rooms where ${scope} and is_active) as rooms`);
+    if (!methodsOnly) sql.push(`(select count(*)::int from public.rooms where ${scope} and is_active) as rooms`);
   }
   if (type!=="rooms") rows("foodAtCheckout",`select id::text,booking_id::text,paid_at,food_amount,payment_method
     from public.room_checkout_receipts where ${scope} and payment_status='paid' and food_amount>0
       and ${during("paid_at")} order by room_checkout_receipts.id`);
-  return (await db.query("select "+sql.join(", "),[...ctx.keys,start,end,...(type==="food"?[]:[date])])).rows[0];
+  return (await db.query("select "+sql.join(", "),[...ctx.keys,start,end,...(type==="food"||methodsOnly?[]:[date])])).rows[0];
 }
 
 function summarize(raw,start,end,date) {
@@ -172,16 +172,33 @@ function collectionWindow(period,timezone=zone(),now=new Date()) {
   }
   return [getZonedDayStart(from,timezone),getZonedDayStart(to,timezone)];
 }
-async function foodMethods(db,ctx,period) {
-  const [start,end]=collectionWindow(period);
-  const raw=await sources(db,ctx,"food",null,start,end,true);
-  const {entries,net}=summarize(raw,start,end);
+async function reportCollections(db,ctx,period,type) {
+  const [start,end]=period.fromDate && period.toDate ? [period.fromDate,period.toDate] : collectionWindow(period);
+  const raw=await sources(db,ctx,type,null,start,end,true);
+  const {entries,net,test,issues}=summarize(raw,start,end);
   const labels={cash:"Cash",upi:"UPI",card:"Card",bank:"Bank transfer",online:"Razorpay",other:"Other / verify"};
   const count=buckets();
   for (const entry of entries) count[entry.key]++;
-  return Object.keys(labels).filter(key=>count[key]).map(key=>({
+  const byMethod=Object.keys(labels).filter(key=>count[key]).map(key=>({
     key,label:labels[key],orders:count[key],revenue:net[key]/100
   }));
+  const dateOf = require("./business-registers").dayKey(period.timeZone || zone());
+  const days = new Map();
+  for (const {at,value,key} of entries) {
+    const date = dateOf(at);
+    const line = days.get(date) || {date,receipts:0,refunds:0,total:0,...buckets()};
+    line[key] = plus(line[key],value);
+    line.total = plus(line.total,value);
+    if (value<0) line.refunds=plus(line.refunds,-value);
+    else line.receipts=plus(line.receipts,value);
+    days.set(date,line);
+  }
+  const daily=[...days.values()].sort((a,b)=>a.date.localeCompare(b.date));
+  for (const day of daily) for (const key of Object.keys(day)) if(key!=="date") day[key]/=100;
+  return {byMethod,daily,excludedTest:test/100,reviewCount:issues.length};
+}
+async function foodMethods(db,ctx,period) {
+  return (await reportCollections(db,ctx,period,"food")).byMethod;
 }
 
 // Only movements in the signed night can invalidate its occupancy check.
@@ -249,4 +266,4 @@ async function day(db,ctx,input,write=false) {
   }
   return {date,today,timezone,type,result,history,stage,blocked,stale:!!stale,stamp:current,owner:ctx.owner};
 }
-module.exports={day,summarize,audit,foodMethods,collectionWindow};
+module.exports={day,summarize,audit,foodMethods,collectionWindow,reportCollections};

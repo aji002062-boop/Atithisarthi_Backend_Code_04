@@ -58,8 +58,8 @@ function reconcileEmbeddedAdvances(bookings) {
   }
 }
 
-async function roomReportData(db, hotelSlug, fromDate, toDate, cap) {
-  const [bookings, rooms, roomTypes] = await Promise.all([
+async function roomReportData(db, hotelSlug, fromDate, toDate, cap, registers = false) {
+  const [bookings, rooms, roomTypes, openingDepartures] = await Promise.all([
     reportRows(options => {
       let query = db.from("room_bookings").select("*", options).eq("hotel_slug", hotelSlug)
         .order("check_in_date").order("id");
@@ -68,20 +68,28 @@ async function roomReportData(db, hotelSlug, fromDate, toDate, cap) {
       return query;
     }, cap),
     reportRows(options => db.from("rooms").select("*",options).eq("hotel_slug",hotelSlug).order("id")),
-    reportRows(options => db.from("room_types").select("*",options).eq("hotel_slug",hotelSlug).order("id"))
+    reportRows(options => db.from("room_types").select("*",options).eq("hotel_slug",hotelSlug).order("id")),
+    registers && fromDate ? reportRows(options => db.from("room_bookings")
+      .select("id,room_id,guest_name,guest_phone,check_in_date,check_out_date,total_nights,booking_status,payment_status",options)
+      .eq("hotel_slug",hotelSlug).eq("check_out_date",fromDate).order("id"),cap) : []
   ]);
   await reconcileCheckoutAdvances(db, hotelSlug, bookings);
   const ids = bookings.map(b => b.id).filter(Boolean);
-  const payments = [];
+  const payments = [], refunds = [];
   // Bound concurrency and URL length, and page even if one stay has many receipts.
   for (let start = 0; start < ids.length; start += 800) {
     const groups = [ids.slice(start,start+400), ids.slice(start+400,start+800)];
-    const pages = await Promise.all(groups.filter(g => g.length).map(group =>
+    const batches=groups.filter(g=>g.length);
+    const [pages,credits] = await Promise.all([Promise.all(batches.map(group =>
       reportRows(options => db.from("room_booking_payments").select("*",options)
-        .eq("hotel_slug",hotelSlug).in("booking_id",group).order("id"))));
+        .eq("hotel_slug",hotelSlug).in("booking_id",group).order("id")))),
+      registers ? Promise.all(batches.map(group=>reportRows(options=>db.from("room_booking_refunds")
+        .select("id,booking_id,amount",options).eq("hotel_slug",hotelSlug).eq("status","completed")
+        .in("booking_id",group).order("id")))) : []]);
+    for (const page of credits) refunds.push(...page);
     for (const page of pages) payments.push(...page);
   }
-  return { bookings, rooms, roomTypes, payments, truncated:bookings.length >= cap };
+  return { bookings, rooms, roomTypes, payments, refunds, openingDepartures, truncated:bookings.length >= cap || openingDepartures.length >= cap };
 }
 
 module.exports = { reportRows, roomReportData, reconcileCheckoutAdvances, reconcileEmbeddedAdvances };
