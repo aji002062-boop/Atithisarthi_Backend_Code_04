@@ -439,6 +439,7 @@ router.post("/:token/orders", qrWriteLimiter, validateBody(secureQrOrderSchema),
       return res.status(status).json({ success: false, code: result?.code || "QR_ORDER_REJECTED", message: "This QR order could not be accepted. Please refresh and try again." });
     }
 
+    require("../utils/notification-live").publishQrChange(context.qrToken.hotel_slug, result);
     const submission = result.submission || {};
     res.set("Cache-Control", "no-store");
     return res.status(result.duplicate ? 200 : 201).json({
@@ -558,6 +559,7 @@ router.patch("/submissions/:publicReference", qrWriteLimiter, validateBody(secur
           : "This QR order could not be updated.";
       return res.status(status).json({ success: false, code, message, currentVersion: result?.currentVersion });
     }
+    require("../utils/notification-live").publishQrChange(session.hotel_slug, result);
     return res.json({
       success: true,
       duplicate: result.duplicate === true,

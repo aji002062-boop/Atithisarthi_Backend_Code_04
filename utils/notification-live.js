@@ -53,6 +53,49 @@ function publishOrderChange(hotelScope, orderId, projection) {
     cardKey: "staff-orders", eventType: "order_changed" }, orderId, projection);
 }
 
+// A successful write only invalidates a permitted list. Each viewer fetches
+// that list through the normal authenticated API with its current filters.
+const workspaceWrites = [
+  ["support", /^\/support-requests\/[^/]+\/status$/],
+  ["reservations", /^\/reservations\/[^/]+\/status$/],
+  ["contacts", /^\/contact-submissions\/[^/]+\/status$/],
+  ["inquiries", /^\/inquiries\/[^/]+\/status$/],
+  ["testimonials", /^\/testimonials\/[^/]+\/approval$/],
+  ["website-room-bookings", /^\/room-booking\/bookings(?:\/[^/]+\/(?:status|combined-checkout|payments|refunds))?$/],
+  ["website-room-bookings", /^\/room-management\/(?:rooms|maintenance|housekeeping|bookings)(?:\/.*)?$/],
+  ["staff-orders", /^\/catalogue\/(?:items|categories|combos)(?:\/.*)?$/, "menu_changed"],
+  ["staff-orders", /^\/ordering-settings\/payment-methods$/, "menu_changed"],
+  ["staff-orders", /^\/cashier\/receipt\/[^/]+\/correct$/, "order_changed"]
+];
+
+function broadcastStaffWrites(req, res, next) {
+  if (!["POST","PATCH","PUT","DELETE"].includes(req.method)) return next();
+  const path = req.path.replace(/\/$/, "");
+  const match = workspaceWrites.find(([,pattern]) => pattern.test(path));
+  if (match) {
+    const [cardKey, , eventType = "record_changed"] = match;
+    res.once("finish", () => {
+      if (res.statusCode < 200 || res.statusCode >= 300 || !req.staffHotelSlug) return;
+      try {
+        deliver({eventId:require("node:crypto").randomUUID(), hotelScope:req.staffHotelSlug, cardKey, eventType});
+      } catch {
+        // The transaction is already committed. The next snapshot covers a missed hint.
+      }
+    });
+  }
+  next();
+}
+
+function publishQrChange(hotelScope, result) {
+  if (!result?.ok || result.duplicate || !hotelScope) return;
+  try {
+    deliver({eventId:require("node:crypto").randomUUID(), hotelScope,
+      cardKey:"qr-orders", eventType:"order_changed"});
+  } catch {
+    // Never report a failed checkout after the database has committed.
+  }
+}
+
 function deliver(event, orderId, projection) {
   if (!event.eventId || !event.hotelScope || !event.cardKey) return 0;
   let delivered = 0;
@@ -94,6 +137,8 @@ function deliver(event, orderId, projection) {
 }
 
 module.exports = {
+  broadcastStaffWrites,
+  publishQrChange,
   buildPublicEvent,
   publishOrderChange,
   publishNotificationEvent,
