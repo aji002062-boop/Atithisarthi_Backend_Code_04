@@ -1,5 +1,15 @@
 # ServeHotels backend
 
+## QR table service and website order help
+
+After a QR order, use **View Order Status** in the same browser tab. Water, Clean table, Call waiter, Tissues, Cutlery and Request bill go to **Staff → Support**. The customer sees their own session’s rounds, subtotal and GST. Use the issued bill for the final table amount. An order link alone cannot authorize a QR request.
+
+For a website order, use the private tracking link. Guests can ask about timing, changes, cancellation, payment or a problem. Staff must review these requests separately. No request changes items, cancels an order, takes payment or issues a refund. Timing and changes close at kitchen readiness. Payment and complaint requests remain available for seven days from the order. Refund information is limited to records for this order and distinguishes TEST entries.
+
+Use **Business settings → Restaurant → QR table service / Website order help** to change the 11 switches. They default to available on eligible orders and require the existing restaurant permission to edit. Turning off an option blocks new submissions on the server. Existing requests remain visible. Staff acknowledge requests when taking responsibility and resolve them when done. The guest page checks while visible, every 12 seconds on QR and 20 seconds on website orders.
+
+No migration is needed. Reuse the scoped Support queue, notification flow and restaurant settings. To roll back, revert the frontend first and then the backend through GitHub. Preserve request metadata and the settings stored under `theme.business.restaurant.guestService`. No release or subscription action is needed.
+
 ## Automatic ServeHotels addresses
 
 1. In SaaS Admin finish private client approval and assign a website plan. In **Domains** select the business. Under **ServeHotels web address** check the suggested subdomain or type a different single label such as `royalpalace`. **Test setup** uses a transaction that discards the reservation and verification. Suspended private clients can only test.

@@ -2946,6 +2946,9 @@ function buildStaffContactSubmissionResponse(contactSubmission = {}) {
 }
 
 function buildStaffSupportRequestResponse(supportRequest = {}) {
+  const {labels}=require("../utils/guest-service");
+  const details=supportRequest.metadata;
+  const serviceLabel=Object.hasOwn(labels,details?.service)?labels[details.service]:"";
   return {
     id: supportRequest.id,
     hotelSlug: supportRequest.hotel_slug || "",
@@ -2955,7 +2958,8 @@ function buildStaffSupportRequestResponse(supportRequest = {}) {
     requestType: supportRequest.request_type || "",
     status: supportRequest.status || "new",
     orderStatus: supportRequest.order_status || "",
-    message: supportRequest.message || "",
+    serviceLabel,
+    message: serviceLabel ? String(details.note || serviceLabel).slice(0,280) : supportRequest.message || "",
     source: supportRequest.source || "",
     createdAt: supportRequest.created_at || "",
     updatedAt: supportRequest.updated_at || ""

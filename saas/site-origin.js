@@ -11,7 +11,8 @@ function guestOriginHost(req) {
   const origin = req.headers?.origin;
   const payment = (["GET","OPTIONS"].includes(req.method) && req.path==="/api/payments/readiness") ||
     (["POST","OPTIONS"].includes(req.method) && /^\/api\/payments\/(?:init|verify|reconcile|fail)$/.test(req.path));
-  if (!["GET","POST","OPTIONS","HEAD"].includes(req.method) || !origin ||
+  const correction=req.method==="PATCH" && /^\/api\/public\/qr\/submissions\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(req.path);
+  if ((!correction && !["GET","POST","OPTIONS","HEAD"].includes(req.method)) || !origin ||
     !(payment || /^\/api\/(?:tenant\/resolve|public\/(?:hotel|gallery|menu|testimonials|popup-notification|rooms|qr|assistant)|orders|order-tracking|inquiries|contact-submissions|reservations|testimonials)(?:\/|$)/.test(req.path))) return "";
   const host = origin.slice(8);
   return origin==="https://"+host && isGuestHostname(host) ? host : "";

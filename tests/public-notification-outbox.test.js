@@ -5,7 +5,7 @@ const T="11111111-1111-4111-8111-111111111111",RPC="task7d_create_public_source_
 const event=(change={})=>({id:"100",tenant_id:T,property_id:"10",hotel_slug:"fixture-hotel",source_type:"reservation",source_id:"20",event_type:"reservation_created",status:"pending",payload:{},...change});
 function loadSource(env,state){const module={exports:{}};vm.runInNewContext(fs.readFileSync(path.join(__dirname,"../utils/public-notification-source.js"),"utf8"),{module,exports:module.exports,require(name){if(name==="../config/env")return{env};if(name==="./notification-live")return{publishNotificationEvent(row){state.published.push(row);if(state.failPublish)throw new Error("SYNTHETIC_SSE_FAILURE");}};if(name==="./logger")return{warn() {}};throw new Error("UNAPPROVED_TEST_REQUIRE");}});return module.exports;}
 function sourceFixture({enabled=false,writes=true,shared=true}={}){
- const state={inserted:[],rpcs:[],published:[],legacy:[],failPublish:false},record={tenant_id:T,property_id:"10",hotel_slug:"fixture-hotel",hotel_name:"Fixture Hotel",name:"Guest",phone:"9000000000",date:"2026-12-12",time:"18:30",guests:4,note:""};
+ const state={inserted:[],rpcs:[],published:[],legacy:[],failPublish:false},record={tenant_id:T,property_id:"10",hotel_slug:"fixture-hotel",hotel_name:"Fixture Hotel",name:"Guest",phone:"9000000000",date:new Date(Date.now()+2*86400000).toISOString().slice(0,10),time:"6:30 PM",guests:4,note:""};
  const row=record=>({...record,id:"20",guests:record.guests===undefined?undefined:String(record.guests),created_at:"2026-10-29T00:00:00Z"});
  const database={from(table){return{insert(records){state.inserted.push({table,records});this.data=row(records[0]);return this;},select(){return this;},async single(){return{data:state.insertError?null:this.data,error:state.insertError||null};}};},rpc(name,args){state.rpcs.push({name,args});return{async single(){if(state.rpcError)return{error:{code:"42883",message:"SYNTHETIC_MISSING_RPC"}};const data=row(args.p_source);return{data:{[RPC]:{source_record:data,notification_event:event({tenant_id:data.tenant_id,property_id:data.property_id,hotel_slug:data.hotel_slug,source_type:args.p_source_type,event_type:args.p_source_type+"_created",...state.notificationChange})}},error:null};}};}};
  const env={task7PublicNotificationOutboxEnabled:enabled,tenantRuntimeWritesEnabled:writes,task7NotificationLeasesEnabled:shared};
@@ -24,15 +24,15 @@ test("post-commit SSE failure leaves the durable source result successful",async
 function routeFixture(type,options={}){
  const x=sourceFixture(options),handlers=[];const files={reservation:"reservations",inquiry:"inquiries",contact_submission:"contact-submissions"};const noop=()=>{};
  const deps={express:{Router(){return{post(...args){handlers.push(args.at(-1));}};}},"../utils/supabase":{supabase:x.database},"../middleware/public-rate-limiters":{publicReservationLimiter:noop,publicInquiryLimiter:noop,publicContactSubmissionLimiter:noop},"../utils/notifications":{createNotificationEventSafely(input){x.state.legacy.push(input);}},"../utils/public-notification-source":x.api,"../utils/public-hotel-access":{async ensurePublicHotelAccess(){return options.denied?null:{tenant_id:T,id:"10",slug:"fixture-hotel"};}},"../utils/tenant-route-database":{getTenantMutationClient(){return x.database;}},"../middleware/require-hotel-feature":{async ensureHotelFeatureEnabled(){return !options.featureDenied;}},"../validators/common":{validateBody(){return noop;}},"../validators/public":{}};
- deps["../utils/business-hours"]=require("../utils/business-hours");
+ deps["../utils/table-schedule"]=require("../utils/table-schedule");
  const from=x.database.from.bind(x.database);
  x.database.from=table=>table!=="hotel_profiles"?from(table):{
-   select(columns){assert.equal(columns,"theme");return this;},
+   select(columns){assert.equal(columns,"theme,reservation");return this;},
    eq(key,slug){assert.equal(key,"hotel_slug");assert.equal(slug,"fixture-hotel");return this;},
    async maybeSingle(){return {data:{theme:{business:{hours:{closed:options.closed===true}}}}};}
  };
  const module={exports:{}};vm.runInNewContext(fs.readFileSync(path.join(__dirname,"../routes/"+files[type]+".js"),"utf8"),{module,exports:module.exports,require(name){if(!(name in deps))throw new Error("UNAPPROVED_ROUTE_DEPENDENCY");return deps[name];},console:{error(){}}});
- const validatedBody={hotelName:"Fixture Hotel",hotelSlug:"fixture-hotel",name:"Guest",phone:"9000000000",date:"2026-12-12",time:"18:30",guests:4,note:"",eventType:"Wedding",specialRequirements:"Quiet",email:"guest@example.test",subject:null,message:"Synthetic message",googleSheetStatus:null,googleSheetResponse:{ok:true}};
+ const validatedBody={hotelName:"Fixture Hotel",hotelSlug:"fixture-hotel",name:"Guest",phone:"9000000000",date:new Date(Date.now()+2*86400000).toISOString().slice(0,10),time:"6:30 PM",guests:4,note:"",eventType:"Wedding",specialRequirements:"Quiet",email:"guest@example.test",subject:null,message:"Synthetic message",googleSheetStatus:null,googleSheetResponse:{ok:true}};
  const response={statusCode:200,status(code){this.statusCode=code;return this;},json(body){this.body=body;return this;}};
  return{...x,response,async run(change={}){await handlers[0]({validatedBody:{...validatedBody,...change}},response);return response;}};
 }

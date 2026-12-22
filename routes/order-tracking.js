@@ -660,6 +660,7 @@ function getSafePublicTotals(totals = {}) {
   return {
     subtotal: Number(source.subtotal || 0),
     gst: Number(source.gst || 0),
+    deliveryCharge: Number(source.deliveryCharge || 0),
     total: Number(source.total || source.gatewayAmount || source.normalTotal || 0),
     normalTotal: Number(source.normalTotal || source.total || 0),
     gpayDiscount: Number(source.gpayDiscount || 0),
@@ -693,7 +694,7 @@ function buildPublicTrackingOrder(order = {}, actions = {}, addOns = []) {
     tableNumber: order.table_number || "",
     orderSource: order.order_source || "",
     status: order.status || "new",
-    ...(order.order_source === "website" && ["accepted", "preparing", "ready"].includes(order.kitchen_status)
+    ...(order.order_source === "website" && ["accepted","preparing","ready","delayed","served"].includes(order.kitchen_status)
       ? { kitchenStatus: order.kitchen_status } : {}),
     paymentMethod: order.payment_method || "",
     paymentStatus: order.payment_status || "",
@@ -748,6 +749,15 @@ async function fetchPublicAddonOrders(baseOrder = {}) {
 
   return data || [];
 }
+
+router.post("/:hotelSlug/:orderId/service", trackingSupportLimiter, requirePublicFoodModule, async(req,res)=>{
+  const {hotelSlug,orderId}=req.params;
+  const token=normalizePublicText(req.body?.token,200);
+  if(!token || !/^[1-9]\d{0,18}$/.test(orderId))
+    return res.status(400).json({success:false,message:"A valid tracking link is required."});
+  if(!await ensurePublicHotelAccess(req,res,hotelSlug))return;
+  return require("../utils/guest-service").submit(req,res,{orderId,token});
+});
 
 router.post("/:hotelSlug/:orderId/support-requests", trackingSupportLimiter, requirePublicFoodModule, async (req, res) => {
   try {
@@ -827,6 +837,11 @@ router.post("/:hotelSlug/:orderId/support-requests", trackingSupportLimiter, req
       });
     }
 
+    if(env.tenantDatabaseUrl){
+      const policy=await require("../utils/guest-service").guest(req,{orderId,token});
+      if(!(requestType==="bill"?policy.allowBill:policy.allowHelp))
+        return res.status(409).json({success:false,message:"The restaurant has disabled this service."});
+    }
     const ownerWhatsAppNumber = await getOwnerWhatsAppNumber(data.hotel_slug || hotelSlug);
     const whatsappLink = buildWhatsAppLink(
       ownerWhatsAppNumber,
@@ -1196,6 +1211,7 @@ router.get("/:hotelSlug/:orderId", trackingViewLimiter, requirePublicFoodTrackin
     let data;
     let error;
     let ownerWhatsAppNumber;
+    let guestPolicy;
     let addOns;
 
     if (env.tenantRuntimePublicOrderTrackingEnabled) {
@@ -1217,8 +1233,10 @@ router.get("/:hotelSlug/:orderId", trackingViewLimiter, requirePublicFoodTrackin
         {
           orderId,
           trackingToken: token
-        }
+        },
+        {readService: require("../utils/guest-service").processGuest}
       );
+      guestPolicy=bundle.guestPolicy;
       if (!isHotelFeatureEnabled(bundle.featureConfig, "food")) {
         return res.status(403).json(buildFeatureDisabledPayload("food"));
       }
@@ -1274,18 +1292,24 @@ router.get("/:hotelSlug/:orderId", trackingViewLimiter, requirePublicFoodTrackin
     }
 
     if (!env.tenantRuntimePublicOrderTrackingEnabled) {
+      if (!await ensurePublicHotelAccess(req,res,data.hotel_slug || hotelSlug,{
+        notFoundMessage:"Order tracking link is invalid or expired",
+        forbiddenMessage:"Order tracking is not available for the current origin"
+      }))return;
       ownerWhatsAppNumber = await getOwnerWhatsAppNumber(data.hotel_slug || hotelSlug);
       addOns = await fetchPublicAddonOrders(data);
     }
 
-    res.json({
-      success: true,
-      order: buildPublicTrackingOrder(
-        data,
-        buildTrackingActions(data, ownerWhatsAppNumber),
-        addOns
-      )
-    });
+    const actions=buildTrackingActions(data,ownerWhatsAppNumber);
+    const order=buildPublicTrackingOrder(data,actions,addOns);
+    if(guestPolicy || env.tenantDatabaseUrl){
+      const policy=guestPolicy || await require("../utils/guest-service").guest(req,{orderId,token});
+      order.service=policy.service;
+      if(!policy.allowBill)actions.requestBillWhatsappLink="";
+      if(!policy.allowHelp)actions.callStaffWhatsappLink="";
+    }
+    res.set("Cache-Control","no-store");
+    return res.json({success:true,order});
   } catch (error) {
     console.error("Public order tracking fetch error:", error);
     res.status(500).json({

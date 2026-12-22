@@ -2,7 +2,7 @@ const CLOSED_TRACKING_STATUSES = new Set(["completed", "cancelled", "payment_fai
 const TRACKING_STATUS_LABELS = {
   new: "Received",
   confirmed: "Confirmed",
-  preparing: "Preparing",
+  preparing: "Preparing", ready:"Ready", delayed:"Delayed", served:"Served",
   completed: "Completed / Served",
   cancelled: "Cancelled",
   payment_pending: "Payment Pending",
@@ -12,6 +12,7 @@ const TRACKING_STATUS_DETAILS = {
   new: "The hotel has received your order.",
   confirmed: "The hotel has confirmed your order.",
   preparing: "The kitchen is preparing your order now.",
+  ready:"Your food is ready.", delayed:"The kitchen reported a delay.", served:"Your food has been served.",
   completed: "The hotel has marked your order completed.",
   cancelled: "The hotel has marked this order cancelled.",
   payment_pending: "Online payment is still being confirmed for this order.",
@@ -367,6 +368,11 @@ function buildReadOnlyTrackingAssistantReply({
     };
   }
 
+  if(trackedOrder.order_source==="website" && ["new","confirmed","preparing"].includes(trackedOrder.status)){
+    const stage=trackedOrder.kitchen_status;
+    if(["preparing","ready","delayed","served"].includes(stage))trackedOrder={...trackedOrder,status:stage};
+    else if(stage==="accepted" && trackedOrder.status==="new")trackedOrder={...trackedOrder,status:"confirmed"};
+  }
   let answer = "";
   let mode = "";
 

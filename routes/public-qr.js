@@ -61,7 +61,7 @@ function unwrapJsonRpcResult(rpcData, routineName) {
 function tokenRateLimitKey(scope) {
   return (req) => {
     const ip = req.ip ? rateLimit.ipKeyGenerator(req.ip) : "unknown-ip";
-    const tokenHash = hashSecret(req.params?.token || "missing").slice(0, 20);
+    const tokenHash = hashSecret(req.params?.token || req.params?.publicReference || "missing").slice(0, 20);
     return `${scope}:${ip}:${tokenHash}`;
   };
 }
@@ -577,12 +577,30 @@ router.patch("/submissions/:publicReference", qrWriteLimiter, validateBody(secur
   }
 });
 
+router.post("/submissions/:publicReference/service", qrWriteLimiter, async (req,res) => {
+  try {
+    const session=await getBoundSession(req,res);
+    if(!session || !requireValidCsrf(req,res,session))return;
+    if(!await ensureHotelFeatureEnabled(res,{featureKey:"food",hotelSlug:session.hotel_slug}))return;
+    return await require("../utils/guest-service").submit(req,res,{
+      session:session.id,reference:req.params.publicReference
+    });
+  } catch {
+    return res.status(503).json({success:false,message:"Table assistance is temporarily unavailable."});
+  }
+});
+
 router.get("/submissions/:publicReference", qrContextLimiter, async (req, res) => {
 
   try {
     const session = await getBoundSession(req, res);
     if (!session) return;
     const publicReference = normalizeSecureQrText(req.params.publicReference, 80);
+    if(env.tenantDatabaseUrl){
+      const order=await require("../utils/guest-service").guest(req,{session:session.id,reference:publicReference});
+      res.set("Cache-Control","no-store");
+      return res.json({success:true,order});
+    }
     const submissionResult = await supabase
       .from("qr_order_submissions")
       .select("public_reference,order_id,round_sequence,status,items,totals_delta,note,row_version,edit_expires_at,created_at,updated_at")
@@ -626,6 +644,7 @@ router.get("/submissions/:publicReference", qrContextLimiter, async (req, res) =
       }
     });
   } catch (error) {
+    if(error.guestStatus)return res.status(error.guestStatus).json({success:false,message:error.message});
     logger.error("Secure QR submission status failed", { requestId: req.requestId, message: error.message });
     return res.status(500).json({ success: false, message: "Your order status could not be loaded." });
   }

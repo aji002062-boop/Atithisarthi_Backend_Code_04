@@ -126,6 +126,9 @@ async function fetchTenantPublicOrderTrackingBundle(
         };
       }
 
+      const guestPolicy = options.readService
+        ? await options.readService(client,scope,{orderId:normalizedOrderId,token:normalizedTrackingToken})
+        : null;
       const addOnResult = await client.query(
         `SELECT ${TRACKING_ADDON_JSON_SQL} AS payload
            FROM public.orders AS target
@@ -161,6 +164,7 @@ async function fetchTenantPublicOrderTrackingBundle(
         featureConfig,
         order,
         addOns: getPayloads(addOnResult),
+        ...(guestPolicy ? {guestPolicy} : {}),
         ownerWhatsAppNumber:
           normalizeTrackingValue(
             profileResult.rows?.[0]?.owner_whatsapp_number,

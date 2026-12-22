@@ -38,6 +38,7 @@ const TRACKING_ASSISTANT_ORDER_FIELDS = [
   "payment_status",
   "billing_status",
   "bill_number",
+  "kitchen_status",
   "status"
 ].join(",");
 

@@ -49,6 +49,8 @@ const definitions={
     instructions:["reservation.guestInstructions",text(2000)],contact:["reservation.hotelPhone",phone]
   },
   restaurant:{
+    ...Object.fromEntries(["water","clean","help","tissue","fork","bill","delay","change","cancel","payment","complaint"]
+      .map(k=>["service_"+k,["theme.business.restaurant.guestService."+k,flag,true]])),
     open:["theme.business.restaurant.open",time,"00:00"],close:["theme.business.restaurant.close",time,"00:00"],
     accepting:["theme.business.restaurant.accepting",flag,true],contact:["theme.business.restaurant.phone",phone],
     minimum:["theme.business.restaurant.minimum",money,0],delivery:["theme.business.restaurant.delivery",flag,true],
