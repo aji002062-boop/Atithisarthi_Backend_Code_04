@@ -1482,7 +1482,9 @@ async function fetchStaffOrdersForReports({ hotelSlug, startDate }) {
   while (true) {
     let query = supabase
       .from("orders")
-      .select("id, status, order_type, table_number, order_source, payment_status, payment_verified_at, billing_status, items, totals, created_at")
+      .select("id,status,order_type,table_number,order_source,payment_method,payment_status," +
+        "payment_verified_at,billing_status,bill_number,paid_at,billed_at,payment_gateway,payment_amount," +
+        "gateway_order_id,gateway_payment_id,financial_snapshot_version,room_service_charge_to_room,items,totals,created_at")
       .eq("hotel_slug", hotelSlug)
       .order("created_at", { ascending: false })
       .order("id", { ascending: false })
@@ -1516,7 +1518,10 @@ async function fetchStaffOrdersForBusinessReport({ hotelSlug, period }) {
   while (orders.length < STAFF_BUSINESS_REPORT_MAX_ORDERS) {
     let query = supabase
       .from("orders")
-      .select("id,hotel_slug,hotel_name,order_type,table_number,order_source,status,payment_method,payment_status,payment_verified_at,billing_status,bill_number,items,totals,note,created_at,customer_name,customer_phone,created_by_staff_id")
+      .select("id,hotel_slug,hotel_name,order_type,table_number,order_source,status,payment_method,payment_status," +
+        "payment_verified_at,billing_status,bill_number,paid_at,billed_at,payment_gateway,payment_amount," +
+        "gateway_order_id,gateway_payment_id,financial_snapshot_version,room_service_charge_to_room," +
+        "items,totals,note,created_at,customer_name,customer_phone,created_by_staff_id")
       .eq("hotel_slug", hotelSlug)
       .order("created_at", { ascending: false })
       .order("id", { ascending: false })
@@ -2652,7 +2657,7 @@ function buildStaffOrderResponse(
     items: includeFinancials ? items : stripStaffOrderItemFinancials(items),
     totals:
       includeFinancials && order.totals && typeof order.totals === "object" && !Array.isArray(order.totals)
-        ? appliedOrderTotals(order.totals)
+        ? appliedOrderTotals(order.totals, order)
         : {},
     rounds: rounds.map((round) => mapStaffOrderRound(round, { includeFinancials })),
     routeTransfer: includeFinancials ? buildStaffRouteTransferResponse(order) : {},

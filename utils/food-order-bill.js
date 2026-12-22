@@ -974,7 +974,7 @@ async function fetchOrderSource({ supabaseClient, hotelSlug, orderId }) {
     getOrderCreatedByStaffMap(supabaseClient, [order, ...relatedOrders]),
     fetchRoomTransfer(supabaseClient, order)
   ]);
-  return { order: { ...order, totals: appliedOrderTotals(order.totals) }, relatedOrders, format, staffMap, roomTransfer };
+  return { order: { ...order, totals: appliedOrderTotals(order.totals, order) }, relatedOrders, format, staffMap, roomTransfer };
 }
 
 function buildRelatedOrders(orders = []) {

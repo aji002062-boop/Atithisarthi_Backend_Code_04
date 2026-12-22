@@ -46,7 +46,12 @@ async function sources(db,ctx,type,date,start,end,methodsOnly=false) {
       and room_service_charge_to_room is not true and not exists (
         select from public.pos_collections p where p.tenant_id=o.tenant_id and p.property_id=o.property_id and p.order_id=o.id)
       order by o.id`);
-    if (!methodsOnly) rows("outstanding",`select id::text,totals,status,nullif(btrim(payment_status),'') is null as unverified
+    if (!methodsOnly) rows("outstanding",`select id::text,totals,status,nullif(btrim(payment_status),'') is null as unverified,
+        payment_method,payment_status,payment_verified_at,billing_status,bill_number,
+        paid_at,billed_at,payment_gateway,payment_amount,gateway_order_id,gateway_payment_id,
+        financial_snapshot_version,room_service_charge_to_room,
+        case when payment_method='COD' and payment_status is null and totals->'gpayFinalTotal' is not null
+          then items end as items
       from public.orders where ${scope}
       and ${during("created_at")} and coalesce(payment_status,'') not in ('paid','refunded')
       and room_service_charge_to_room is not true and coalesce(status,'') not in ('cancelled','payment_failed','payment_pending','paid_history')
@@ -105,7 +110,7 @@ function summarize(raw,start,end,date) {
     else record("Online refund",r.order_id,r.at,"online",-Number(r.amount_minor));
   }
   for (const o of raw.outstanding||[]) {
-    const due=getTrustedOrderTotal(appliedOrderTotals(o.totals));
+    const due=getTrustedOrderTotal(appliedOrderTotals(o.totals,o));
     if (o.unverified && due!==null) unverified=plus(unverified,amount(due));
     if (due!==null) unpaid=plus(unpaid,amount(due));
     issues.push("Order #"+o.id+(o.unverified?" · missing payment status, verify before collection":" · unpaid")+(due===null?" · missing total":""));

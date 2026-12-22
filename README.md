@@ -4,6 +4,8 @@
 
 Room reports allocate amounts to stay nights in paise. The first nights receive any remainder. A refund first offsets receipts above the booking value. Only the remainder reduces stay revenue. Collections show all posted receipts and completed refunds on their transaction dates, including returns on cancelled bookings.
 
+For early cash-on-delivery orders that stored two prices, reports, day closing, staff order details and provisional bills use the normal price only when the item subtotal, GST and unused UPI quote reconcile. The order must have no payment or billing evidence and no versioned financial snapshot. This read-only adjustment leaves the payment status unverified. It never adds a receipt or changes an issued invoice.
+
 The outstanding amount includes legacy orders with no recorded payment status. Review those entries against the original payment evidence before collecting. Day closing flags them separately. Existing invoices, booking balances and signed snapshots remain unchanged.
 
 ## QR table service and website order help

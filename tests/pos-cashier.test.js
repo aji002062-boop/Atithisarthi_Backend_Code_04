@@ -48,6 +48,8 @@ test("isolated PostgreSQL 17 cashier workflows",{skip:!process.env.CASHIER_PG_PA
     create table orders(${scope},id bigint primary key,parent_order_id text,order_version bigint default 1,
       status text default 'new',payment_status text default 'unpaid',payment_method text default 'COD',
       payment_gateway text,payment_metadata jsonb,paid_at timestamptz,created_at timestamptz default now(),
+      payment_amount numeric,payment_verified_at timestamptz,bill_number text,billed_at timestamptz,
+      gateway_order_id text,gateway_payment_id text,financial_snapshot_version integer,billing_status text,items jsonb,
       room_service_charge_to_room boolean default false,totals jsonb default '{"total":10.03}');
     create table food_payment_refunds(${scope},order_id bigint,request_id uuid,mode text,status text,amount_minor bigint,
       reviewed_at timestamptz,created_at timestamptz);
@@ -208,6 +210,23 @@ test("isolated PostgreSQL 17 cashier workflows",{skip:!process.env.CASHIER_PG_PA
     assert.equal(view.result.total,0);
     assert.equal(view.result.issues.length,1);
     assert.match(view.result.issues[0],/Order #50 .*missing payment status/);
+  });
+  await t.test("unverified legacy COD uses normal value in day review without creating receipts",async()=>{
+    for(const ctx of [a,b]) await pool.query(`insert into orders(tenant_id,property_id,hotel_slug,id,created_at,
+      payment_status,payment_method,items,totals)
+      select $1,$2,$3,i,'2025-04-12 06:00:00Z',null,case when i=81 then 'UPI' else 'COD' end,
+        '[{"qty":2,"price":50}]'::jsonb,
+        '{"subtotal":100,"gst":5,"normalTotal":105,"gpayFinalTotal":95,"gpayDiscount":10}'::jsonb
+      from generate_series($4::integer,$5::integer)i`,[...ctx.keys,...(ctx===a?[80,81]:[82,82])]);
+    const view=await read("food","2025-04-12");
+    assert.equal(view.result.unpaid,20000);
+    assert.equal(view.result.unverified,20000);
+    assert.equal(view.result.total,0);
+    assert.equal(view.result.entries.length,0);
+    assert.equal(view.result.issues.length,2);
+    const source=await pool.query("select payment_status,totals from orders where id=80");
+    assert.equal(source.rows[0].payment_status,null);
+    assert.equal(source.rows[0].totals.gpayFinalTotal,95);
   });
   await t.test("collection report uses actual tenders on payment date, excluding unpaid and TEST rows",async()=>{
     const {foodMethods}=require("../utils/property-day-close");

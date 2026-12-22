@@ -36,6 +36,74 @@ test("Razorpay snapshots, bills and sales use the gateway price, preserving an a
   assert.equal(appliedOrderTotals(offline),offline);
 });
 
+const legacyCod=Object.freeze({
+  status:"new",payment_method:"COD",payment_status:null,billing_status:null,
+  paid_at:null,billed_at:null,bill_number:null,payment_amount:null,payment_verified_at:null,
+  payment_gateway:null,gateway_order_id:null,gateway_payment_id:null,financial_snapshot_version:null,
+  items:[{price:50,qty:2}],totals:Object.freeze({subtotal:100,gst:5,normalTotal:105,gpayDiscount:10,gpayFinalTotal:95})
+});
+
+test("COD removes only a proven unused quote in the read model",()=>{
+  const [sale]=foodSalesRows([legacyCod]);
+  assert.deepEqual(sale.totals,{subtotal:100,gst:5,normalTotal:105,total:105});
+  assert.equal(sale.payment_status,null);
+  assert.equal(legacyCod.totals.gpayFinalTotal,95);
+  assert.equal(buildTotals(sale).grandTotal,105);
+  assert.equal(buildTotals(sale).paid,0);
+  assert.equal(buildTotals(sale).balance,105);
+  assert.equal(appliedOrderTotals(sale.totals,sale),sale.totals);
+});
+test("never reprice paid, issued, UPI, gateway, incomplete or inconsistent rows",()=>{
+  for(const changes of [
+    {payment_method:"UPI"},{payment_method:null},{payment_status:"paid"},{payment_status:"refunded"},
+    {payment_status:"unpaid"},{payment_status:"customer_confirmed"},{paid_at:"recorded"},
+    {gateway_order_id:"recorded"},{gateway_payment_id:"recorded"},{payment_gateway:"razorpay"},
+    {payment_verified_at:"recorded"},{payment_amount:95},{bill_number:"original"},
+    {billing_status:"billed"},{billed_at:"recorded"},{financial_snapshot_version:1},
+    {billing_status:undefined},{status:"cancelled"},{room_service_charge_to_room:true},{items:[]},{items:[{qty:1,price:50}]},
+    ...[{total:95},{final:95},{discount:10},{gpayFinalTotal:94},{subtotal:101},{gst:4},
+      {gpayDiscount:0},{gpayDiscount:-1},{normalTotal:"105"},{gst:NaN}].map(t=>({totals:{...legacyCod.totals,...t}}))
+  ]){
+    const raw={...legacyCod,...changes};
+    assert.equal(foodSalesRows([raw])[0],raw);
+  }
+});
+test("both report readers and staff history select the lifecycle evidence for COD",async()=>{
+  const rows=[legacyCod,{...legacyCod,payment_method:"UPI"},{...legacyCod,billed_at:"recorded"}];
+  const pick=fields=>rows.map(r=>Object.fromEntries(fields.split(",").map(k=>[k.trim(),r[k.trim()]])));
+  const db={from(){return {select(fields){this.data=pick(fields);return this},eq(){return this},order(){return this},range(){return this}}}};
+  const ctx={supabase:db,foodSalesRows,STAFF_REPORT_BATCH_SIZE:10,STAFF_BUSINESS_REPORT_MAX_ORDERS:100};
+  vm.runInNewContext(staff.slice(staff.indexOf("async function fetchStaffOrdersForReports("),
+    staff.indexOf("function buildStaffOperationalReports(")),ctx);
+  const daily=await ctx.fetchStaffOrdersForReports({hotelSlug:"fixture"});
+  const business=await ctx.fetchStaffOrdersForBusinessReport({hotelSlug:"fixture"});
+  const history=foodSalesRows(pick(require("../utils/staff-order-projection").STAFF_ORDER_LIST_FIELDS));
+  for(const result of [daily,business.orders,history]){
+    assert.deepEqual(Array.from(result,r=>buildTotals(r).grandTotal),[105,95,95]);
+  }
+});
+
+test("unissued preview uses the COD price but an existing invoice remains authoritative",async()=>{
+  const order={...legacyCod,id:1,hotel_slug:"sample",created_at:"2025-01-01T00:00:00Z"};
+  let snapshot=null;
+  const db={from(table){return {select(){return this},eq(){return this},order(){return this},
+    async maybeSingle(){return {data:table==="orders"?order:table==="food_order_bill_snapshots"?snapshot:null}}}}};
+  const read=()=>getFoodOrderBill({supabaseClient:db,hotelSlug:"sample",orderId:1,issueFinal:false});
+  const preview=await read();
+  assert.equal(preview.bill.provisional,true);
+  assert.equal(preview.bill.totals.grandTotal,105);
+  assert.equal(preview.bill.totals.balance,105);
+  assert.equal(preview.bill.payments.length,0);
+  snapshot={id:2,snapshot_json:{invoiceNumber:"LOCKED",totals:{grandTotal:95,upiDiscount:10}}};
+  const prior=JSON.stringify(snapshot);
+  const issued=await read();
+  assert.equal(issued.snapshot,true);
+  assert.equal(issued.bill.totals.grandTotal,95);
+  assert.equal(issued.bill.invoiceNumber,"LOCKED");
+  assert.equal(JSON.stringify(snapshot),prior);
+  assert.equal(order.totals.gpayFinalTotal,95);
+});
+
 test("ordinary unpaid POS orders remain actionable and gateway exceptions do not create KOT tickets", () => {
   const ctx = { gatewayControlsOrder, buildStaffKdsOrderResponse: order => order };
   vm.runInNewContext(staff.slice(staff.indexOf("function buildStaffKdsRoundTickets("),
