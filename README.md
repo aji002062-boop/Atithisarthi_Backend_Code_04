@@ -1,5 +1,11 @@
 # ServeHotels backend
 
+## Reconciling report differences
+
+Room reports allocate amounts to stay nights in paise. The first nights receive any remainder. A refund first offsets receipts above the booking value. Only the remainder reduces stay revenue. Collections show all posted receipts and completed refunds on their transaction dates, including returns on cancelled bookings.
+
+The outstanding amount includes legacy orders with no recorded payment status. Review those entries against the original payment evidence before collecting. Day closing flags them separately. Existing invoices, booking balances and signed snapshots remain unchanged.
+
 ## QR table service and website order help
 
 After a QR order, use **View Order Status** in the same browser tab. Water, Clean table, Call waiter, Tissues, Cutlery and Request bill go to **Staff → Support**. The customer sees their own session’s rounds, subtotal and GST. Use the issued bill for the final table amount. An order link alone cannot authorize a QR request.

@@ -77,6 +77,42 @@ test("departures include the first morning, exclude tomorrow and do not add stay
   const c=ctx.buildStaffCombinedBusinessReport({foodReport:food(),roomReport:r,period});
   assert.equal(c.summary.combinedRevenue,1990);
 });
+test("returned excess receipt stays in cashbook without reducing room revenue twice",()=>{
+  const one={...stay,check_in_date:"2026-04-01",check_out_date:"2026-04-02",total_nights:1,total_amount:11.20,advance_paid:11.20};
+  const data={bookings:[one],payments:[11.20,2].map(amount=>({amount,payment_status:"paid",booking_id:11})),
+    refunds:[{booking_id:11,amount:2}]};
+  const r=ctx.buildStaffRoomBusinessReport({period,hotelSlug:"sample",data});
+  assert.equal(r.summary.netRoomRevenue,11.2);
+  assert.equal(r.summary.paidAmount,11.2);
+  assert.equal(r.summary.unpaidAmount,0);
+  assert.equal(r.summary.refunds,0);
+  assert.equal(r.summary.returnedAdvances,2);
+  assert.equal(r.guestStays[0].returnedAdvance,2);
+  assert.equal(r.dailyRooms[0].net,11.2);
+  data.refunds[0].amount=3;
+  const mixed=ctx.buildStaffRoomBusinessReport({period,hotelSlug:"sample",data});
+  assert.equal(mixed.summary.refunds,1);
+  assert.equal(mixed.summary.returnedAdvances,2);
+  assert.equal(mixed.guestStays[0].net,10.2);
+});
+test("partial stays reconcile to the paise across adjoining days",()=>{
+  const data={bookings:[{...stay,total_amount:101,tax_amount:10,advance_paid:50}],
+    payments:[{booking_id:11,payment_status:"paid",amount:50}],refunds:[{booking_id:11,amount:1}]};
+  const report=range=>ctx.buildStaffRoomBusinessReport({period:range,hotelSlug:"sample",data});
+  const full=report(reportPeriod({range:"all"}));
+  const parts=full.dailyRooms.map(({date})=>report(reportPeriod({range:"custom",fromDate:date,toDate:date})).guestStays[0]);
+  assert.deepEqual(parts.map(a=>a.net),full.dailyRooms.map(a=>a.net));
+  for(const key of ["gross","tax","net","paid","due","advance","refund"]) {
+    assert.equal(parts.reduce((n,s)=>n+Math.round(s[key]*100),0),Math.round(full.guestStays[0][key]*100),key);
+  }
+});
+test("orders without payment status are identified for verification",()=>{
+  const report=ctx.buildStaffBusinessReport({hotelSlug:"sample",period,orders:[
+    {id:9,status:"completed",payment_status:null,totals:{total:42},created_at:"2026-04-01T03:00:00Z"}]});
+  assert.equal(report.register[0].paymentUnverified,true);
+  assert.equal(report.summary.unpaidAmount,42);
+  assert.equal(report.summary.paidRevenue,0);
+});
 test("stay registers do not silently drop rows after 100",()=>{
   const r=ctx.buildStaffRoomBusinessReport({period,hotelSlug:"sample",data:{bookings:Array.from({length:128},(_,id)=>({
     ...stay,id,check_in_date:"2026-04-01",check_out_date:"2026-04-02",total_nights:1

@@ -46,6 +46,34 @@ function dayKey(timeZone) {
 }
 
 const cents = value => Math.round((Number(value)||0)*100);
+// Allocate whole paise to the same nights for any date filter. The remainder
+// belongs to the first nights, just as it does in the daily register.
+function stayAmounts({booking, paidPayments, refundedPayments, paidAmount, overlapNights, totalNights, fromDate}) {
+  const total = Math.max(0,cents(booking.total_amount));
+  const credit = Math.max(0,cents(refundedPayments));
+  // A returned overpayment is a cash movement, not a reduction of the stay.
+  // Limit this to actual receipts in the ledger, never a booking paid flag.
+  const returned = Math.min(credit,Math.max(0,cents(paidPayments)-total));
+  const refund = Math.min(total,credit-returned);
+  const net = total-refund;
+  const paid = Math.min(net,Math.max(0,cents(paidAmount)));
+  const start = Math.min(totalNights,Math.max(0,Math.round(
+    (Date.parse(fromDate)-Date.parse(booking.check_in_date))/86400000
+  ) || 0));
+  const end = Math.min(totalNights,start+overlapNights);
+  const share = value => {
+    const remainder = value%totalNights;
+    return Math.floor(value/totalNights)*(end-start) + Math.min(end,remainder)-Math.min(start,remainder);
+  };
+  const revenue = share(net), reduction = share(refund), applied = share(paid);
+  return {
+    gross:(revenue+reduction)/100, refund:reduction/100, net:revenue/100,
+    returnedAdvance:share(returned)/100, paid:applied/100, due:(revenue-applied)/100,
+    advance:share(Math.min(total,Math.max(0,cents(booking.advance_paid))))/100,
+    tax:share(cents(booking.tax_amount))/100, discount:share(cents(booking.discount_amount))/100
+  };
+}
+
 function dailyFood(register) {
   const groups = new Map();
   const keys = ["gross","discount","tax","refund","net","paid","due"];
@@ -89,4 +117,4 @@ function dailyRooms(stays, range, rooms) {
       occupancy:rooms ? sold*100/rooms : null, adr:sold ? net/100/sold : null, revpar:rooms ? net/100/rooms : null};
   });
 }
-module.exports={reportPeriod,dayKey,dailyFood,dailyRooms};
+module.exports={reportPeriod,dayKey,dailyFood,dailyRooms,stayAmounts};

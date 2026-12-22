@@ -2020,6 +2020,7 @@ function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(
     register.push({
       date:dateOf(order.created_at), orderId:String(order.id), bill:order.bill_number || "",
       source:sourceLabel, table:tableNumber, status:orderStatus, payment:paymentStatus,
+      paymentUnverified:!normalizeStatusValue(order.payment_status),
       value:total, gross:isCancelled ? 0 : total, discount:isCancelled ? 0 : discounts,
       tax:isCancelled ? 0 : taxes, refund:isCancelled ? 0 : refund, net:recognizedRevenue,
       paid:paymentStatus==="paid" ? recognizedRevenue : 0,
@@ -2279,6 +2280,7 @@ function buildStaffRoomBusinessReport({ hotelSlug, period, data = {}, collection
   const summary = {
     grossRoomRevenue: 0,
     netRoomRevenue: 0,
+    returnedAdvances: 0,
     paidAmount: 0,
     unpaidAmount: 0,
     refunds: 0,
@@ -2305,10 +2307,6 @@ function buildStaffRoomBusinessReport({ hotelSlug, period, data = {}, collection
     const overlapNights = getStaffRoomOverlapNights(booking, range.fromDate, range.toDate);
     const totalNights = Math.max(1, Number(booking.total_nights || 0) || overlapNights || 1);
     const isRevenueEligible = !["cancelled", "no_show"].includes(status);
-    const recognitionRatio = isRevenueEligible ? Math.min(1, overlapNights / totalNights) : 0;
-    const grossAmount = Number(booking.total_amount || 0) * recognitionRatio;
-    const taxAmount = Number(booking.tax_amount || 0) * recognitionRatio;
-    const discountAmount = Number(booking.discount_amount || 0) * recognitionRatio;
     const bookingPayments = paymentsByBooking.get(String(booking.id)) || [];
     const paidPayments = bookingPayments
       .filter((payment) => normalizeStatusValue(payment.payment_status) === "paid")
@@ -2320,9 +2318,11 @@ function buildStaffRoomBusinessReport({ hotelSlug, period, data = {}, collection
     const paidAmount = bookingPayments.length
       ? Math.max(0, paidPayments - refundedPayments)
       : Math.max(0, status === "checked_out" ? Number(booking.total_amount) - Number(booking.balance_amount) : Number(booking.advance_paid || 0));
-    const refundAmount = Math.min(grossAmount,refundedPayments * recognitionRatio);
-    const netAmount = Math.max(0,grossAmount-refundAmount);
-    const recognizedPaid = Math.min(netAmount, paidAmount * recognitionRatio);
+    const amounts = registers.stayAmounts({
+      booking, paidPayments, refundedPayments, paidAmount, totalNights,
+      overlapNights:isRevenueEligible ? overlapNights : 0, fromDate:range.fromDate
+    });
+    const grossAmount = amounts.gross;
 
     incrementStaffReportGroup(bookingStatusMap, status, grossAmount).label = status;
     const bookingSourceEntry = incrementStaffReportGroup(bookingSourceMap, source, grossAmount);
@@ -2333,12 +2333,13 @@ function buildStaffRoomBusinessReport({ hotelSlug, period, data = {}, collection
     if (status === "cancelled") channelEntry.cancellations += 1;
     if (isRevenueEligible) {
       summary.grossRoomRevenue += grossAmount;
-      summary.taxes += taxAmount;
-      summary.discounts += discountAmount;
-      summary.refunds += refundAmount;
-      summary.paidAmount += recognizedPaid;
-      summary.unpaidAmount += Math.max(0, netAmount - recognizedPaid);
-      summary.advances += Math.min(grossAmount, Number(booking.advance_paid || 0) * recognitionRatio);
+      summary.taxes += amounts.tax;
+      summary.discounts += amounts.discount;
+      summary.refunds += amounts.refund;
+      summary.returnedAdvances += amounts.returnedAdvance;
+      summary.paidAmount += amounts.paid;
+      summary.unpaidAmount += amounts.due;
+      summary.advances += amounts.advance;
       summary.roomNightsSold += overlapNights;
     }
 
@@ -2375,9 +2376,7 @@ function buildStaffRoomBusinessReport({ hotelSlug, period, data = {}, collection
     const stay = {
       ...stayIdentity(booking), nights:totalNights, source:getRoomBookingSourceLabel(source),
       periodNights:isRevenueEligible ? overlapNights : 0,
-      gross:grossAmount, tax:taxAmount, discount:discountAmount, refund:refundAmount, net:netAmount,
-      paid:recognizedPaid, due:netAmount-recognizedPaid,
-      advance:Math.min(grossAmount,Number(booking.advance_paid||0)*recognitionRatio),
+      ...amounts,
       bookingTotal:Number(booking.total_amount||0),
       balance:booking.balance_amount == null ? null : Number(booking.balance_amount)
     };

@@ -46,9 +46,10 @@ async function sources(db,ctx,type,date,start,end,methodsOnly=false) {
       and room_service_charge_to_room is not true and not exists (
         select from public.pos_collections p where p.tenant_id=o.tenant_id and p.property_id=o.property_id and p.order_id=o.id)
       order by o.id`);
-    if (!methodsOnly) rows("outstanding",`select id::text,totals,status from public.orders where ${scope}
-      and ${during("created_at")} and payment_status not in ('paid','refunded')
-      and room_service_charge_to_room is not true and status not in ('cancelled','payment_failed','payment_pending')
+    if (!methodsOnly) rows("outstanding",`select id::text,totals,status,nullif(btrim(payment_status),'') is null as unverified
+      from public.orders where ${scope}
+      and ${during("created_at")} and coalesce(payment_status,'') not in ('paid','refunded')
+      and room_service_charge_to_room is not true and coalesce(status,'') not in ('cancelled','payment_failed','payment_pending','paid_history')
       order by orders.id`);
     rows("refunds",`select order_id::text,amount_minor,mode,coalesce(reviewed_at,created_at) as at
       from public.food_payment_refunds where tenant_id=$1 and property_id=$2 and status='processed'
@@ -77,7 +78,7 @@ async function sources(db,ctx,type,date,start,end,methodsOnly=false) {
 
 function summarize(raw,start,end,date) {
   const net=buckets(), entries=[], issues=[], shifts=[];
-  let gross=0,refunds=0,test=0,offShift=0,unpaid=0;
+  let gross=0,refunds=0,test=0,offShift=0,unpaid=0,unverified=0;
   function record(source,id,at,key,value,reference="",shift=null) {
     check(Object.hasOwn(net,key) && Number.isSafeInteger(value),"Unexpected payment data. Review the source.");
     if (key==="other") issues.push(source+" #"+id+" · verify payment method");
@@ -104,9 +105,10 @@ function summarize(raw,start,end,date) {
     else record("Online refund",r.order_id,r.at,"online",-Number(r.amount_minor));
   }
   for (const o of raw.outstanding||[]) {
-    const due=getTrustedOrderTotal(o.totals);
+    const due=getTrustedOrderTotal(appliedOrderTotals(o.totals));
+    if (o.unverified && due!==null) unverified=plus(unverified,amount(due));
     if (due!==null) unpaid=plus(unpaid,amount(due));
-    issues.push("Order #"+o.id+" · unpaid"+(due===null?" · missing total":""));
+    issues.push("Order #"+o.id+(o.unverified?" · missing payment status, verify before collection":" · unpaid")+(due===null?" · missing total":""));
   }
   if (offShift) issues.push("POS receipts recorded outside a shift");
   for (const s of raw.shifts||[]) {
@@ -122,7 +124,7 @@ function summarize(raw,start,end,date) {
   for (const p of raw.roomRefunds||[]) record("Room refund",p.booking_id,p.created_at,method(p.payment_method),-amount(p.amount));
   const stay=raw.stays ? audit(raw.stays,raw.rooms,start,end,date) : null;
   if (stay) issues.push(...stay.issues);
-  return {gross,refunds,total:plus(gross,-refunds),net,test,unpaid,offShift,entries,issues,shifts,stay};
+  return {gross,refunds,total:plus(gross,-refunds),net,test,unpaid,unverified,offShift,entries,issues,shifts,stay};
 }
 
 function audit(rows,rooms,start,end,date) {

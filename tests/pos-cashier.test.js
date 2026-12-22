@@ -197,6 +197,18 @@ test("isolated PostgreSQL 17 cashier workflows",{skip:!process.env.CASHIER_PG_PA
     assert.equal(changed.stage,"daily");
     assert.equal(changed.result.total,14100);
   });
+  await t.test("legacy missing statuses appear for review, never as money received",async()=>{
+    await pool.query(`insert into orders(tenant_id,property_id,hotel_slug,id,created_at,status,payment_status)
+      select $1,$2,$3,i,'2025-04-10 06:00:00Z',
+      case i when 51 then 'payment_failed' when 52 then 'paid_history' when 53 then 'cancelled'
+        when 54 then 'payment_pending' else 'completed' end,null from generate_series(50,54)i`,a.keys);
+    const view=await read("food","2025-04-10");
+    assert.equal(view.result.unpaid,1003);
+    assert.equal(view.result.unverified,1003);
+    assert.equal(view.result.total,0);
+    assert.equal(view.result.issues.length,1);
+    assert.match(view.result.issues[0],/Order #50 .*missing payment status/);
+  });
   await t.test("collection report uses actual tenders on payment date, excluding unpaid and TEST rows",async()=>{
     const {foodMethods}=require("../utils/property-day-close");
     const view=await read("food");
