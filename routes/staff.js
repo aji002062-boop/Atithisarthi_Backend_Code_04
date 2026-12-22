@@ -3019,7 +3019,9 @@ async function updateStaffScopedRecordStatus(req, res, config = {}) {
     const database = await getStaffTenantMutationClient(req, supabase);
     const { data, error } = await database
       .from(config.table)
-      .update({ status })
+      .update(config.table === "order_support_requests"
+        ? { status, updated_at: new Date().toISOString() }
+        : { status })
       .eq("id", recordId)
       .eq("hotel_slug", hotelSlug)
       .select()
