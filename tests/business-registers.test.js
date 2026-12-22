@@ -106,6 +106,16 @@ test("partial stays reconcile to the paise across adjoining days",()=>{
     assert.equal(parts.reduce((n,s)=>n+Math.round(s[key]*100),0),Math.round(full.guestStays[0][key]*100),key);
   }
 });
+test("report summary money fields are exact to the paise",()=>{
+  const orders=[0.1,0.2].map((v,id)=>({id,status:"completed",payment_status:"paid",totals:{total:v},created_at:"2026-04-01T03:00:00Z"}));
+  const f=ctx.buildStaffBusinessReport({hotelSlug:"sample",period,orders});
+  assert.equal(f.summary.paidRevenue,0.3);
+  const r=ctx.buildStaffRoomBusinessReport({hotelSlug:"sample",period,data:{bookings:orders.map(o=>({
+    ...stay,id:o.id+1,total_amount:o.totals.total,check_in_date:"2026-04-01",total_nights:2
+  }))}});
+  assert.equal(r.summary.netRoomRevenue,0.3);
+  assert.equal(ctx.buildStaffCombinedBusinessReport({foodReport:f,roomReport:r,period}).summary.combinedRevenue,0.6);
+});
 test("orders without payment status are identified for verification",()=>{
   const report=ctx.buildStaffBusinessReport({hotelSlug:"sample",period,orders:[
     {id:9,status:"completed",payment_status:null,totals:{total:42},created_at:"2026-04-01T03:00:00Z"}]});
@@ -134,9 +144,9 @@ test("business and front desk routes enforce scope and feature gates before read
     readReportCollections:async req=>{reads.push(req.staffHotelSlug);return {byMethod:[]}},
     fetchStaffRoomReportData:async ({hotelSlug})=>{reads.push(hotelSlug);return {}},
     fetchStaffOrdersForBusinessReport:async ({hotelSlug})=>{reads.push(hotelSlug);return {orders:[]}},
-    supabase:{from(){return {select(){return this},order(){return this},gte(){return this},lt(){return this},lte(){return this},
+    supabase:{from(table){return {select(){return this},order(){return this},gte(){return this},lt(){return this},lte(){return this},
       eq(column,value){assert.equal(column,"hotel_slug");reads.push(value);return this},
-      async range(){return {data:[],count:0}}}}}
+      async range(){const data=table==="room_booking_payments"?[0.1,0.2].map(amount=>({amount,payment_status:"paid"})):[];return {data,count:data.length}}}}}
   };
   const roomSource=fs.readFileSync(require.resolve("../routes/staff-room-management"),"utf8");
   vm.runInNewContext(src.slice(src.indexOf('router.get("/reports/business"'),src.indexOf('router.get("/reservations"')),extra);
@@ -152,7 +162,9 @@ test("business and front desk routes enforce scope and feature gates before read
         query:{type:"combined",range:"today",hotelSlug:"another"}},res);
       assert.equal(res.code,enabled?200:403,path);
       if(!enabled) assert.equal(reads.length,0);
-      else {assert(reads.length>=4);assert(reads.every(key=>key===slug));assert(res.data.success)}
+      else {assert(reads.length>=4);assert(reads.every(key=>key===slug));assert(res.data.success);
+        if(path==="/reports/summary") assert.equal(res.data.summary.payments,0.3);
+      }
     }
   }
   assert.equal(Object.keys(handlers).length,2);

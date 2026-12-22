@@ -1106,16 +1106,13 @@ router.get("/reports/summary", async (req, res) => {
     ]);
     const completed = rows.filter((booking) => booking.booking_status === "checked_out");
     const occupiedNights = completed.reduce((sum, booking) => sum + Number(booking.total_nights || 0), 0);
-    const roomSubtotal = completed.reduce((sum, booking) => sum + Number(booking.room_price || 0), 0);
-    const discountTotal = completed.reduce((sum, booking) => sum + Number(booking.discount_amount || 0), 0);
-    const taxTotal = completed.reduce((sum, booking) => sum + Number(booking.tax_amount || 0), 0);
-    const netRoomRevenue = Math.max(0, roomSubtotal - discountTotal);
-    const paymentTotal = payments
-      .filter((payment) => payment.payment_status === "paid")
-      .reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
-    const refundTotal = refunds
-      .filter((refund) => refund.status === "completed")
-      .reduce((sum, refund) => sum + Number(refund.amount || 0), 0);
+    const sumMoney=(list,field)=>list.reduce((sum,row)=>sum+Math.round(Number(row[field]||0)*100),0)/100;
+    const roomSubtotal=sumMoney(completed,"room_price");
+    const discountTotal=sumMoney(completed,"discount_amount");
+    const taxTotal=sumMoney(completed,"tax_amount");
+    const netRoomRevenue=Math.max(0,Math.round((roomSubtotal-discountTotal)*100)/100);
+    const paymentTotal=sumMoney(payments.filter(p=>p.payment_status==="paid"),"amount");
+    const refundTotal=sumMoney(refunds.filter(r=>r.status==="completed"),"amount");
     const gstComponents = completed.reduce((totals, booking) => {
       const components = booking.pricing_snapshot?.taxSnapshot?.components || {};
       for (const [key, component] of Object.entries(components)) {

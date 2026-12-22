@@ -2071,6 +2071,9 @@ function buildStaffBusinessReport({ hotelSlug, orders = [], staffById = new Map(
   });
 
   summary.netRevenue = Math.max(0, summary.grossRevenue - summary.refunds);
+  for (const key of ["grossRevenue","refunds","netRevenue","discounts","taxes","paidRevenue","unpaidAmount","roomServiceRevenue","highestOrderValue"]) {
+    summary[key] = Math.round(summary[key]*100)/100;
+  }
   summary.totalRevenue = summary.netRevenue;
 
   summary.averageOrderValue = recognizedOrderCount
@@ -2387,6 +2390,9 @@ function buildStaffRoomBusinessReport({ hotelSlug, period, data = {}, collection
   });
 
   summary.netRoomRevenue = Math.max(0, summary.grossRoomRevenue - summary.refunds);
+  for (const key of ["grossRoomRevenue","netRoomRevenue","refunds","returnedAdvances","taxes","discounts","paidAmount","unpaidAmount","advances"]) {
+    summary[key] = Math.round(summary[key]*100)/100;
+  }
   const revenueBookingCount = bookings.filter((booking) => !["cancelled", "no_show"].includes(normalizeStatusValue(booking.booking_status))).length;
   summary.averageBookingValue = revenueBookingCount ? summary.netRoomRevenue / revenueBookingCount : 0;
   summary.adr = calculateAdr(summary.netRoomRevenue, summary.roomNightsSold);
@@ -2466,10 +2472,10 @@ function buildStaffCombinedBusinessReport({ hotelSlug, period, foodReport, roomR
       paymentRule: "Food and Room payment summaries remain separate; checkout allocations are settlement evidence, not extra revenue."
     },
     summary: {
-      combinedRevenue: calculateCombinedRevenue({
+      combinedRevenue: Math.round(100*calculateCombinedRevenue({
         foodNetRevenue: foodRevenue,
         roomNetRevenue: roomRevenue
-      }),
+      }))/100,
       foodRevenue,
       roomRevenue,
       roomServiceRevenue,
