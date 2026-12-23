@@ -69,6 +69,9 @@ allow("rooms","GET /room-booking/rooms","GET /room-booking/operations","GET /roo
 allow("book","POST /room-booking/bookings");
 allow("stays","PATCH /room-booking/bookings/:id/status");
 allow("roomPay","POST /room-booking/bookings/:id/payments");
+allow("roomPay","GET /folios","POST /folios");
+allow("roomCheckout","GET /folios/attention/:id");
+allow("book","POST /folios/quote");
 allow("roomCheckout","GET /room-booking/bookings/:id/checkout-summary",
   "POST /room-booking/bookings/:id/combined-checkout","GET /room-checkout-bill/bookings/:id",
   "POST /room-checkout-bill/bookings/:id/reprint","POST /room-checkout-bill/bookings/:id/audit");

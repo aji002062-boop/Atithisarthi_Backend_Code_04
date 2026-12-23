@@ -1,5 +1,17 @@
 # ServeHotels backend
 
+## Groups, folios and events
+
+Open **Rooms → Groups & folios** as owner. Receptionists with Rooms, Stay management and Room payments can post services and return laundry. Booking permission is also required to reserve or link rooms. Owners manage corporate limits, statements, allocations, cancellations, venues and receipts. The backend checks the active property, session and PMS entitlement.
+
+1. Add the company first if needed. Use its billing address, two-digit place of supply, verified GSTIN when applicable, terms and credit limit. Choose **Groups → Group booking**, select dates and two to forty rooms, enter occupants, then review the rate and tax quote. One transaction commits all reservations. If an advance is mandatory, use the standard booking screen and **Link bookings** instead. Existing stay screens still control check-in, shifts, individual changes and checkout.
+2. **Master folio** shows a group. Use **Split / assign** to route a charge in rupees among a guest, organiser, other named guests and companies. The full gross must be allocated. The system apportions included tax in paise. Existing room receipts apply in payer order. Select a payer for a separate printable copy. Changed amounts need review. Billed or collected allocations are locked.
+3. **Laundry & minibar** posts to an in-house guest. Enter the unit amount including tax and the included tax for the whole line using the hotel's approved rates. Return laundry on delivery. Unsettled service entries can be voided with a reason. Service balances and pending laundry appear separately at checkout. Settle extras in Folios. Food charged to a room is collected only through the existing checkout flow.
+4. **Companies → Bill** selects unpaid, unbilled shares for a dated statement with a due date. It preserves the original statement. **Ledger → Record receipt** applies actual receipts to selected balances, including partial payments. Enter a unique receipt reference. Room receipts use the existing booking payment procedure. Event and service receipts are tracked in the folio register. No online charge or refund is initiated. Corporate statements and payer copies do not replace tax invoices or override room checkout balance rules.
+5. **Banquets** supports venue capacity, tentative holds, catering price per guest, fixed charges, included tax, group linkage and time conflicts in the business timezone. Confirm before collecting deposits. A deposit or issued statement locks cancellation. Complete the function after service. Operating P&L includes delivered laundry, posted minibar and completed events net of recorded tax. It excludes cancelled charges and avoids counting deposits as sales.
+
+Apply the stay_folios migration before the API release. It adds only an append-only, tenant-scoped journal. Roll back the frontend and backend together if needed. Retain the protected journal and all booking, payment and statement history. Restore the matching release before taking further folio receipts. Never restore older balances over live room records. Tests in tests/stay-folios.test.js use the same isolated PostgreSQL setup described below. STAY_BROWSER=1 also runs the browser scenarios.
+
 ## Table service, inventory and accounts
 
 Open **Orders → Move / merge** with the take-order right. Select an unpaid staff table and a free or occupied destination. A merge keeps the source tickets as add-ons. QR-linked, billed, settled or partially closed groups stay locked. The operation records the original ticket IDs, tables and actor.

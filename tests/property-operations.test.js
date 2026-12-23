@@ -73,6 +73,7 @@ test("PostgreSQL operations API on a disposable loopback cluster",{skip:!process
     grant select,update on all tables in schema public to app_tenant_runtime;`);
   await db.query(fs.readFileSync(path.join(__dirname,"../supabase/migrations/20261223060204_property_operations.sql"),"utf8"));
   await db.query(fs.readFileSync(path.join(__dirname,"../supabase/migrations/20261223060537_property_operations_scope.sql"),"utf8"));
+  await db.query(fs.readFileSync(path.join(__dirname,"../supabase/migrations/20261223064401_stay_folios.sql"),"utf8"));
   const keys=[id(),"81","fixture"],other=[id(),"82","other"];
   async function tx(k,fn){
     const client=await db.connect();

@@ -25,7 +25,7 @@ function project(events,orders,period,menu=[],summary={}) {
   const inside=v=>day(v)>=period.from&&day(v)<=period.to;
   const stock=new Map(),people=new Map(),recipes=new Map(),purchases=new Map(),references=new Set();
   const logs=[],unmapped=new Map(),expenses=new Map();
-  const pnl={food:0,rooms:Number(summary.rooms||0),refunds:Number(summary.refunds||0),cost:0,waste:0,
+  const pnl={food:0,rooms:Number(summary.rooms||0),services:Number(summary.services||0),refunds:Number(summary.refunds||0),cost:0,waste:0,
     variance:0,expenses:0,missing:0,excluded:0,uncosted:0};
   const voided=new Set(events.filter(e=>e.kind==="void").map(e=>e.details.entry));
   let petty=0,negative=false;
@@ -145,7 +145,7 @@ function project(events,orders,period,menu=[],summary={}) {
     cost:lines.reduce((a,l)=>plus(a,prorate(stock.get(l.stock).cost,l.qty,1000)),0)
   }));
   pnl.excluded=Number(summary.excluded||0);
-  pnl.net=[pnl.rooms,-pnl.refunds,-pnl.cost,-pnl.waste,-pnl.variance,-pnl.expenses].reduce(plus,pnl.food);
+  pnl.net=[pnl.rooms,pnl.services,-pnl.refunds,-pnl.cost,-pnl.waste,-pnl.variance,-pnl.expenses].reduce(plus,pnl.food);
   function prepare(kind,d) {
     let subject=d.stock||d.supplier||d.customer||d.code||d.entry;
     if(["stock","customer","supplier","edit"].includes(kind)) {
@@ -239,6 +239,20 @@ async function books(db,c,query) {
           and p.booking_id=b.id and p.payment_status='refunded')) credited
       from public.room_bookings b where ${scope} and ${during("checked_out_at")} and booking_status='checked_out'
     ) stay)`:"null"} stays,
+    ${c.rooms?`(select coalesce(sum(case when s.kind='service' then
+        (s.details->>'qty')::bigint*(s.details->>'rate')::bigint
+        else (s.details->>'people')::bigint*(s.details->>'rate')::bigint+(s.details->>'fixed')::bigint end
+        -(s.details->>'tax')::bigint),0)
+      from public.stay_folio_events s
+      left join public.stay_folio_events e on e.tenant_id=s.tenant_id and e.property_id=s.property_id
+        and e.hotel_slug=s.hotel_slug and e.subject=s.id::text
+        and ((e.kind='stage' and e.details->>'stage'='completed') or e.kind='delivery')
+      where s.tenant_id=$1 and s.property_id=$2 and s.hotel_slug=$3
+        and (s.kind='service' or s.kind='event')
+        and (s.details->>'type'='Minibar' or e.id is not null)
+        and ${during("coalesce(e.recorded_at,s.recorded_at)")}
+        and not exists(select 1 from public.stay_folio_events x where x.tenant_id=s.tenant_id
+          and x.property_id=s.property_id and x.hotel_slug=s.hotel_slug and x.kind='cancel' and x.subject=s.id::text))`:"0"} services,
     ${c.food?`(select count(*) from public.orders where ${scope} and ${during(earned)}
       and (payment_gateway is not null or gateway_order_id is not null)
       and left(payment_metadata->>'keyId',9) is distinct from 'rzp_live_')`:"0"} excluded,
