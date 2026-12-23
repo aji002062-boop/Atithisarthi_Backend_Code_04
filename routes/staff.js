@@ -4059,6 +4059,10 @@ router.get("/orders", requireStaffAuth, requireStaffFoodModule, async (req, res)
   }
 });
 
+const offlinePOS = require("./staff-offline");
+router.get("/orders/offline", requireStaffAuth, requireStaffFoodModule, offlinePOS.handle);
+router.post("/orders/offline", requireStaffAuth, requireStaffFoodModule, offlinePOS.handle);
+
 router.post("/orders", requireStaffAuth, requireStaffFoodModule, validateBody(staffTableOrderSchema), async (req, res) => {
   try {
     const hotelSlug = String(req.staffHotelSlug || "").trim();

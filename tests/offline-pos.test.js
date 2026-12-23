@@ -1,0 +1,145 @@
+"use strict";
+const test=require("node:test"),assert=require("node:assert/strict");
+const fs=require("node:fs"),path=require("node:path"),{randomUUID:id}=require("node:crypto");
+const {Pool}=require("pg");
+const read=filename=>fs.readFileSync(path.join(__dirname,filename),"utf8");
+test("Offline POS uses atomic creation, kitchen guards, cashier and bill finalizer together",{skip:!process.env.CASHIER_PG_PASSWORD},async t=>{
+  process.env.NODE_ENV="test";process.env.SUPABASE_URL="https://example.invalid";
+  process.env.SUPABASE_SERVICE_ROLE_KEY=id();process.env.JWT_SECRET=id();
+  const config={host:"127.0.0.1",port:57419,user:"postgres",database:"postgres",ssl:false,password:process.env.CASHIER_PG_PASSWORD};
+  const admin=new Pool(config),database="fixture_"+id().replaceAll("-","");
+  await admin.query("create database "+database);
+  const db=new Pool({...config,database});
+  t.after(async()=>{await db.end();await admin.query("drop database "+database);await admin.end();});
+  const {account,postTicket,catalogue}=require("../routes/staff-offline");
+  const tid=id(),ctx={keys:[tid,"1","test-inn"],actor:"7",owner:true,rights:[],name:"QA",
+    scope:{tenantId:tid,propertyId:"1",propertySlug:"test-inn"}};
+  const cols="tenant_id uuid,property_id bigint,hotel_slug text";
+  await db.query(`
+    create table orders(id bigserial primary key, hotel_name text, customer_name text, customer_phone text, customer_address text,
+      payment_method text, note text, items jsonb, totals jsonb, whatsapp_message text, status text,
+      created_at timestamptz default now(), hotel_slug text, order_type text, table_number text, order_source text,
+      payment_status text, billing_status text, bill_number text, billed_at timestamptz, paid_at timestamptz,
+      payment_gateway text, gateway_order_id text, gateway_payment_id text, gateway_signature text, gateway_status text,
+      payment_verified_at timestamptz, payment_amount numeric(12,2), payment_currency text, payment_error text,
+      payment_metadata jsonb, gateway_transfer_id text, gateway_transfer_status text, gateway_settlement_status text,
+      gateway_transfer_error text, tracking_token text, tracking_token_created_at timestamptz, parent_order_id text,
+      order_group_id text, order_entry_type text, order_sequence_label text, addon_sequence integer,
+      created_by_staff_id bigint, kitchen_status text, room_id bigint, room_booking_id bigint, room_number text,
+      room_service_guest_name text, room_service_charge_to_room boolean, restaurant_table_id bigint,
+      order_version bigint default 1, last_item_added_at timestamptz, tenant_id uuid, property_id bigint,
+      creation_idempotency_scope text, creation_idempotency_key text, creation_request_fingerprint text,
+      billing_idempotency_key text, billing_request_fingerprint text, financial_snapshot_version integer,
+      billing_idempotency_scope text);
+    create table food_order_bill_audit(id bigserial primary key, hotel_slug text, actor_id text, actor_role text, action text, order_id text,
+      invoice_number text, snapshot_id bigint, format_version integer, details_json jsonb,
+      created_at timestamptz default now(), tenant_id uuid, property_id bigint);
+    create table food_order_bill_snapshots(id bigserial primary key, hotel_slug text, order_id text, invoice_number text, snapshot_version integer,
+      template_version integer, snapshot_json jsonb, payload_hash text, reprint_count integer, issued_by text,
+      issued_by_role text, issued_at timestamptz, created_at timestamptz default now(), updated_at timestamptz,
+      tenant_id uuid, property_id bigint);
+    create table pos_collections(tenant_id uuid, property_id bigint, hotel_slug text, order_id bigint, cashier_id bigint, shift_id uuid,
+      receipt_id uuid, request_hash text, paid_at timestamptz, amount_minor bigint, parts jsonb);
+    create table pos_shifts(id uuid, tenant_id uuid, property_id bigint, hotel_slug text, cashier_id bigint, cashier_name text,
+      opening_minor bigint, opened_at timestamptz, closed_at timestamptz, closed_by bigint,
+      close_summary jsonb);
+    create table hotels(id bigint,tenant_id uuid,slug text);
+    create table hotel_profiles(${cols},hotel_name text,gst_percent numeric);
+    create table hotel_ordering_settings(${cols},staff_ordering_enabled boolean,enforce_table_master boolean);
+    create table hotel_staff_access(${cols},id bigint,display_name text,role text);
+    create table food_order_bill_formats(${cols},is_active boolean);
+    create table room_checkout_bill_formats(${cols},is_active boolean);
+    create table room_bookings(${cols},id bigint);
+    create table rooms(${cols},id bigint);
+    create table restaurant_tables(${cols},id bigint,table_code text,is_active boolean,operational_status text);
+    create table menu_categories(${cols},category_key text,is_active boolean,staff_enabled boolean);
+    create table menu_items(${cols},item_id text,name text,price numeric,item_type text,category text,is_available boolean,is_archived boolean);
+    create table menu_combo_items(${cols},id bigint,combo_item_id text,child_item_id text,quantity int,sort_order int);
+    create table menu_combo_settings(${cols},combo_item_id text,start_time time);
+  `);
+  async function install(file,names) {
+    const sql=read("../"+file+".sql");
+    for (const name of names.split(" ")) {
+      const body=sql.slice(sql.toLowerCase().indexOf("create or replace function public."+name+"("));
+      const delim=body.match(/as\s+(\$\w*\$)/i)[1];
+      const end=body.indexOf(delim+";",body.indexOf(delim)+delim.length);
+      assert.ok(end>0,name);
+      await db.query(body.slice(0,end+delim.length+1));
+    }
+  }
+  await install("scripts/task6-a-transaction-support-expand","task6_safe_numeric");
+  await install("supabase/migrations/20261217060725_food_gst_paise","task6_order_snapshot_valid");
+  await install("scripts/task6-a-transaction-support-expand","task6_order_payable_total");
+  await install("scripts/upgrade-secure-qr-order-lifecycle","is_dine_in_order_open get_staff_active_table_order sync_dine_in_order_terminal_lifecycle");
+  await install("scripts/task6-c-order-atomic-idempotency","task6_create_order_atomic");
+  await install("scripts/task6-e-a-pos-billing-finalizer","task6_finalize_order_family");
+  await install("scripts/task6-e-b-order-state-finality-guard","task6_guard_order_state_and_finality");
+  await install("scripts/task6-e-b2-finalized-order-operational-guard","task6_guard_finalized_order_operational_state");
+  await db.query(`create trigger orders_00 before update on orders for each row execute function sync_dine_in_order_terminal_lifecycle();
+    create trigger orders_10 before update on orders for each row execute function task6_guard_order_state_and_finality();
+    create trigger orders_11 before update on orders for each row execute function task6_guard_finalized_order_operational_state();`);
+  await db.query("insert into hotels values(1,$1,$2)",[tid,ctx.keys[2]]);
+  for(const [table,values] of Object.entries({hotel_profiles:"'Test Inn',5",hotel_ordering_settings:"true,false",
+    hotel_staff_access:"7,'QA','owner'",menu_categories:"'snacks',true,true",restaurant_tables:"11,'A1',true,'active'",
+    menu_items:"'tea','Tea',10.50,'single','snacks',true,false"}))
+    await db.query("insert into "+table+" values($1,$2,$3,"+values+")",ctx.keys);
+  await db.query("insert into menu_items values($1,$2,$3,'pair','Tea for two',19,'combo','snacks',true,false)",ctx.keys);
+  await db.query("insert into menu_combo_items values($1,$2,$3,1,'pair','tea',2,1)",ctx.keys);
+  const initial=await catalogue(db,ctx);
+  assert.equal(initial.items.find(m=>m.id==="pair").parts,"2 × Tea");
+  await db.query("insert into menu_combo_settings values($1,$2,$3,'pair','06:00')",ctx.keys);
+  const menu=await catalogue(db,ctx);
+  assert.equal(menu.items.length,1);
+  const ticket={request:id(),account:account(ctx),shift:null,capturedAt:new Date().toISOString(),table:"A1",tableId:"11",
+    lines:[{id:"tea",name:"Tea",price:1050,qty:1,note:"Hot"}],note:"QA",gst:50000,total:1103,stage:"served",bill:true,cash:true};
+  async function post(patch={},actor=ctx,extra={}) {
+    const client=await db.connect();
+    try {
+      await client.query("begin");
+      const result=await postTicket(client,actor,{ticket:{...ticket,...patch},...extra});
+      await client.query("commit");
+      return result;
+    } catch(e) {
+      await client.query("rollback");
+      throw e;
+    } finally { client.release(); }
+  }
+  const counts=async()=> (await db.query("select (select count(*)::int from orders) n,(select count(*)::int from pos_collections) cash,(select count(*)::int from food_order_bill_snapshots) bills")).rows[0];
+  await assert.rejects(post({},{...ctx,owner:false,rights:["take"]}),/permissions/);
+  await assert.rejects(post({},{...ctx,keys:[id(),"2","other"]}),/permissions/);
+  await assert.rejects(post({total:1000}),/total/);
+  await assert.rejects(post({gst:0}),/GST/);
+  await assert.rejects(post({tableId:"13"}),/Table/);
+  await assert.rejects(post({lines:[{...ticket.lines[0],price:900}]}),/price/);
+  assert.ok((await post({shift:id()})).review);
+  assert.deepEqual(await counts(),{n:0,cash:0,bills:0});
+  const pair=await Promise.all([post(),post()]);
+  assert.equal(pair[0].orderId,pair[1].orderId);
+  assert.notEqual(pair[0].replay,pair[1].replay);
+  assert.ok(pair[0].billNumber && pair[0].paid);
+  const state=(await db.query("select status,kitchen_status,payment_status,billing_status from orders")).rows[0];
+  assert.deepEqual(state,{status:"completed",kitchen_status:"served",payment_status:"paid",billing_status:"billed"});
+  assert.equal((await db.query("select amount_minor from pos_collections")).rows[0].amount_minor,"1103");
+  await db.query("update menu_items set price=88 where item_id='tea'");
+  assert.ok((await post()).replay);
+  await assert.rejects(post({note:"Changed"}),/already posted/);
+  await assert.rejects(post({request:id()}),/price/);
+  await db.query("update menu_items set price=10.50 where item_id='tea'");
+  await db.query("alter table food_order_bill_snapshots add constraint deliberate_failure check (false) not valid");
+  await assert.rejects(post({request:id()}));
+  assert.deepEqual(await counts(),{n:1,cash:1,bills:1});
+  await db.query("alter table food_order_bill_snapshots drop constraint deliberate_failure");
+  const open={request:id(),bill:false,cash:false,stage:"new"};
+  assert.ok((await post(open,{...ctx,owner:false,rights:["take"]})).orderId);
+  await assert.rejects(post({request:id()}),/open order/);
+  assert.deepEqual(await counts(),{n:2,cash:1,bills:1});
+  const later={request:id(),shift:id(),tableId:null,table:"D1"};
+  const period=await post(later);
+  assert.ok(period.review);
+  assert.ok((await post(later,ctx,{acceptPeriod:period.review})).paid);
+  await db.query("delete from menu_combo_settings");
+  const pairLine={id:"pair",name:"Tea for two",price:1900,qty:1,note:"",parts:"2 × Tea"};
+  assert.ok((await post({request:id(),table:"D2",tableId:null,lines:[pairLine],total:1995})).paid);
+  await db.query("update menu_items set is_available=false where item_id='pair'");
+  if(process.env.OFFLINE_BROWSER==="1")await require("../../frontend/scripts/offline-pos-browser.cjs")({catalogue,post,ctx,db});
+});

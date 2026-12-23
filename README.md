@@ -1,5 +1,16 @@
 # ServeHotels backend
 
+## Offline POS for the restaurant counter
+
+1. Sign in online on the regular HTTPS staff site. Open **Take Order → Offline POS** and check **Ready**. Use a trusted browser profile with site storage enabled. Do not use private browsing. Prepare one designated counter for each table during an outage.
+2. On an outage open **Offline POS → New order**, choose a free table and dishes and press **Save KOT**. Hand the printed ticket to the kitchen. Use **Add dishes** for a second round. Match the KOT code when the connected kitchen board catches up. Another disconnected screen cannot receive the ticket. Mark work **Preparing** and **Served** only when it has happened.
+3. **Print bill** produces a provisional receipt. Confirm **Cash received** only for cash actually received. Keep the paper copy. The regular invoice number, payment record and report entries are committed together on sync. No offline card, UPI, gateway, refund, room transfer or scheduled combo. Existing server orders still require connectivity. An online submit with an uncertain result must be checked in Orders before any re-entry.
+4. Keep this browser open or reopen it on the same origin with the same account. Saved tickets survive reload. Local access lasts up to eight hours from a verified menu refresh. A new login needs internet. The API checks the session, tenant, plan and staff rights again. **Take** enables new tickets. **Prepare** and **Serve** control kitchen progress. **Bill** and **Collect** control issue and cash. Saved tickets cannot move between employees or hotels.
+5. Reconnect and check **Tickets** before shift or day close. Retry runs automatically. If the cashier shift or date changed, review the ticket and current posting period. If a table, item, price or GST changed, compare the original receipt, resolve the conflict in the regular workspace and use **Sync now**. Never silently reprice a cash sale. Retain any unresolved receipt for manager reconciliation. A request already attempted stays frozen to prevent a second posting. Do not re-enter it or clear site data. Clearing browser data, losing the device or browser eviction can destroy unsynced tickets.
+6. Operational recovery requires draining pending tickets before rollback. Keep the offline API compatible while clients have unsent work. This release uses existing order creation keys, cashier receipts, bill snapshots, guards and tenant transactions. No database migration or change in activation state is needed.
+
+For QA run the offline-pos.test.js suite against the disposable localhost PostgreSQL fixture with CASHIER_PG_PASSWORD. Set OFFLINE_BROWSER=1 with the sibling frontend checkout and Playwright Core to exercise Chromium, including loss of the first successful response. No merchant or hosted database is used.
+
 ## Owner bulk menu tools
 
 Use **Menu & gallery → Menu items** with the existing owner grant and enough menu slots. Combos retain their own editor.

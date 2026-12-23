@@ -536,12 +536,12 @@ async function runAuthTransaction(pool, work, options = {}) {
 // Project a bounded catalogue with the validated POS decision. No body
 // arguments enter the auth SQL. A 65th row signals the route to use the
 // separate requested-item query, preserving full menus on larger sites.
-function orderInputsSql(bounded = false) {
+function orderInputsSql(bounded = false, fullMenu = false) {
   const where = bounded
     ? "tenant_id = auth.tid::uuid AND property_id = auth.pid::bigint AND hotel_slug = (auth.principal->>'hotel_slug')"
     : "tenant_id = $1::uuid AND property_id = $2::bigint AND hotel_slug = $3";
   const limit = bounded ? "LIMIT 65" : "";
-  const requested = bounded ? "" : "AND item_id::text = ANY($4::text[])";
+  const requested = bounded || fullMenu ? "" : "AND item_id::text = ANY($4::text[])";
   return `SELECT
     (SELECT to_jsonb(s) FROM public.hotel_ordering_settings s WHERE ${where}) AS settings,
     (SELECT jsonb_build_object('hotel_slug',hotel_slug,'hotel_name',hotel_name,'gst_percent',gst_percent)

@@ -31,6 +31,8 @@ module.exports = Object.freeze([
   "GET /api/staff/orders/active-table orders.read",
   "GET /api/staff/orders orders.read",
   "POST /api/staff/orders orders.manage",
+  "GET /api/staff/orders/offline orders.read",
+  "POST /api/staff/orders/offline orders.manage",
   "POST /api/staff/orders/:id/items orders.manage",
   "POST /api/staff/room-service-orders orders.manage",
   "GET /api/staff/orders-reports reports.read",
