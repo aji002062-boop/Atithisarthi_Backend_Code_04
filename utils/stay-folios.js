@@ -12,7 +12,13 @@ const company={name:text,contact:text,address:z.string().trim().min(2).max(300),
   gstin:z.union([z.literal(""),z.string().regex(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/)]),
   limit:minor,terms:z.number().int().min(0).max(365)};
 const stamp=z.string().regex(/^[0-9a-f]{64}$/);
+const docs=require("./folio-documents");
 const fields={
+  invoice:{line:uuid,stamp,company:uuid.nullable(),name:note,address:note,gstin:company.gstin,
+    place:z.string().regex(/^(0[1-9]|[1-9][0-9])$/),code:z.string().regex(/^(?:[0-9]{4}|[0-9]{6}|[0-9]{8})$/),rate:z.number().int().min(0).max(10000)},
+  credit:{invoice:uuid,stamp,reason:text},
+  reversal:{receipt:uuid,key:text,stamp,reason:text},
+  checkout:{booking:number,stamp,onAccount:z.boolean(),amount:minor,deferred:minor,method:z.enum(["cash","upi","card","bank_transfer"]),reference:note},
   group:{...groupFields,stamp},link:{name:text,bookings:z.array(number).min(2).max(40)},
   company,venue:{name:text,capacity:count},
   event:{venue:uuid,name:text,customer:text,contact:text,start:moment,end:moment,people:count,package:text,
@@ -38,6 +44,7 @@ function charges(e) {
 }
 function model(stays,events){
   const groups=[],companies=[],venues=[],banquets=[],services=[],receipts=[],statements=[];
+  const documents=[],reversals=[],checkouts=[];
   const routes=new Map(),paid=new Map(),billed=new Map(),lines=[];
   for(const e of events){
     const x={...e.details,id:e.id,at:e.at,actor:e.actor};
@@ -55,6 +62,14 @@ function model(stays,events){
         receipts.push(x);
         for(const l of x.lines)paid.set(l.key,plus(paid.get(l.key)||0,l.amount));
         break;
+      case "invoice":case "credit":documents.push(x);break;
+      case "checkout":checkouts.push(x);break;
+      case "reversal":{
+        const original=pick(receipts,x.receipt).lines.find(p=>p.key===x.key);
+        check(original&&!original.reversed&&original.amount===x.amount,"Review receipt correction history.");
+        original.reversed=x.id;reversals.push(x);
+        paid.set(x.key,plus(paid.get(x.key),-x.amount));break;
+      }
       case "statement":
         statements.push(x);
         for(const l of x.lines)billed.set(l.key,x.number);
@@ -64,6 +79,15 @@ function model(stays,events){
   const member=new Map();
   for(const g of groups)for(const b of g.bookings)member.set(b,g);
   function add(line,initial="guest"){
+    const invoice=documents.find(x=>x.line===line.id&&!x.original);
+    if(invoice){
+      line.invoice=invoice.number;
+      if(documents.some(x=>x.original===invoice.number)){
+        if(line.kind==="Banquet")pick(banquets,line.id).credited=true;
+        else pick(services,line.id).credited=true;
+        return;
+      }
+    }
     const routing=routes.get(line.id);
     let shares=routing?.shares||[{payer:initial,amount:line.amount}];
     if(!line.amount)return;
@@ -97,7 +121,9 @@ function model(stays,events){
       const applied=Math.min(other,Math.max(0,p.amount-p.paid));
       other-=applied;p.paid+=applied;p.due=Math.max(0,p.amount-p.paid);
     }
-    const routeLocked=known>0||parts.some(p=>p.statement);
+    const transfer=checkouts.find(x=>x.booking===line.booking);
+    for(const p of parts)p.onAccount=!!transfer?.credit.some(v=>v.key===p.key&&v.payer===p.payer);
+    const routeLocked=!!(known>0||line.invoice||transfer||parts.some(p=>p.statement));
     lines.push({...line,parts,due:sum(parts,"due"),routeLocked,conflict,changed,
       stamp:hash([line,parts,changed,conflict])});
   }
@@ -122,8 +148,10 @@ function model(stays,events){
   }
   const flat=lines.flatMap(l=>l.parts.map(p=>({...p,line:l.id,kind:l.kind,ref:l.ref,guest:l.guest,group:l.group,at:l.at})));
   for(const company of companies)company.due=sum(flat.filter(p=>p.payer===company.id),"due");
-  const version=hash(lines.map(l=>[l.id,l.stamp]));
-  return {groups,stays,companies,venues,banquets,services,receipts,statements,lines,flat,version,timezone:zone(),today:dates().today};
+  const version=hash([lines.map(l=>[l.id,l.stamp]),events.at(-1)?.id]);
+  const result={groups,stays,companies,venues,banquets,services,receipts,statements,lines,flat,version,timezone:zone(),today:dates().today,documents,reversals,checkouts};
+  docs.ageing(result);
+  return result;
 }
 
 async function load(db,c,write=false){
@@ -177,7 +205,7 @@ function selected(m,keys,stamp) {
     const p=m.flat.find(p=>p.key===key);
     check(p?.due>0,"Charge already settled or unavailable.");
     const l=pick(m.lines,p.line);
-    check(!l.closed&&!l.conflict&&!l.changed,"Resolve the changed or closed stay first.");
+    check((!l.closed||p.onAccount)&&!l.conflict&&!l.changed,"Resolve the changed or closed stay first.");
     return p;
   });
 }
@@ -205,7 +233,8 @@ async function receive(db,c,m,d,id) {
   let transactionRef=d.reference;
   for(const [booking,amount] of bookings){
     const b=pick(m.stays,booking);
-    check(["confirmed","checked_in"].includes(b.status),"Only confirmed or in-house rooms can take payments.");
+    check(["confirmed","checked_in"].includes(b.status)||b.status==="checked_out"&&
+      parts.filter(p=>p.line==="room:"+booking).every(p=>p.onAccount),"Only open stays or transferred company balances can take payments.");
     const result=await db.query(`select public.record_room_booking_payment($1,$2,$3,$4,$5,$6,$7,$8,$9) as receipt`,
       [c.keys[2],booking,(amount/100).toFixed(2),d.method,transactionRef,"Folio receipt · "+d.reference,"folio:"+id+":"+booking,c.actor,"owner"]);
     transactionRef=null;
@@ -230,7 +259,16 @@ async function write(db,c,body){
   }
   const m=await load(db,c,true);
   let details=d,subject=id;
-  if(kind==="group"){
+  if(kind==="invoice"){
+    details=await docs.issue(db,c,m,d);subject=d.line;
+  }else if(kind==="credit"){
+    details=docs.credit(m,d);subject=details.line;
+  }else if(kind==="reversal"){
+    details=docs.reverse(m,d);subject=d.receipt;
+  }else if(kind==="checkout"){
+    subject=d.booking;
+    details=await require("./folio-checkout").checkout(db,c,m,d,id,{receive,load,creditCheck});
+  }else if(kind==="group"){
     details=await reserve(db,c,d,d.company?pick(m.companies,d.company):null,id);
   }else if(kind==="link"){
     check(new Set(d.bookings).size===d.bookings.length,"Choose distinct bookings.");
@@ -249,6 +287,7 @@ async function write(db,c,body){
     check(next[event.status]?.includes(d.stage),"This event changed. Refresh.");
     if(d.stage==="completed")check(Date.parse(event.start)<=Date.now(),"The event has not started yet.");
     if(d.stage==="cancelled"){
+      check(!m.receipts.some(r=>r.lines.some(p=>p.key.startsWith(d.event+".")&&!p.reversed)),"Review the deposit before cancellation.");
       check(d.note,"Enter the cancellation reason.");
       check(!m.lines.some(l=>l.id===d.event&&l.routeLocked),"A billed event or deposit needs review before cancellation.");
     }
@@ -297,10 +336,11 @@ async function read(db,c,query){
   }
   if(!c.owner){
     m.companies=[];m.venues=[];m.banquets=[];m.statements=[];m.receipts=[];
+    m.documents=[];m.reversals=[];m.checkouts=[];
     m.lines=m.lines.filter(l=>l.kind!=="Banquet"&&!l.parts.some(p=>uuid.safeParse(p.payer).success));
     m.flat=m.lines.flatMap(l=>l.parts.map(p=>({...p,line:l.id,kind:l.kind,ref:l.ref,group:l.group,at:l.at})));
   }
-  return {...m,owner:c.owner,canBook:c.canBook,hotel:c.keys[2]};
+  return {...m,owner:c.owner,canBook:c.canBook,canCheckout:!!c.canCheckout,hotel:c.keys[2]};
 }
 async function preview(db,c,body) {
   const d=parse(z.object(groupFields).strict(),body);
@@ -318,12 +358,15 @@ async function attention(db,c,params) {
     from public.stay_folio_events r cross join lateral jsonb_array_elements(r.details->'lines') l
     where ${scope} and kind='receipt' and split_part(l->>'key','.',1) in (select id from charges)
     group by 1
+  ), corrected as (
+    select split_part(details->>'key','.',1) id,sum((details->>'amount')::bigint) amount
+    from public.stay_folio_events where ${scope} and kind='reversal' group by 1
   )
-  select coalesce(sum((s.details->>'rate')::bigint*(s.details->>'qty')::bigint-coalesce(p.amount,0)),0) due,
+  select coalesce(sum((s.details->>'rate')::bigint*(s.details->>'qty')::bigint-coalesce(p.amount,0)+coalesce(r.amount,0)),0) due,
     count(*) filter(where s.details->>'type'='Laundry' and not exists(
       select from public.stay_folio_events where ${scope} and kind='delivery' and subject=s.id)) pending
-    from charges s left join paid p on p.id=s.id
-    where not exists(select from public.stay_folio_events where ${scope} and kind='cancel' and subject=s.id)`,[...c.keys,booking]);
+    from charges s left join paid p on p.id=s.id left join corrected r on r.id=s.id
+    where not exists(select from public.stay_folio_events where ${scope} and kind in ('cancel','credit') and subject=s.id)`,[...c.keys,booking]);
   const row=result.rows[0];
   return {pending:Number(row.pending),unpaid:Number(row.due)>0,
     ...(c.owner||c.rights.includes("roomPay")?{amount:Number(row.due)}:{})};

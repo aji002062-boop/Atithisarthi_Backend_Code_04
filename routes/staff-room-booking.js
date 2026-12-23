@@ -108,10 +108,20 @@ const staffRoomCombinedCheckoutHandler =
     // Never fall back to legacy settlement if private access expires during a request.
     useAtomicFinalizer: () => env.task6RoomCheckoutFinalizerEnabled ||
       localOwner?.current(localOwner.scope.propertySlug) === true,
-    resolveDatabaseClient: (req) => (
-      req.tenantMutationDatabase ||
-      getStaffTenantMutationClient(req, supabase)
-    ),
+    resolveDatabaseClient: async req => {
+      const database=req.tenantMutationDatabase||await getStaffTenantMutationClient(req,supabase);
+      if(!env.tenantRuntimeWritesEnabled||!env.task6RoomCheckoutFinalizerEnabled)return database;
+      const scope=require("../utils/tenant-request-context").getTenantRequestScope(req);
+      // Recheck under the same lock as service posting, through the final RPC.
+      return {from:table=>database.from(table),rpc:(name,args)=>
+        require("../utils/tenant-database").withTenantTransaction(scope,async db=>{
+          const keys=[scope.tenantId,scope.propertyId,req.staffHotelSlug];
+          await require("../utils/pos-cashier").lock(db,keys);
+          const extras=await require("../utils/stay-folios").attention(db,{keys,owner:true},{id:String(req.params.id)});
+          if(extras.pending||extras.unpaid)return {error:{code:"FOLIO_OPEN",message:"FOLIO_OPEN"}};
+          return require("../utils/folio-documents").client(db,{scope}).rpc(name,args);
+        })};
+    },
     resolveRequestContext: resolveStaffCombinedCheckoutContext
   });
 

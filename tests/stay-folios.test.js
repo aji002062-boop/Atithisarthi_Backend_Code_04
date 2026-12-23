@@ -43,6 +43,7 @@ test("PG17 group booking, folios, corporate, minibar, laundry, banquet, permissi
   await db.query(read("../scripts/task6-b-booking-atomic-runtime-fix.sql").match(/create or replace function public\.task6_create_room_booking_atomic\([\s\S]*?\$task6_create_room_booking_atomic\$;/i)[0]);
   await db.query(read("../scripts/upgrade-manual-room-booking-advance-payment.sql").match(/create or replace function public\.record_room_booking_payment\([\s\S]*?\$\$;/i)[0]);
   await db.query(read("../supabase/migrations/20261223064401_stay_folios.sql"));
+  await db.query(read("../supabase/migrations/20261223073130_folio_documents.sql"));
   const keys=[id(),"71","orchid"],other=[id(),"82","lotus"];
   await db.query("insert into hotels values ($2,$1,$3)",keys);
   await db.query("insert into rooms(tenant_id,property_id,hotel_slug,id,room_number) select $1,$2,$3,i,i::text from generate_series(1,8) i",keys);
@@ -73,7 +74,7 @@ test("PG17 group booking, folios, corporate, minibar, laundry, banquet, permissi
     finally{client.release();}
   }
   const features=async()=>normalizeHotelFeatureConfig({enableRoomModule:true,enableRoomReports:true,enableRoomBooking:true,enableFoodModule:true,enableRoomService:true});
-  app.use("/api/staff/folios",buildFolioRouter({auth,features,transaction}));
+  app.use("/api/staff/folios",buildFolioRouter({auth,features,transaction,checkoutEnabled:()=>true}));
   const server=await new Promise(resolve=>{const s=app.listen(0,"127.0.0.1",()=>resolve(s));});
   t.after(()=>server.close());
   const base="http://127.0.0.1:"+server.address().port;
@@ -169,6 +170,57 @@ test("PG17 group booking, folios, corporate, minibar, laundry, banquet, permissi
     const plan=await client.query("explain select id from stay_folio_events");
     assert.match(JSON.stringify(plan.rows),/InitPlan/);
   });
+  await db.query(read("folio-credit-fixture.sql"));
+  const water=(await post("service",{...laundry,type:"Minibar",name:"Test",qty:1,rate:1050,tax:50})).id;
+  const invoice={line:water,stamp:(await call()).lines.find(l=>l.id===water).stamp,company:null,
+    name:"Guest",address:"Demo",gstin:"",place:"27",code:"2201",rate:500};
+  await post("invoice",{...invoice,rate:1200},409);
+  const doc=(await post("invoice",invoice)).id;
+  await post("invoice",invoice,409);
+  const billed=await call(),inv=billed.documents[0];
+  assert.equal(inv.cgst+inv.sgst,50);assert.equal(inv.igst,0);
+  const reference="TEST-SERVICE";
+  const small=await post("receipt",{reference,method:"cash",stamp:billed.version,lines:[{key:water+".0",amount:1050}]});
+  const settled=await call();
+  const makeCredit=async()=>({invoice:doc,reason:"QA correction",stamp:(await call()).lines.find(l=>l.id===water).stamp});
+  await post("credit",await makeCredit(),409);
+  const rev={receipt:small.id,key:water+".0",stamp:settled.version,reason:"Incorrect entry"};
+  await post("reversal",rev);
+  await post("reversal",{...rev,stamp:(await call()).version},409);
+  await post("credit",await makeCredit());
+  const credited=await call();
+  assert(!credited.lines.some(l=>l.id===water));assert.equal(credited.documents[1].original,inv.number);
+  assert.equal((await call(null,200,"/attention/"+b)).amount,0);
+  await transaction({},async client=>{
+    const report=await require("../utils/operations-books").books(client,{keys,rooms:true,food:false},{});
+    assert.equal(report.view.pnl.services,5089500);
+    const r=await require("../utils/property-day-close").reportCollections(client,{keys},{range:"today"},"rooms");
+    assert.equal(r.services.received,200);assert.equal(r.services.net,50895);
+  });
+  const big=(await post("company",{...corp,name:"Company Credit",limit:500000})).id;
+  // Restore the fixture's tax-free room catalogue after the service GST test.
+  await db.query("update hotel_room_tax_settings set gst_enabled=false,gst_registered=false");
+  // Use a fresh stay without a past receipt for the transfer.
+  const demo={...group,rooms:["5","6"].map(room=>({room,guest:"Credit guest",adults:1,children:0})),company:big};
+  await post("group",{...demo,stamp:(await quote(demo)).stamp});
+  const booked=(await call()).groups.at(-1).bookings[0];
+  await db.query("update room_bookings set booking_status='checked_in' where id=$1",[booked]);
+  const open=await call(),debt=open.lines.find(l=>l.booking===booked);
+  assert.equal(open.companies.at(-1).ageing.unbilled,2*debt.due);
+  await post("statement",{company:big,keys:[debt.parts[0].key],stamp:open.version});
+  const authorized=await call();
+  const checkout={kind:"checkout",id:id(),booking:booked,onAccount:true,method:"cash",amount:0,deferred:debt.due,reference:"",stamp:authorized.version};
+  await call({...checkout,amount:10},409);
+  await call(checkout);assert((await call(checkout)).replay);
+  const transferred=await call();
+  assert.equal(transferred.stays.find(s=>s.id===booked).status,"checked_out");
+  assert.equal(transferred.companies.at(-1).ageing.current,debt.due);
+  assert.equal((await db.query("select count(*)::int n from room_booking_payments where booking_id=$1",[booked])).rows[0].n,0);
+  const cash=async n=>post("receipt",{method:"cash",reference:"AR-"+n,lines:[{key:debt.parts[0].key,amount:n}],stamp:(await call()).version});
+  await cash(100);await cash(debt.due-100);
+  assert.equal((await call()).companies.at(-1).due,debt.due); // Second room remains unbilled.
+  const frozen=(await db.query("select snapshot_json from room_checkout_bill_snapshots where booking_id=$1",[booked])).rows[0].snapshot_json;
+  assert.equal(frozen.totals.paid,0);assert.equal(frozen.totals.balance,debt.due/100);
   current=other;
   assert.equal((await call()).groups.length,0);
   await transaction({},async client=>assert.equal((await client.query("select * from stay_folio_events")).rowCount,0));

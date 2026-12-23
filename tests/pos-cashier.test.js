@@ -64,6 +64,7 @@ test("isolated PostgreSQL 17 cashier workflows",{skip:!process.env.CASHIER_PG_PA
   `);
   await pool.query(fs.readFileSync(path.join(__dirname,"../supabase/migrations/20261221070952_cashier_day_close.sql"),"utf8"));
   await pool.query(fs.readFileSync(path.join(__dirname,"../supabase/migrations/20261221073422_pos_tender_corrections.sql"),"utf8"));
+  await pool.query(fs.readFileSync(path.join(__dirname,"../supabase/migrations/20261223064401_stay_folios.sql"),"utf8"));
   const a={keys:[randomUUID(),"71","fixture"],actor:"7",name:"Demo",owner:true,types:["food","rooms","combined"]};
   const b={...a,keys:[randomUUID(),"72","fixture-two"]};
   const cashier={...a,actor:"8",owner:false};

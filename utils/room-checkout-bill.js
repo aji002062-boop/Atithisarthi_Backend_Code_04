@@ -1201,6 +1201,7 @@ module.exports = {
   buildFinalCheckoutSnapshotCandidate,
   buildFormatRow,
   buildLiveBill,
+  loadBillSource,
   buildPayloadHash,
   getBillFormat,
   getCheckoutBill,

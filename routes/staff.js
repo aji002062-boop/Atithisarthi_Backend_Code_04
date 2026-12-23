@@ -2464,6 +2464,7 @@ function buildStaffRoomBusinessReport({ hotelSlug, period, data = {}, collection
 function buildStaffCombinedBusinessReport({ hotelSlug, period, foodReport, roomReport }) {
   const foodRevenue = Number(foodReport?.summary?.netRevenue ?? foodReport?.summary?.totalRevenue ?? 0);
   const roomRevenue = Number(roomReport?.summary?.netRoomRevenue || 0);
+  const serviceRevenue = roomReport?.payments?.services?.gross || 0;
   const roomServiceRevenue = Number(foodReport?.summary?.roomServiceRevenue || 0);
 
   return {
@@ -2472,7 +2473,7 @@ function buildStaffCombinedBusinessReport({ hotelSlug, period, foodReport, roomR
     hotelName: foodReport?.hotelName || roomReport?.hotelName || hotelSlug,
     period: foodReport?.period || roomReport?.period || period,
     basis: {
-      accountingRule: "Combined revenue = Food revenue (including Room Service once) + Room revenue.",
+      accountingRule: "Food including room service once, room revenue and earned hotel services less credits.",
       roomServiceTreatment: "Room Service stays in Food revenue and is not added to Room revenue or counted again from checkout receipts.",
       paymentRule: "Food and Room payment summaries remain separate; checkout allocations are settlement evidence, not extra revenue."
     },
@@ -2480,9 +2481,10 @@ function buildStaffCombinedBusinessReport({ hotelSlug, period, foodReport, roomR
       combinedRevenue: Math.round(100*calculateCombinedRevenue({
         foodNetRevenue: foodRevenue,
         roomNetRevenue: roomRevenue
-      }))/100,
+      })+serviceRevenue*100)/100,
       foodRevenue,
       roomRevenue,
+      serviceRevenue,
       roomServiceRevenue,
       foodOrders: Number(foodReport?.summary?.totalOrders || 0),
       roomBookings: Number(roomReport?.summary?.totalBookings || 0),

@@ -204,6 +204,8 @@ function mapTask6CheckoutFinalizerError(error = {}) {
   const code = String(error.code || "").trim().toUpperCase();
   const message = String(error.message || "").trim();
   const marker = message.toUpperCase();
+  if(code==="FOLIO_OPEN")return {ok:false,status:409,schemaReady:true,code:"folio_open",
+    message:"Return pending laundry and settle extras through Rooms → Groups & folios → Checkout."};
 
   if (SCHEMA_ERROR_CODES.has(code)) {
     return {

@@ -61,6 +61,9 @@ async function sources(db,ctx,type,date,start,end,methodsOnly=false) {
         and ${during("coalesce(reviewed_at,created_at)")} order by order_id,request_id`);
   }
   if (type!=="food") {
+    const folio=require("./folio-report");
+    rows("extras",folio.tenders);
+    rows("sales",folio.sales(during)+" order by at,id");
     rows("payments",`select id::text,booking_id::text,paid_at,amount,payment_method,payment_type
       from public.room_booking_payments where ${scope} and payment_status='paid' and ${during("paid_at")}
       order by room_booking_payments.id`);
@@ -127,6 +130,7 @@ function summarize(raw,start,end,date) {
   for (const p of raw.payments||[]) record(p.payment_type||"Room",p.booking_id,p.paid_at,method(p.payment_method),amount(p.amount));
   for (const p of raw.foodAtCheckout||[]) record("Room food",p.booking_id,p.paid_at,method(p.payment_method),amount(p.food_amount));
   for (const p of raw.roomRefunds||[]) record("Room refund",p.booking_id,p.created_at,method(p.payment_method),-amount(p.amount));
+  for (const e of raw.extras||[]) record(e.label+(Number(e.amount)<0?" correction":""),e.id,e.at,method(e.method),Number(e.amount),e.reference);
   const stay=raw.stays ? audit(raw.stays,raw.rooms,start,end,date) : null;
   if (stay) issues.push(...stay.issues);
   return {gross,refunds,total:plus(gross,-refunds),net,test,unpaid,unverified,offShift,entries,issues,shifts,stay};
@@ -202,7 +206,8 @@ async function reportCollections(db,ctx,period,type) {
   }
   const daily=[...days.values()].sort((a,b)=>a.date.localeCompare(b.date));
   for (const day of daily) for (const key of Object.keys(day)) if(key!=="date") day[key]/=100;
-  return {byMethod,daily,excludedTest:test/100,reviewCount:issues.length};
+  return {byMethod,daily,excludedTest:test/100,reviewCount:issues.length,
+    ...(type==="food"?{}:{services:require("./folio-report").serviceTotals(raw,dateOf)})};
 }
 async function foodMethods(db,ctx,period) {
   return (await reportCollections(db,ctx,period,"food")).byMethod;
@@ -231,7 +236,8 @@ async function day(db,ctx,input,write=false) {
   const start=getZonedDayStart(date,timezone),end=getZonedDayStart(addCalendarDays(date,1),timezone);
   const raw=await sources(db,ctx,type,date,start,end);
   const result=summarize(raw,start,end,date);
-  const digest=hash([timezone,type,date,raw.pos,raw.legacy,raw.refunds,raw.foodAtCheckout,raw.payments,raw.roomRefunds]);
+  const digest=hash([timezone,type,date,raw.pos,raw.legacy,raw.refunds,raw.foodAtCheckout,raw.payments,raw.roomRefunds,
+    ...(raw.extras?.length||raw.sales?.length?[raw.extras,raw.sales]:[])]);
   const nightDigest=hash([digest,nightEvents(raw.stays,start,end)]);
   const args=[...ctx.keys,date,type];
   const history=(await db.query(`select stage,revision,actor_name as "by",signed_at as at,

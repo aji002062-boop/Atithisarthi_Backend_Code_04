@@ -22,7 +22,7 @@ module.exports=async(app,base,group)=>{
     await p.goto(base);await click("Groups & folios");
     for(const width of [320,390,768,1366]){
       await p.setViewportSize({width,height:810});
-      for(const tab of ["Groups","Folios","Laundry & minibar","Companies","Banquets","Receipts"]){
+      for(const tab of ["Groups","Folios","Laundry & minibar","Companies","Banquets","Receipts","Billing"]){
         await click(tab);assert(await p.locator("#stayDesk").evaluate(e=>e.scrollWidth<=e.clientWidth+1),tab+" overflow "+width);
       }
     }
@@ -46,9 +46,14 @@ module.exports=async(app,base,group)=>{
     await fill("start",later+"T10:00");await fill("end",later+"T13:00");
     await fill("package","Breakfast");await fill("rate","200");await click("Save");await wait("Saved.");
     await click("Confirm");await wait("Saved.");await p.reload();await click("Groups & folios");
-    await wait("Browser QA");await click("Companies");await click("View");await wait("Company A");
+    await wait("Browser QA");await click("Companies");
+    await p.locator("#stayContent tbody tr").filter({hasText:"Company A"}).getByRole("button",{name:"View",exact:true}).click();
+    await wait("Company A");
+    await click("Billing");
+    await p.locator("#stayContent tbody tr").filter({hasText:"Guest"}).getByRole("button",{name:"View",exact:true}).last().click();
+    await wait("QA Test");
     await click("Banquets");assert.match(await p.locator("#stayContent").innerText(),/Function/);
     assert.deepEqual(errors,[]);
-    console.log("24 layouts + new group, split folio, minibar, banquet hold/confirm, reload, corporate document OK");
+    console.log("28 layouts + new group, split folio, minibar, banquet hold/confirm, reload, corporate document and invoice OK");
   }finally{await browser.close();}
 };
