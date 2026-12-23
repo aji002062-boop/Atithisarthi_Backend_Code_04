@@ -36,7 +36,7 @@ function blocksTable(order = {}) {
   const payment = String(order.payment_status || "unpaid").toLowerCase();
   const billing = String(order.billing_status || "not_billed").toLowerCase();
 
-  if (status === "cancelled" || kitchen === "cancelled") return false;
+  if (status === "legacy_closed" || status === "cancelled" || kitchen === "cancelled") return false;
   const serviceComplete = status === "completed" || kitchen === "served";
   const financiallyFinal = payment === "paid" && billing === "billed";
 

@@ -9,6 +9,7 @@ const {projectFeatures}=require("../saas/entitlements");
 const {supabase}=require("../utils/supabase");
 const {check,quote,collect,shifts,shiftAction,zone}=require("../utils/pos-cashier");
 const {adjust,receipt}=require("../utils/pos-adjustments");
+const legacy=require("../utils/pos-legacy");
 const {rateLimit}=require("express-rate-limit");
 const {day}=require("../utils/property-day-close");
 
@@ -64,6 +65,8 @@ function buildCashierRouter({auth=requireStaffAuth,transaction=withTenantTransac
   const attempts=rateLimit({windowMs:15*60000,limit:5,skipSuccessfulRequests:true,
     standardHeaders:true,legacyHeaders:false,keyGenerator:req=>"pos:"+req.authPrincipal?.principal_id,
     message:{success:false,message:"Too many failed approvals. Try again in 15 minutes."}});
+  router.get("/legacy-tables",auth,handle("adjust",async(db,c)=>({orders:await legacy.list(db,c)})));
+  router.post("/legacy-tables",auth,attempts,handle("adjust",(db,c,r)=>legacy.close(db,c,r.body)));
   router.post("/receipt/:id/correct",auth,attempts,handle("adjust",async(db,c,r)=>({
     receipt:await adjust(db,c,r.params.id,r.body),timezone:zone()
   })));

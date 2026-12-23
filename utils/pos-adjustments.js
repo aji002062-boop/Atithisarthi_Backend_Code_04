@@ -76,4 +76,4 @@ async function adjust(db,ctx,id,body) {
       JSON.stringify(old.parts),JSON.stringify(parts)]);
   return receipt(db,ctx,id);
 }
-module.exports={adjust,receipt};
+module.exports={adjust,receipt,ownerProof};

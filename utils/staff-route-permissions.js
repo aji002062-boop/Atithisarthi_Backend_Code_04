@@ -49,6 +49,8 @@ module.exports = Object.freeze([
   "POST /api/staff/operations/floor orders.manage",
   "GET /api/staff/operations/checks payments.manage",
   "POST /api/staff/operations/checks payments.manage",
+  "GET /api/staff/cashier/legacy-tables payments.manage",
+  "POST /api/staff/cashier/legacy-tables payments.manage",
   "GET /api/staff/cashier/receipt/:id payments.manage",
   "POST /api/staff/cashier/receipt/:id/correct payments.manage",
   "GET /api/staff/cashier/shifts payments.manage",

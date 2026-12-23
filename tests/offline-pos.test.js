@@ -142,4 +142,69 @@ test("Offline POS uses atomic creation, kitchen guards, cashier and bill finaliz
   assert.ok((await post({request:id(),table:"D2",tableId:null,lines:[pairLine],total:1995})).paid);
   await db.query("update menu_items set is_available=false where item_id='pair'");
   if(process.env.OFFLINE_BROWSER==="1")await require("../../frontend/scripts/offline-pos-browser.cjs")({catalogue,post,ctx,db});
+  await t.test("Owner legacy release is tenant scoped, atomic, audited and does not recollect or rebill",async()=>{
+    const legacy=require("../utils/pos-legacy");
+    for(const role of ["app_tenant_runtime","anon","authenticated","service_role"]) {
+      if(!(await db.query("select 1 from pg_roles where rolname=$1",[role])).rowCount) await db.query("create role "+role);
+    }
+    await db.query(`create table order_rounds(${cols},order_id text);
+      create table qr_order_submissions(${cols},order_id text);
+      alter table hotel_staff_access add column is_active boolean default true,add column pin_hash text;
+      grant select,update on all tables in schema public to app_tenant_runtime;`);
+    await db.query(read("../supabase/migrations/20261223114819_pos_legacy_closures.sql"));
+    const pin="517280";
+    await db.query("update hotel_staff_access set pin_hash=$1",[await require("bcryptjs").hash(pin,4)]);
+    for(const [num,code,state,kitchen] of [[201,"T01","completed","served"],[202,"T02","confirmed","accepted"]]) {
+      await db.query("insert into restaurant_tables values($1,$2,$3,$4,$5,true,'active')",[...ctx.keys,num,code]);
+      await db.query(`insert into orders(id,tenant_id,property_id,hotel_slug,order_type,order_source,table_number,
+        restaurant_table_id,created_at,status,kitchen_status,payment_status,paid_at,payment_method,billing_status,items,totals)
+        select $4,$1,$2,$3,'dine-in','staff',$5,$4,now()-interval '60 days',$6,$7,'paid',now()-interval '45 days',
+        'COD','not_billed',items,totals from orders where billing_status='billed' limit 1`,[...ctx.keys,num,code,state,kitchen]);
+    }
+    const asRuntime=async fn=>{
+      const client=await db.connect();
+      try {
+        await client.query("begin");
+        await client.query("set local role app_tenant_runtime");
+        await client.query("select set_config('app.tenant_id',$1,true),set_config('app.property_id',$2,true)",ctx.keys.slice(0,2));
+        const result=await fn(client);
+        await client.query("commit");return result;
+      } catch(err){await client.query("rollback");throw err;} finally {client.release();}
+    };
+    const list=await asRuntime(client=>legacy.list(client,ctx));
+    assert.deepEqual(list.map(r=>r.table),["T01","T02"]);
+    assert.deepEqual(await legacy.list(db,{...ctx,keys:[id(),"2","other"]}),[]);
+    const args={currentPin:pin,requestId:id(),items:list.map(({id,stamp})=>({id,stamp})),reason:"Release historical paid orders"};
+    const close=(extra={},actor=ctx)=>asRuntime(client=>legacy.close(client,actor,{...args,...extra}));
+    await assert.rejects(close({},{...ctx,owner:false}),/Only the owner/);
+    await assert.rejects(close({currentPin:"111122"}),/PIN/);
+    await assert.rejects(close({items:[args.items[0],args.items[0]]}),/required fields/);
+    await assert.rejects(close({items:[args.items[0],{id:"202",stamp:"0".repeat(64)}]}),/changed/);
+    await assert.rejects(db.query("update orders set status='legacy_closed' where id=201"),/LEGACY_CLOSURE_DENIED/);
+    await db.query("insert into order_rounds values($1,$2,$3,'202')",ctx.keys);
+    await assert.rejects(close(),/eligible/);
+    await db.query("delete from order_rounds");
+    const evidence=async()=>(await db.query("select to_jsonb(o)-'order_version'-'status' as data from orders o where id in (201,202) order by id")).rows;
+    const active=async()=>(await db.query("select get_staff_active_table_order('test-inn',table_code)->>'id' as root from restaurant_tables where id in(201,202) order by id")).rows.map(r=>r.root);
+    const original=await evidence(),before=await counts();
+    await db.query("alter table pos_legacy_closures add constraint fail_second check(order_id<>202)");
+    await assert.rejects(close(),/fail_second/);
+    assert.deepEqual(await active(),["201","202"]);
+    assert.equal((await db.query("select * from pos_legacy_closures")).rowCount,0);
+    await db.query("alter table pos_legacy_closures drop constraint fail_second");
+    const results=await Promise.all([close(),close()]);
+    assert.deepEqual(results.map(r=>r.replay).sort(),[false,true]);
+    await assert.rejects(close({reason:"Change request payload"}),/already used/);
+    await assert.rejects(close({requestId:id()}),/eligible/);
+    assert.deepEqual(await active(),[null,null]);
+    assert.deepEqual(await evidence(),original);
+    assert.deepEqual(await counts(),before);
+    assert.equal((await db.query("select * from pos_legacy_closures")).rowCount,2);
+    await assert.rejects(db.query("update orders set status='confirmed' where id=202"),/LEGACY_CLOSURE_LOCKED/);
+    const hidden=await asRuntime(async client=>{
+      await client.query("select set_config('app.tenant_id',$1,true)",[id()]);
+      return client.query("select * from pos_legacy_closures");
+    });
+    assert.equal(hidden.rowCount,0);
+  });
 });

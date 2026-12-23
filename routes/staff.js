@@ -2649,6 +2649,9 @@ function buildStaffOrderResponse(
       chargeToRoom: !!order.room_service_charge_to_room
     },
     status: receiptStatus(order) || "new",
+    legacyBillingReview: order.financial_snapshot_version === null && order.order_type === "dine-in" &&
+      order.order_source === "staff" && order.payment_status === "paid" && order.billing_status === "not_billed" &&
+      !order.bill_number && !!order.paid_at && order.status !== "legacy_closed",
     kitchenStatus: order.kitchen_status || "",
     effectiveKitchenStatus: getEffectiveKitchenStatus(order),
     version: Math.max(1, Number(order.order_version || order.version || 1)),
@@ -2786,6 +2789,7 @@ function buildStaffKdsOrderResponse(
 }
 
 function buildStaffKdsRoundTickets(order = {}, staffById = new Map(), options = {}) {
+  if (order.status === "legacy_closed") return [];
   if (gatewayControlsOrder(order)) return [];
   const baseOrder = buildStaffKdsOrderResponse(order, staffById, options);
   const rounds = Array.isArray(order._orderRounds) ? order._orderRounds : [];
@@ -5392,18 +5396,30 @@ router.patch("/orders/:id/status", requireStaffAuth, requireStaffFoodModule, asy
       }[status]
     };
 
+    const expected = req.body?.expectedVersion;
+    if (expected !== undefined) {
+      if (!Number.isSafeInteger(expected) || expected < 1) {
+        return res.status(400).json({ success: false, message: "Invalid order version." });
+      }
+      lifecycleUpdate.order_version = expected + 1;
+    }
     const databaseClient = await getStaffTenantMutationClient(req, supabase);
-    const { data, error } = await databaseClient
+    let mutation = databaseClient
       .from("orders")
       .update(lifecycleUpdate)
       .neq("status", "payment_pending").neq("status", "payment_failed")
+      .neq("status", "legacy_closed")
       .eq("id", orderId)
-      .eq("hotel_slug", hotelSlug)
-      .select()
-      .maybeSingle();
+      .eq("hotel_slug", hotelSlug);
+    if (expected !== undefined) mutation = mutation.eq("order_version", expected);
+    const { data, error } = await mutation.select().maybeSingle();
 
     if (error) throw error;
 
+    if (!data && expected !== undefined) {
+      return res.status(409).json({ success: false, code: "ORDER_VERSION_CONFLICT",
+        message: "The order changed or is no longer active. Review the latest details." });
+    }
     if (!data) {
       return res.status(404).json({
         success: false,
