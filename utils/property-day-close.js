@@ -86,14 +86,15 @@ async function sources(db,ctx,type,date,start,end,methodsOnly=false) {
 
 function summarize(raw,start,end,date) {
   const net=buckets(), entries=[], issues=[], shifts=[];
-  let gross=0,refunds=0,test=0,offShift=0,unpaid=0,unverified=0;
-  function record(source,id,at,key,value,reference="",shift=null) {
+  let gross=0,refunds=0,corrections=0,test=0,offShift=0,unpaid=0,unverified=0;
+  function record(source,id,at,key,value,reference="",shift=null,correction=false) {
     check(Object.hasOwn(net,key) && Number.isSafeInteger(value),"Unexpected payment data. Review the source.");
     if (key==="other") issues.push(source+" #"+id+" · verify payment method");
     net[key]=plus(net[key],value);
     if (value>=0) gross=plus(gross,value);
+    else if (correction) corrections=plus(corrections,-value);
     else refunds=plus(refunds,-value);
-    entries.push({source,id,at,key,value,reference,shift});
+    entries.push({source,id,at,key,value,reference,shift,...(correction?{correction:true}:{})});
   }
   for (const row of raw.pos||[]) for (const p of row.parts) {
     if (!row.shift_id) offShift=plus(offShift,p.amount);
@@ -130,10 +131,14 @@ function summarize(raw,start,end,date) {
   for (const p of raw.payments||[]) record(p.payment_type||"Room",p.booking_id,p.paid_at,method(p.payment_method),amount(p.amount));
   for (const p of raw.foodAtCheckout||[]) record("Room food",p.booking_id,p.paid_at,method(p.payment_method),amount(p.food_amount));
   for (const p of raw.roomRefunds||[]) record("Room refund",p.booking_id,p.created_at,method(p.payment_method),-amount(p.amount));
-  for (const e of raw.extras||[]) record(e.label+(Number(e.amount)<0?" correction":""),e.id,e.at,method(e.method),Number(e.amount),e.reference);
+  for (const e of raw.extras||[]) {
+    // Service reversals correct an entry in the books. No money was refunded.
+    const value=Number(e.amount);
+    record(e.label+(value<0?" correction":""),e.id,e.at,method(e.method),value,e.reference,null,value<0);
+  }
   const stay=raw.stays ? audit(raw.stays,raw.rooms,start,end,date) : null;
   if (stay) issues.push(...stay.issues);
-  return {gross,refunds,total:plus(gross,-refunds),net,test,unpaid,unverified,offShift,entries,issues,shifts,stay};
+  return {gross,refunds,corrections,total:plus(plus(gross,-refunds),-corrections),net,test,unpaid,unverified,offShift,entries,issues,shifts,stay};
 }
 
 function audit(rows,rooms,start,end,date) {
@@ -195,12 +200,13 @@ async function reportCollections(db,ctx,period,type) {
   }));
   const dateOf = require("./business-registers").dayKey(period.timeZone || zone());
   const days = new Map();
-  for (const {at,value,key} of entries) {
+  for (const {at,value,key,correction} of entries) {
     const date = dateOf(at);
     const line = days.get(date) || {date,receipts:0,refunds:0,total:0,...buckets()};
     line[key] = plus(line[key],value);
     line.total = plus(line.total,value);
-    if (value<0) line.refunds=plus(line.refunds,-value);
+    if (correction) line.corrections=plus(line.corrections||0,-value);
+    else if (value<0) line.refunds=plus(line.refunds,-value);
     else line.receipts=plus(line.receipts,value);
     days.set(date,line);
   }

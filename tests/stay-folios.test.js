@@ -196,6 +196,8 @@ test("PG17 group booking, folios, corporate, minibar, laundry, banquet, permissi
     assert.equal(report.view.pnl.services,5089500);
     const r=await require("../utils/property-day-close").reportCollections(client,{keys},{range:"today"},"rooms");
     assert.equal(r.services.received,200);assert.equal(r.services.net,50895);
+    assert.equal(r.daily.reduce((s,d)=>s+(d.corrections||0),0),10.5);
+    assert.equal(r.daily.reduce((s,d)=>s+d.refunds,0),0);
   });
   const big=(await post("company",{...corp,name:"Company Credit",limit:500000})).id;
   // Restore the fixture's tax-free room catalogue after the service GST test.
