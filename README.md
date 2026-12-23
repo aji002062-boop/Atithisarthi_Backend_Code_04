@@ -1,5 +1,15 @@
 # ServeHotels backend
 
+## Owner bulk menu tools
+
+Use **Menu & gallery → Menu items** with the existing owner grant and enough menu slots. Combos retain their own editor.
+
+1. Under **Import menu**, download the template. Enter one dish per row with a unique Item Code (e.g. M001), Category, Name and Price in rupees. Type, Description and Available (Yes or No) are optional. Use one Excel worksheet or UTF-8 CSV with plain values. Review up to 500 rows per batch, with a 5 MB file and 950 KB submission limit. Duplicate codes or duplicate dish names within one category stop the import. New categories need their own permission and start staff-only. Existing categories keep their visibility. Set Available to No when staging dishes in published categories.
+2. **Match photos** accepts JPEG, PNG or WebP files up to 5 MB each, individually or in a ZIP. Use M001.jpg or a unique dish name such as paneer-tikka.webp. Review each match and any existing images before replacing them. Unmatched files are skipped. Batches of five commit separately. If interrupted, reload to see saved photos before resuming.
+3. **Export** saves all single dishes with their codes. **Update prices** supports percentage or rupee changes, a fixed price and edited Excel or CSV prices by code. Preview and confirm. Use **History & undo → Review** to restore a price batch. A subsequent edit to any affected dish blocks the whole undo. Other operations such as imports and photo changes have no batch undo. Past bills remain unchanged.
+
+Apply migration 20261223092515 before the server release. It adds a nullable item code and an append-only, tenant-scoped batch history. Roll back the UI first and then the routes if necessary. Keep codes and history intact. Never restore a previous menu over subsequent edits. To test locally, run the menu-bulk.test.js suite on the disposable localhost PostgreSQL fixture used for cashier testing with MENU_BROWSER=1 and Playwright. It uses an isolated storage stub after real WebP conversion.
+
 ## Service billing, collections and company checkout
 
 Apply migration 20261223073130 before deploying these routes. It extends the existing journal and adds uniqueness and date indexes. Keep its RLS policy, history and constraints if rolling back. Pause new folio transactions during rollback and do not run older reporting code against new entries for a financial close.

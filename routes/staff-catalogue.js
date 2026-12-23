@@ -65,7 +65,7 @@ async function list(client,keys,kind,query){
   const projection=kind==="categories"?
     'category_key as key,name,description,display_order as position,is_active as active,staff_enabled as staff,website_enabled as website,qr_enabled as qr,default_image_url as image,image_alt_text as alt':
     kind==="gallery"?'image_url as image,alt,layout_variant as layout,sort_order as position,is_active as active':
-    'item_id as key,category,name,description,price::float8,image,alt,badge,tag,is_available as active,sort_order as position';
+    'item_id as key,catalogue_code as "importCode",category,name,description,price::float8,image,alt,badge,tag,is_available as active,sort_order as position';
   const {rows}=await client.query(`select ${commonSelect},${projection},count(*) over()::int as matches
     from ${queries[kind]} where ${scope} and ${filters[kind]} and
     strpos(lower(coalesce(${kind==="gallery"?"alt":"name"},'')),lower($4))>0
@@ -165,7 +165,7 @@ async function mutate(client,keys,kind,id,input,method,access,storagePath){
   return written.rows[0];
 }
 
-async function upload(file,ctx,slug,kind){
+async function photoBytes(file,kind){
   const sharp=require("sharp");
   let bytes;
   try{
@@ -174,6 +174,10 @@ async function upload(file,ctx,slug,kind){
     if(!["jpeg","png","webp"].includes(meta.format))throw new Error();
     bytes=await image.rotate().resize({width:kind==="logo"?512:kind==="banner"?1920:kind==="gallery"?1800:1100,height:kind==="logo"?512:undefined,fit:"inside",withoutEnlargement:true}).webp({quality:84}).toBuffer();
   }catch{fail(400,"Choose a valid JPEG, PNG or WebP photo up to 5 MB and 32 megapixels.");}
+  return bytes;
+}
+async function upload(file,ctx,slug,kind){
+  const bytes=await photoBytes(file,kind);
   const path=buildPropertyStoragePath({...ctx,propertySlug:slug},["logo","banner","gallery"].includes(kind)?kind:"menu",randomUUID()+".webp");
   const bucket=require("../utils/supabase").supabase.storage.from("hotel-assets");
   const result=await bucket.upload(path,bytes,{contentType:"image/webp",cacheControl:"31536000",upsert:false});
@@ -181,7 +185,7 @@ async function upload(file,ctx,slug,kind){
   return {path,url:bucket.getPublicUrl(path).data.publicUrl,undo:()=>bucket.remove([path])};
 }
 
-function buildCatalogueRouter({auth=requireStaffAuth,transaction=withTenantTransaction}={}){
+function buildCatalogueRouter({auth=requireStaffAuth,transaction=withTenantTransaction,storePhoto=upload}={}){
   const router=express.Router();
   router.use(auth,(req,res,next)=>{
     res.set("Cache-Control","private, no-store");
@@ -244,6 +248,7 @@ function buildCatalogueRouter({auth=requireStaffAuth,transaction=withTenantTrans
       return deny(503,"Catalogue unavailable. Refresh the list before retrying.");
     }
   }
+  require("./menu-bulk").mount(router,{transaction,resources,checkRules,parse,mutate,upload:storePhoto});
   router.get("/",handle);
   router.get("/:kind",handle);
   router.post("/:kind",read,handle);
@@ -251,4 +256,4 @@ function buildCatalogueRouter({auth=requireStaffAuth,transaction=withTenantTrans
   router.delete("/:kind/:id",handle);
   return router;
 }
-module.exports={upload,buildCatalogueRouter,checkRules,parse,mutate,list};
+module.exports={photoBytes,upload,buildCatalogueRouter,checkRules,parse,mutate,list};
