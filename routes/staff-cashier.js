@@ -73,4 +73,4 @@ function buildCashierRouter({auth=requireStaffAuth,transaction=withTenantTransac
   router.post("/day",auth,handle("reports",(db,c,r)=>day(db,c,r.body,true)));
   return router;
 }
-module.exports={buildCashierRouter,saveCollection};
+module.exports={buildCashierRouter,saveCollection,context,failure};

@@ -1,5 +1,19 @@
 # ServeHotels backend
 
+## Table service, inventory and accounts
+
+Open **Orders → Move / merge** with the take-order right. Select an unpaid staff table and a free or occupied destination. A merge keeps the source tickets as add-ons. QR-linked, billed, settled or partially closed groups stay locked. The operation records the original ticket IDs, tables and actor.
+
+Under **Orders → Split by item**, a cashier chooses a ticket or family and assigns quantities to guests. Print the individual guest checks or review payment methods before going to the regular cashier screen. Only the normal full-balance confirmation records a receipt. The original tax invoice remains authoritative. Saved checks are historical allocations and do not prove payment.
+
+Owners use **Reports → Stock & accounts** with the relevant reporting module. Add ingredients with opening quantities and cost per unit. Add suppliers, purchases and any returns. Record supplier settlements separately. Save one recipe per menu code in the same units, including all ingredients for a combo. Quantities allow three decimals. New tickets consume the active recipe at the moving average cost. Current ticket quantities drive usage. Cancellation releases stock. Record discarded goods as wastage. Low levels and shortages are highlighted on opening or refreshing Stock. Counts reconcile the physical balance.
+
+Khata is a reference ledger for credits and recoveries. It does not change POS payment status. Petty cash is independent of the cashier drawer. Deposits, purchase invoices, supplier payments and debt recoveries are not expenses. Expense and settlement mistakes can be reversed in History. Use unique references, even after reversal. No funds are moved by the journal.
+
+Operating P&L is an estimate for the selected business dates. It recognises food at first billing or payment and rooms at checkout, with the existing overpayment rule, recorded taxes, food refunds on processing, recipe costs, stock variances, wastage and posted expenses. Review missing recipes and costs before relying on the result. No stock or cost history is invented for earlier orders. Balances are current. Movement totals and CSV activity use the date filter.
+
+Apply the property_operations and property_operations_scope migrations in order. Both are additive. To roll back the UI and API, revert their application commits and keep the protected journal and its indexes for recovery. Restore the matching releases to resume. Do not delete journal entries or rerun opening balances. Run tests/property-operations.test.js with CASHIER_PG_PASSWORD only on a throwaway PostgreSQL cluster on loopback port 57419. OPS_BROWSER=1 also exercises the frontend checkout and ledger with headless Chrome and playwright-core.
+
 ## Reconciling report differences
 
 Room reports allocate amounts to stay nights in paise. The first nights receive any remainder. A refund first offsets receipts above the booking value. Only the remainder reduces stay revenue. Collections show all posted receipts and completed refunds on their transaction dates, including returns on cancelled bookings.

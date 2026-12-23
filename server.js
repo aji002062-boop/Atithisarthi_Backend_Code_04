@@ -556,6 +556,7 @@ app.use("/api/staff/catalogue", require("./routes/staff-catalogue").buildCatalog
 app.use("/api/staff/promotions", require("./routes/staff-promotions").buildPromotionRouter());
 app.use("/api/staff/team", require("./routes/staff-team").buildTeamRouter());
 app.use("/api/staff/cashier", require("./routes/staff-cashier").buildCashierRouter());
+app.use("/api/staff/operations", require("./routes/staff-operations").buildOperationsRouter());
 app.use("/api/staff/notifications", staffNotificationsRoute);
 app.use("/api/staff/room-booking", staffRoomBookingRoute);
 app.use("/api/staff/room-management", staffRoomManagementRoute);

@@ -95,6 +95,7 @@ function requirements(req, permission) {
   if (/^\/api\/staff\/(?:room-management|room-booking)\//.test(path) && permission.startsWith("settings.")) return ["pms"];
   if (/^\/api\/staff\/qr-orders(?:\/|$)/.test(path) || permission.startsWith("qr.")) return ["qr_ordering", "pos"];
   if (permission === "reports.read") {
+    if (path === "/api/staff/operations/books") return ["reporting"];
     if (path.endsWith("/cashier/day")) {
       const type = req.method === "GET" ? req.query?.type : req.body?.type;
       return type === "combined" ? ["reporting","pms","pos"] : ["reporting",type === "rooms" ? "pms" : "pos"];
