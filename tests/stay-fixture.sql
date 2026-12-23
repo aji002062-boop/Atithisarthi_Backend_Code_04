@@ -23,6 +23,12 @@ create table room_rate_plans(tenant_id uuid,property_id bigint,hotel_slug text,i
 create table room_booking_payments(id bigint generated always as identity,hotel_slug text,booking_id bigint,amount numeric,
   payment_method text,payment_status text,transaction_id text,notes text,paid_at timestamptz,idempotency_key text,payment_type text,
   payment_group_id text,receipt_reference text,currency text,received_by text,received_role text,provider_reference text,updated_at timestamptz);
+create unique index uq_room_booking_payment_provider_reference on room_booking_payments(hotel_slug,payment_method,provider_reference)
+  where provider_reference is not null and length(trim(provider_reference))>0;
+create unique index uq_room_booking_payment_receipt_scope on room_booking_payments(hotel_slug,receipt_reference)
+  where receipt_reference is not null;
+create unique index uq_room_booking_payments_scope_idempotency on room_booking_payments(hotel_slug,idempotency_key)
+  where idempotency_key is not null;
 create table room_booking_refunds(booking_id bigint,hotel_slug text,amount numeric,status text);
 create table room_operation_audit(hotel_slug text,actor_id text,actor_role text,action text,target_type text,target_id text,new_value jsonb);
 grant select,update,insert on all tables in schema public to app_tenant_runtime;

@@ -134,6 +134,22 @@ test("PG17 group booking, folios, corporate, minibar, laundry, banquet, permissi
   assert.equal((await call(null,200,"/attention/"+b)).amount,5000);
   assert.equal(Number(after.stays[0].balance),1700);
   await post("receipt",payment,409);await post("cancel",{service:shirt,reason:"Test"},409);
+  const second=after.lines.find(x=>x.kind==="Room"&&x.booking!==b);
+  const multi={kind:"receipt",id:id(),reference:"TEST-GROUP",method:"cash",stamp:after.version,
+    lines:[{key:l.id+".1",amount:10000},{key:second.id+".0",amount:12001},{key:shirt+".0",amount:5000}]};
+  await call(multi);
+  assert.equal((await call(multi)).replay,true);
+  const applied=await call();
+  assert.equal(applied.receipts.at(-1).total,27001);
+  assert.equal(Number(applied.stays[0].balance),1600);
+  assert.equal(Number(applied.stays[1].balance),Number(after.stays[1].balance)-120.01);
+  assert.equal((await call(null,200,"/attention/"+b)).amount,0);
+  const payments=(await db.query("select * from room_booking_payments where notes=$1",["Folio receipt · TEST-GROUP"])).rows;
+  assert.equal(payments.length,2);
+  assert.equal(new Set(payments.map(x=>x.receipt_reference)).size,2);
+  assert.deepEqual(payments.map(x=>x.provider_reference).filter(Boolean),["TEST-GROUP"]);
+  await post("receipt",{reference:"TEST-GROUP",method:"cash",stamp:applied.version,lines:multi.lines.slice(0,2)},409);
+  assert.equal((await call()).version,applied.version);
   const venue=(await post("venue",{name:"Main hall",capacity:300})).id;
   const hall={venue,customer:"Guest",name:"Wedding",contact:"Phone",start:future(10),end:future(11),people:100,
     rate:50000,fixed:100000,tax:20000,package:"Dinner",group:request.id};

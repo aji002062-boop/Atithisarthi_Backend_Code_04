@@ -199,11 +199,16 @@ async function receive(db,c,m,d,id) {
   check(!m.receipts.some(r=>canonical(r.reference)===canonical(d.reference)),"Receipt reference already recorded.");
   const policy=(await db.query(`select allowed_payment_methods from public.hotel_room_advance_policies where ${scope}`,c.keys)).rows[0];
   check(!policy||policy.allowed_payment_methods.includes(d.method),"Method unavailable for this hotel.");
+  // One collection has one external reference, unique per property and method.
+  // Attach it once. Every room keeps the shared folio reference in its notes
+  // and its own RPC-issued receipt number and booking-specific replay key.
+  let transactionRef=d.reference;
   for(const [booking,amount] of bookings){
     const b=pick(m.stays,booking);
     check(["confirmed","checked_in"].includes(b.status),"Only confirmed or in-house rooms can take payments.");
     const result=await db.query(`select public.record_room_booking_payment($1,$2,$3,$4,$5,$6,$7,$8,$9) as receipt`,
-      [c.keys[2],booking,(amount/100).toFixed(2),d.method,d.reference,"Folio receipt", "folio:"+id+":"+booking,c.actor,"owner"]);
+      [c.keys[2],booking,(amount/100).toFixed(2),d.method,transactionRef,"Folio receipt · "+d.reference,"folio:"+id+":"+booking,c.actor,"owner"]);
+    transactionRef=null;
     check(result.rows[0]?.receipt?.payment,"No room receipt returned. Nothing saved.");
     const after=(await db.query(`select balance_amount from public.room_bookings where ${scope} and id=$4`,[...c.keys,booking])).rows[0];
     check(after&&cents(after.balance_amount)===cents(b.balance)-amount,
