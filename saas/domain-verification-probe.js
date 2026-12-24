@@ -10,7 +10,9 @@ const { createHash, timingSafeEqual } = require("node:crypto");
 
 const PREFIX = "TASK8_DOMAIN_PROBE_";
 const DEADLINE_MS = 12000;
-const BODY_LIMIT = 32768;
+// The release inventory grows with each deployed asset. Keep the reference
+// response and every pinned IPv4/IPv6 response under the same byte budget.
+const MANIFEST_BYTE_LIMIT = 128 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DIGEST = /^[a-f0-9]{64}$/;
 const JOB_KEYS = ["domainId", "tenantId", "propertyId", "hostname", "challengeDigest", "revision", "expiresAt"];
@@ -204,7 +206,7 @@ function makeProbe({ enabled = false, expectedIngress, expectedManifestSha256,
             const encoding = res.headers?.["content-encoding"];
             requireValue(encoding === undefined || encoding === "identity", "HTTP_ENCODING_INVALID");
             const length = res.headers?.["content-length"];
-            requireValue(length === undefined || (typeof length === "string" && /^(0|[1-9][0-9]*)$/.test(length) && Number(length) <= BODY_LIMIT), "BODY_LIMIT");
+            requireValue(length === undefined || (typeof length === "string" && /^(0|[1-9][0-9]*)$/.test(length) && Number(length) <= MANIFEST_BYTE_LIMIT), "BODY_LIMIT");
           } catch (error) { finish(error); res.destroy(); return; }
           res.on("data", chunk => {
             if (settled) return;
@@ -212,7 +214,7 @@ function makeProbe({ enabled = false, expectedIngress, expectedManifestSha256,
               active();
               const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
               bytes += data.length;
-              requireValue(bytes <= BODY_LIMIT, "BODY_LIMIT");
+              requireValue(bytes <= MANIFEST_BYTE_LIMIT, "BODY_LIMIT");
               hash.update(data);
             } catch (error) { finish(error); res.destroy(); }
           });
@@ -327,4 +329,4 @@ function makeProbe({ enabled = false, expectedIngress, expectedManifestSha256,
   });
 }
 
-module.exports = { createDomainVerificationProbe, createPlatformProbe, isPublicAddress, strictHostname };
+module.exports = { createDomainVerificationProbe, createPlatformProbe, isPublicAddress, strictHostname, MANIFEST_BYTE_LIMIT };

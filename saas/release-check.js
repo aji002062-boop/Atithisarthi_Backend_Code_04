@@ -1,6 +1,6 @@
 "use strict";
 const {createHash}=require("node:crypto");
-const {createDomainVerificationProbe,strictHostname}=require("./domain-verification-probe");
+const {createDomainVerificationProbe,strictHostname,MANIFEST_BYTE_LIMIT}=require("./domain-verification-probe");
 const {isGuestHostname}=require("./site-origin");
 const ingress="www.servehotels.xyz";
 
@@ -15,7 +15,7 @@ async function manifestHash() {
   let size=0;
   for await(const chunk of response.body) {
     size+=chunk.length;
-    if(size>32768) throw Error("Manifest size exceeded");
+    if(size>MANIFEST_BYTE_LIMIT) throw Error("Manifest size exceeded");
     chunks.push(chunk);
   }
   const bytes=Buffer.concat(chunks);

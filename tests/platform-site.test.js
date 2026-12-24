@@ -26,7 +26,7 @@ async function network(change={}) {
   const job=change.job||{...scope,hostname:change.host||scope.hostname,domainId:randomUUID(),challengeDigest:sha("proof"),expiresAt:fresh()};
   const contacts=[];
   const probe=(change.custom?createDomainVerificationProbe:createPlatformProbe)({
-    enabled:true,expectedIngress:"www.servehotels.xyz",expectedManifestSha256:sha("manifest"),authorizeJob:()=>true,
+    enabled:true,expectedIngress:"www.servehotels.xyz",expectedManifestSha256:sha(change.body||"manifest"),authorizeJob:()=>true,
     resolverFactory:()=>({resolveTxt:async()=>[],resolveNs:async()=>change.ns||[],resolveCname:async()=>change.alias||[],
       resolve4:async name=>[{address:name===scope.hostname&&change.ip||address,ttl:10}],
       resolve6:async()=>[{address:v6,ttl:10}],cancel(){}}),
@@ -42,8 +42,9 @@ async function network(change={}) {
       r.destroy=()=>{};
       r.end=()=>{
         r.emit("socket",socket);socket.emit("secureConnect");
-        const res=Object.assign(new EventEmitter(),{socket,statusCode:200,headers:{},complete:true,destroy(){}});
-        done(res);res.emit("data",change.badIPv6&&opts.hostname===v6?"stale":"manifest");res.emit("end");
+        const res=Object.assign(new EventEmitter(),{socket,statusCode:200,headers:change.headers||{},complete:true,destroy(){}});
+        const data=change.badIPv6&&opts.hostname===v6?"stale":change.body||"manifest";
+        done(res);res.emit("data",data.slice(0,32768));res.emit("data",data.slice(32768));res.emit("end");
       };
       return r;
     }});
@@ -58,6 +59,28 @@ test("platform requires both ingress families, wildcard and apex SAN, and identi
     {ip:"127.0.0.1"},{ip:"1.1.1.1"},{alias:["www.servehotels.xyz"]},{ns:["other.example.org"]},
     {san:"DNS:orchard.servehotels.xyz"},{san:"DNS:*.servehotels.xyz"},{badIPv6:true},{custom:true}])
     assert(!(await network(c)).obs.ownershipVerified,JSON.stringify(c));
+});
+test("a full website inventory fits both manifest checks and retains strict size and digest checks",async t=>{
+  const {manifestHash}=require("../saas/release-check");
+  const {MANIFEST_BYTE_LIMIT:limit}=require("../saas/domain-verification-probe");
+  assert.equal(limit,131072);
+  const json=JSON.stringify({schema:"TASK7_FRONTEND_RELEASE_MANIFEST_V1",artifactSha256:sha("release"),
+    files:Array.from({length:150},(_,i)=>({path:"js/"+i+".js",sha256:sha(String(i))}))});
+  let body;
+  t.mock.method(global,"fetch",async()=>new Response(body));
+  for(const size of [45739,limit]){
+    body=json.padEnd(size);
+    assert.equal(await manifestHash(),sha(body));
+    assert((await network({body,headers:{"content-length":String(size)}})).obs.frontendBuildVerified);
+    assert(!(await network({body,badIPv6:true})).obs.frontendBuildVerified);
+  }
+  body=json.padEnd(limit+1);
+  await assert.rejects(manifestHash(),/size exceeded/);
+  for(const cfg of [{body},{headers:{"content-length":String(limit+1)}}]){
+    const {obs}=await network(cfg);
+    assert.equal(obs.frontendBuildVerified,false);
+    assert.match(obs.reasonCode,/BODY_LIMIT/);
+  }
 });
 function fixture() {
   let record,prior,probes=0;
