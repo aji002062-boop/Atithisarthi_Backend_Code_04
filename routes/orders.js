@@ -158,7 +158,9 @@ function getOrderContextColumns(orderContext) {
   const normalizedOrderContext = getNormalizedOrderContext(orderContext);
 
   if (!normalizedOrderContext) {
-    return {};
+    // The regular website checkout sends no table context. Persist its channel
+    // for guest queries and kitchen progress without changing the retry key.
+    return { order_type: "standard", order_source: "website" };
   }
 
   return {

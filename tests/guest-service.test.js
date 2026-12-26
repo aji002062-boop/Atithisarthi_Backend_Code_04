@@ -10,6 +10,29 @@ const {buildReadOnlyTrackingAssistantReply}=require("../utils/tracking-assistant
 const input=service=>({requestId:randomUUID(),service,note:"Question"});
 const qr={table_active:true,status:"confirmed",stage:"served",payment_status:"unpaid",billing_status:"not_billed"};
 const web={status:"confirmed",kitchen_status:"preparing",recent:true,order_source:"website"};
+test("a menu COD checkout without table metadata enables web tracking and leaves verified QR orders separate",()=>{
+  const {buildQrContextToken,resolveVerifiedQrOrderContext}=require("../utils/qr-context");
+  const source=require("node:fs").readFileSync(require.resolve("../routes/orders"),"utf8");
+  const ctx={};
+  require("node:vm").runInNewContext(
+    source.slice(source.indexOf("function normalizeOptionalText("),source.indexOf("function cleanPhone("))+
+    source.slice(source.indexOf("function getNormalizedOrderContext("),source.indexOf("function hasDineInTableContext(")),ctx);
+  const hotelSlug="qa-menu";
+  const direct=resolveVerifiedQrOrderContext({hotelSlug,strictRequired:true});
+  assert.equal(direct.ok,true);
+  const cols=ctx.getOrderContextColumns(direct.orderContext);
+  assert.equal(cols.order_source,"website");
+  assert.equal(cols.order_type,"standard");
+  assert(!cols.table_number);
+  assert(services({...cols,status:"new",recent:true},false).includes("delay"));
+  const token=buildQrContextToken({hotelSlug,tableNumber:"QA01"});
+  const signed=resolveVerifiedQrOrderContext({hotelSlug,orderContext:{qrContextToken:token},strictRequired:true});
+  assert(signed.verified);
+  const table=ctx.getOrderContextColumns(signed.orderContext);
+  assert.equal(table.order_source,"qr");
+  assert.equal(table.table_number,"QA01");
+  assert.deepEqual(services({...table,status:"new",recent:true},false),[]);
+});
 test("each service follows the existing restaurant permission without replacing the rest of the profile",()=>{
   const original={theme:{colors:{primary:"#fff"},business:{restaurant:{open:"12:30"}}}};
   const all=Object.keys(labels);
