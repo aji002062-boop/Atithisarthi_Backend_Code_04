@@ -83,8 +83,10 @@ async function preparePublication(store,req,command,options={}) {
        !/^[a-f0-9]{64}$/.test(platform.challengeDigest)))reject();
   }
   if(!platform) await require("./domain-proof").bindDomainProof({execute:async()=>detail},req,lookup,options.resolve);
+  // SQL rejects proofs more than 60 seconds ahead of its own clock. Leave
+  // margin for clock skew even on fast probes (5s manifest + 12s probe budget).
   const job={tenantId,revision,hostname,domainId:release.domainId,propertyId:release.propertyId,
-    challengeDigest:platform?.challengeDigest||lookup.payload.evidenceDigest,expiresAt:new Date(Date.now()+60000).toISOString()};
+    challengeDigest:platform?.challengeDigest||lookup.payload.evidenceDigest,expiresAt:new Date(Date.now()+30000).toISOString()};
   const obs=await observe(job,platform ? {...options,createProbe:options.createPlatformProbe ||
     require("./domain-verification-probe").createPlatformProbe} : options).catch(reject);
   if(!["ownershipVerified","publicAddressesVerified","ingressVerified","tlsReady","frontendBuildVerified"]

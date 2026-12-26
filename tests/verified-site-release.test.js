@@ -51,6 +51,17 @@ test("only a matching stored platform claim selects wildcard verification at lau
   detail.tenant.legacyEnrolled=false;store.platformContext=async()=>null;
   await run();assert.equal(txt,2);assert.equal(platform,1);
 });
+test("fast publication fits the SQL 60s ceiling despite clock skew and respects earlier TLS expiry",async()=>{
+  const f=fixture();
+  const started=Date.now();
+  const proof=await f.run();
+  // A fast check with the application clock ahead used to exceed the DB ceiling.
+  const dbBehind=started-5000, dbAhead=Date.now()+5000;
+  assert(Date.parse(proof.expiresAt)<=dbBehind+60000);
+  assert(Date.parse(proof.expiresAt)>dbAhead);
+  f.observation.validUntil=new Date(Date.now()+8000).toISOString();
+  assert.equal((await f.run()).expiresAt,f.observation.validUntil);
+});
 test("publication binds the verified session, scope and fresh network proof inside the canonical transaction",async()=>{
   const {run,detail,command,req}=fixture();
   assert.equal(releaseCheck(detail,command.payload.tenantId).checks.approvedForPublicUse,false);
