@@ -2,7 +2,9 @@
 const test=require("node:test");
 const assert=require("node:assert/strict");
 const {randomUUID}=require("node:crypto");
-const {preparePublication,releaseCheck}=require("../saas/release-check");
+Object.assign(process.env,{NODE_ENV:"test",SUPABASE_URL:"https://fixture.invalid",
+  SUPABASE_SERVICE_ROLE_KEY:randomUUID(),JWT_SECRET:randomUUID()});
+const {preparePublication,releaseCheck,releaseReadiness}=require("../saas/release-check");
 const {createSaasStore}=require("../saas/store");
 const {parseCommand}=require("../saas/protocol");
 const {verifiedTestCycle}=require("../payments/gateway-evidence");
@@ -11,7 +13,7 @@ function fixture() {
   const tenantId=randomUUID(),domainId=randomUUID(),hostname="qa-release.servehotels.xyz",propertyId="17";
   const req={authSession:{session_id:randomUUID(),version:1}};
   const detail={
-    tenant:{tenantId,managed:true,propertyId,revision:4,state:"approved_for_test",privateClient:true,isPubliclyActive:false},
+    tenant:{tenantId,managed:true,propertyId,propertySlug:"qa-release",revision:4,state:"approved_for_test",privateClient:true,isPubliclyActive:false},
     operations:{ownerVerified:true},readiness:{configurationReady:true,subscriptionEligible:true},
     release:{website:true,profileExists:true,reviewed:true,publicEnabled:false,activationAvailable:true,releaseDomain:domainId,ownershipFresh:true,
       orderingRequested:true,food:true,channelReady:true},
@@ -23,7 +25,10 @@ function fixture() {
     release:{action:"publish",propertyId,hostname,domainId,ordering:true,ownerApproved:true,commercialActivation:true}}};
   const observation={ownershipVerified:true,publicAddressesVerified:true,ingressVerified:true,tlsReady:true,
     frontendBuildVerified:true,evidenceDigest:"f".repeat(64)};
-  const options={allowedOrigins:["https://"+hostname],resolve:async name=>{
+  const options={readMenu:async()=>({
+    menuItems:[{item_id:"chai",category:"snacks",name:"Tea",price:30}],
+    categoryResult:{categories:[{category_key:"snacks",name:"Snacks"}]}
+  }),allowedOrigins:["https://"+hostname],resolve:async name=>{
     assert.equal(name,"_saas-verify."+hostname+".");return [["saas-verify-"+randomUUID()]];
   },manifestHash:async()=>"e".repeat(64),createProbe:({authorizeJob})=>({probe:async job=>{
     assert(authorizeJob(job));assert(!authorizeJob({...job,revision:7}));
@@ -32,6 +37,39 @@ function fixture() {
   const run=async()=>preparePublication({execute:async()=>detail},req,parseCommand(command),options);
   return {run,detail,command,req,options,observation};
 }
+test("private checkout requires a visible guest menu at readiness and again on publish",async()=>{
+  const {fetchTenantPublicMenuData}=require("../utils/tenant-public-menu");
+  const f=fixture(),id=f.detail.tenant.tenantId;
+  const category={category_key:"snacks",name:"Snacks",is_active:true,staff_enabled:true,website_enabled:false,is_published:false};
+  const dish={item_id:"tea",category:"snacks",name:"Tea",price:30};
+  f.options.readMenu=(scope,slug)=>fetchTenantPublicMenuData(scope,slug,{transactionRunner:async(ctx,fn,opts)=>{
+    assert.deepEqual(ctx,{tenantId:id,propertyId:"17"});
+    assert.equal(opts.readOnly,true);
+    return fn({query:async(sql,args)=>{
+      assert.deepEqual(args,[id,"17","qa-release"]);
+      return {rows:[{payload:sql.includes("public.menu_items")?dish:category}]};
+    }});
+  }});
+  const check=async()=> (await releaseReadiness(f.detail,id,[],true,f.options)).checks.websiteMenu;
+  assert.equal(await check(),false);
+  await assert.rejects(f.run,{code:"TASK8_WEBSITE_MENU_EMPTY"});
+  Object.assign(category,{is_published:true,qr_enabled:true});
+  assert.equal(await check(),false);
+  category.website_enabled=true;
+  assert.equal(await check(),true);
+  assert(await f.run());
+  category.is_active=false;
+  await assert.rejects(f.run,{code:"TASK8_WEBSITE_MENU_EMPTY"});
+  category.is_active=true;
+  dish.category="other";
+  assert.equal(await check(),false);
+  f.options.readMenu=async()=>{throw Error("read failed")};
+  await assert.rejects(f.run,/read failed/);
+  f.command.payload.release.ordering=false;
+  f.detail.release.orderingRequested=false;
+  assert.equal(await check(),undefined);
+  assert(await f.run());
+});
 test("only a matching stored platform claim selects wildcard verification at launch",async()=>{
   const {detail,req,command,options}=fixture();
   let txt=0,platform=0;
@@ -103,6 +141,7 @@ test("missing approval, scope changes, stale DNS, expired plans and failed probe
 test("enrolled sites use their reviewed hostname and existing owner even without private setup",async()=>{
   const f=fixture(),host=f.detail.domains[0].hostname;
   f.detail.tenant.legacyEnrolled=true;
+  f.options.readMenu=async()=>{throw Error("legacy activation must keep its existing channels")};
   f.detail.operations=null;
   Object.assign(f.detail.release,{ownerVerified:true,legacyHostname:host});
   assert.equal((await f.run()).hostname,host);

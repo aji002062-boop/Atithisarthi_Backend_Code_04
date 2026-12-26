@@ -25,6 +25,7 @@ function safeFailure(error) {
   if (["TASK8_SIGNED_EVIDENCE_REQUIRED","TASK8_MOCK_SIGNATURE_INVALID"].includes(code)) return {status:403,code,message:"Signed test payment evidence is required."};
   if (error?.name === "ZodError" || ["22023", "22P02", "23514", "23503"].includes(code) || ["TASK8_INPUT_INVALID", "TASK8_INVALID_FIELDS"].includes(code)) return { status: 400, code: "TASK8_INPUT_INVALID", message: "Check the configuration fields and try again." };
   if (code === "TASK8_ENROLLMENT_CONFLICT") return {status:409,code,message:"The property or its owner has changed. Refresh and review the enrollment again."};
+  if (code === "TASK8_WEBSITE_MENU_EMPTY") return {status:409,code,message:"Publish a category with an available dish on the website, or switch website orders off in Release settings."};
   if (code === "TASK8_RELEASE_PENDING") return {status:409,code,message:"Check the selected hostname, current subscription, DNS, TLS and deployed website before release."};
   if (["TASK8_DNS_MISSING","TASK8_DNS_REQUIRED"].includes(code)) return {status:409,code,message:"Check the TXT challenge for this hostname. Allow time for DNS updates."};
   if (code === "23505" && error.constraint === "private_receipt_reference") return {status:409,code:"TASK8_RECEIPT_CONFLICT",message:"This receipt was already recorded. Check invoice history."};
@@ -146,7 +147,7 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
   router.post("/release-check",guarded(async (req,res)=>{
     const payload=z.object({tenantId:z.string().uuid()}).strict().parse(req.body);
     const detail=await store.execute(req,{operation:"tenants.get",payload});
-    return res.json({success:true,data:require("./release-check").releaseCheck(detail,payload.tenantId,allowedOrigins,true)});
+    return res.json({success:true,data:await require("./release-check").releaseReadiness(detail,payload.tenantId,allowedOrigins,true)});
   }));
   router.post("/platform-site",stepupLimiter,guarded(async (req,res)=>{
     const sites = require("./platform-site");

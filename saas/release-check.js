@@ -59,19 +59,39 @@ async function observe(job,options) {
   return probe.probe(job);
 }
 
+// A staff-only category can satisfy onboarding while the guest menu is empty.
+// Use the same scoped projection as the guest route, without publishing any data.
+async function checkWebsiteMenu(detail,report,options={}) {
+  const {tenant}=detail;
+  if(!report.orderingRequested || tenant.legacyEnrolled===true)return report;
+  const scope={tenantId:tenant.tenantId,propertyId:String(tenant.propertyId),propertySlug:tenant.propertySlug};
+  const read=options.readMenu || require("../utils/tenant-public-menu").fetchTenantPublicMenuData;
+  const {buildPublicMenuPayload}=require("../utils/public-menu-presentation");
+  report.checks.websiteMenu=!!(report.checks.website && report.checks.ordering && scope.propertySlug &&
+    buildPublicMenuPayload(await read(scope,scope.propertySlug)).categories.length);
+  return report;
+}
+
+async function releaseReadiness(detail,tenantId,allowedOrigins,dynamicOrigins,options) {
+  return checkWebsiteMenu(detail,releaseCheck(detail,tenantId,allowedOrigins,dynamicOrigins),options);
+}
+
 // Only the server can supply this short-lived observation. Re-check the claim,
 // revision and paid term in the same transaction as the final change.
 async function preparePublication(store,req,command,options={}) {
   const {tenantId,revision,release}=command.payload;
   const reject=()=>{throw Object.assign(new Error("Release checks failed"),{code:"TASK8_RELEASE_PENDING",status:409});};
   const detail=await store.execute(req,{operation:"tenants.get",payload:{tenantId}});
-  const {checks,hostname,orderingRequested,publiclyActive}=releaseCheck(detail,tenantId,options.allowedOrigins,options.dynamicOrigins);
+  const report=releaseCheck(detail,tenantId,options.allowedOrigins,options.dynamicOrigins);
+  const {checks,hostname,orderingRequested,publiclyActive}=report;
   if(!["approved","owner","subscription","website","review","domain","ownership","ordering"].every(k=>checks[k]) ||
     !checks.origin || !checks.channel || !checks.privateRestrictionCleared || release.commercialActivation!==true || detail.release.publicEnabled!==false || publiclyActive || detail.tenant.revision!==revision ||
     detail.release.releaseDomain!==release.domainId || String(detail.tenant.propertyId)!==release.propertyId ||
     (detail.tenant.legacyEnrolled===true && detail.release.legacyHostname!==hostname) ||
     hostname!==release.hostname || orderingRequested!==release.ordering || !strictHostname(hostname) ||
     /^(?:(?:www|admin|api|app|saas)\.)?servehotels\.xyz$/.test(hostname))reject();
+  await checkWebsiteMenu(detail,report,options);
+  if(checks.websiteMenu===false)throw Object.assign(new Error("No guest menu"),{code:"TASK8_WEBSITE_MENU_EMPTY",status:409});
   const lookup={operation:"domains.verify",payload:{tenantId,domainId:release.domainId,simulation:false}};
   // The database confirms the claim kind, property, revision and release
   // selection. A client cannot choose the proof method in a release request.
@@ -114,4 +134,4 @@ function releaseCheck(detail,tenantId,allowedOrigins=[],dynamicOrigins=false) {
   return {checks,publiclyActive:tenant.isPubliclyActive===true,hostname:d?.hostname||null,
     orderingRequested:r.orderingRequested===true,changed:false};
 }
-module.exports={inspectDomain,releaseCheck,manifestHash,preparePublication,observe};
+module.exports={inspectDomain,releaseCheck,releaseReadiness,manifestHash,preparePublication,observe};
