@@ -89,6 +89,13 @@ function buildOwnerRouter({auth=requireStaffAuth,transaction=withTenantTransacti
     req.ownerScope={...scope,actor:p.principal_id,sid:session.session_id,version:session.version,legacySessionsOnly};
     next();
   }));
+  require("./room-import").mount(router,transaction,run);
+  router.get("/term",run(async(req,res)=>{
+    const s=req.ownerScope;
+    const term=await transaction(s,async c=>(await c.query(
+      "select saas_control.owner_term($1,$2,$3) as term",[s.sid,s.version,s.actor])).rows[0]?.term,{readOnly:true});
+    res.json({success:true,term:term||null});
+  }));
   router.get("/sessions",run(async(req,res)=>{
     const scope=req.ownerScope;
     const list=await transaction(scope,c=>sessions(c,scope,"list"),{readOnly:true});

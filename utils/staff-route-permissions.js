@@ -3,6 +3,9 @@
 module.exports = Object.freeze([
   "GET /api/staff/me session.read",
   "GET /api/staff/owner/settings settings.manage",
+  "GET /api/staff/owner/term settings.manage",
+  "POST /api/staff/owner/room-import rooms.manage",
+  "POST /api/staff/owner/booking-review rooms.manage",
   "PATCH /api/staff/owner/settings settings.manage",
   "GET /api/staff/owner/sessions settings.manage",
   "POST /api/staff/owner/sessions settings.manage",

@@ -100,6 +100,17 @@ test("HTTP settings and sessions deny stale, foreign, over-posted and non-owner 
   const call=(path,body,method="PATCH")=>fetch("http://127.0.0.1:"+server.address().port+path,{
     method,headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(r=>r.status);
   const form={stamp:"1",section:"profile",changes:{name:"Test"}};
+  const batch={rows:[{number:"101",adults:2,title:"",type:"",floor:"",rate:150000}]};
+  // Identity binding and the owner-only gate precede any access to import rows or billing dates.
+  for(const mode of ["different-property","staff","manager","kitchen"]){
+    property=mode==="different-property"?2:1;
+    role=mode==="different-property"?"owner":mode;
+    assert.equal(await call("/room-import",batch,"POST"),403);
+    assert.equal(await call("/booking-review",{},"POST"),403);
+    assert.equal(await call("/term",undefined,"GET"),403);
+  }
+  property=1;role="owner";
+  assert.equal(await call("/room-import",{...batch,propertyId:2},"POST"),400);
   assert.equal(await call("/settings",form),403);grant=true;
   assert.equal(await call("/settings",form),409);assert.equal(await call("/settings",{...form,propertyId:"2"}),400);
   assert.equal(await call("/sessions",{action:"revoke",id:randomUUID()},"POST"),404);

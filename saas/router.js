@@ -76,7 +76,7 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
   });
 
   router.use((req, res, next) => {
-    if ((req.method === "GET" && req.path === "/overview") ||
+    if ((req.method === "GET" && ["/overview","/portfolio"].includes(req.path)) ||
         (req.method === "POST" && req.path === "/scope") ||
         (req.method === "POST" && req.path === "/command" && READ_OPERATIONS.has(req.body?.operation))) {
       res.locals.saasRead = true;
@@ -110,6 +110,14 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
 
   router.get("/overview", guarded(async (req, res) => res.json({ success: true, data: store.workspace ? {...await store.workspace(req), scopedTabs: !!store.readScope} : await store.execute(req, { operation: "overview", payload: {} }),
     safety: { productionActivationEnabled: false, providerBillingEnabled: false, notificationDeliveryEnabled: false } })));
+  router.get("/portfolio",guarded(async (req,res)=>{
+    const before=performance.now();
+    const data=await store.portfolio(req);
+    if(!Array.isArray(data?.clients))throw task8Error("TASK8_UNAVAILABLE",503);
+    res.set("Cache-Control","private, no-store");
+    res.json({success:true,data:{...data,queryMs:Math.round(performance.now()-before),
+      memoryBytes:process.memoryUsage().rss,uptime:Math.trunc(process.uptime())}});
+  }));
   router.post("/scope", guarded(async (req, res) => {
     if (!store.readScope) throw task8Error("TASK8_DISABLED",503);
     const result = await store.readScope(req, scopeRead.parse(req.body));
