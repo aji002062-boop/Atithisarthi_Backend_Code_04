@@ -35,7 +35,7 @@ function valid(job, rights) {
       Object.hasOwn(tasks,key) && (!tasks[key][2] || tasks[key][2] === job) &&
       (!tasks[key][1] || rights.includes(tasks[key][1])));
 }
-function profile(row) {
+function assigned(row) {
   if (row.role !== "staff") return null;
   const saved = row.access_profile;
   if (saved != null) {
@@ -50,6 +50,41 @@ function profile(row) {
   if (row.department === "restaurant") return {job:"waiter",rights:presets.waiter};
   if (row.department === "kitchen") return {job:"kitchen",rights:presets.kitchen};
   return {job:"receptionist",rights:["rooms","book"]};
+}
+// The owner assignment stays intact. A denied parent closes its whole branch.
+// A personal grant is valid only for the job the administrator reviewed.
+function resolve(assignment, roleRules={}, member={}) {
+  if (!assignment) return null;
+  const {job,rights}=assignment;
+  const individual=member.rules || {};
+  if(!Object.keys(roleRules).length&&!Object.keys(individual).length)return assignment;
+  const available=key=>{
+    const [,parent,only]=tasks[key];
+    if ((only && job!==only) || roleRules[key]===false || individual[key]===false) return false;
+    if (parent && !available(parent)) return false;
+    return rights.includes(key) || roleRules[key]===true ||
+      (member.job===job && individual[key]===true);
+  };
+  return {job,rights:Object.keys(tasks).filter(available)};
+}
+function profile(row) {
+  const base=assigned(row);
+  if(!base || !row.staff_rules)return base;
+  const {role,member}=row.staff_rules;
+  if(!role || !member || typeof role!=="object" || typeof member!=="object")
+    throw Error("Staff policy unavailable");
+  return resolve(base,role,member);
+}
+function directory(data) {
+  if(!data || !Array.isArray(data.members) || !data.rules)throw Error("Staff policy unavailable");
+  const {roles={},staff={}}=data.rules;
+  const members=data.members.map(row=>{
+    const base=assigned(row);
+    if(!base)throw Error("Invalid staff member");
+    const effective=resolve(base,roles[base.job],staff[row.id]);
+    return {id:row.id,name:row.name,active:row.active,job:base.job,assigned:base.rights,rights:effective.rights};
+  });
+  return {...data,members,presets,tasks};
 }
 function legacyRole(rights) {
   if (rights.includes("prepare")) return rights.includes("serve") ? "general" : "kitchen";
@@ -120,4 +155,4 @@ function hasDeskRight(req, right) {
     access.rights?.includes("rooms") === true && access.rights.includes(right) &&
     (!req.staffPlan?.managed || req.staffPlan.capabilities?.pms === true);
 }
-module.exports={hasDeskRight,tasks,presets,valid,profile,legacyRole,taskFor,allows,grants};
+module.exports={hasDeskRight,tasks,presets,valid,profile,assigned,resolve,directory,legacyRole,taskFor,allows,grants};

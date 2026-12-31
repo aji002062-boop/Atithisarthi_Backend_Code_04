@@ -16,6 +16,8 @@ function createSaasStore(transaction = require("../utils/tenant-database").withA
     return {...overview, tenants:list.tenants};
   }
   return Object.freeze({
+    staffAccess: (req,{tenantId,propertyId}) => call("select saas_control.staff_access_panel($1,$2,$3,$4) as result",
+      [...identity(req),tenantId,propertyId],true),
     portfolio: req => call("select saas_control.client_portfolio($1,$2) as result",identity(req),true),
     // Both operations must pass their original SQL session and grant checks.
     // A denied list fails the whole read. Never reuse a prior tenant projection.

@@ -3129,7 +3129,7 @@ router.post("/login", validateBody(staffLoginSchema), async (req, res) => {
     }
 
     const kitchenBoard = req.validatedBody.kitchenDisplay === true && plan?.managed &&
-      matchedStaffAccess.kds_role === "kitchen" && env.tenantRuntimeWritesEnabled
+      matchedStaffAccess.kds_role === "kitchen" && matchedStaffAccess.access?.rights.includes("prepare") && env.tenantRuntimeWritesEnabled
       ? await initialKitchenBoard(token,matchedStaffAccess).catch(()=>null) : null;
     res.json({
       success: true,

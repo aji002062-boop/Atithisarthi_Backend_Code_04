@@ -242,7 +242,8 @@ router.get("/stream", requireStaffAuth, async (req, res, next) => {
       const {verifyAccessToken}=require("../utils/auth-session");
       const local=process.env.SERVEHOTELS_CONNECTED_LOCAL==="true" ? require("../saas/private-owner") : null;
       const supervised=local?.isSession(req.authSession.session_id);
-      if (!supervised && req.query?.kitchen === "1" && context.canUseFood && req.staffKdsRole === "kitchen") {
+      if (!supervised && req.query?.kitchen === "1" && context.canUseFood && req.staffKdsRole === "kitchen" &&
+          (!req.staffUser?.access || context.rights?.includes("prepare"))) {
         context.readKitchenChange = (id, projection, onAccess) =>
           require("./staff").readLiveKitchenChange(req, id, projection, onAccess);
       }

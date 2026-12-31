@@ -43,7 +43,8 @@ async function manage(client, identity, input, id) {
   if (!input) {
     const {rows}=await client.query(`select ${columns} from public.hotel_staff_access where ${scope}
       order by role='owner' desc,is_active desc,display_name,id`, keys);
-    return ok({members:rows.map(present),limit:identity.limit,presets:jobs.presets,tasks:jobs.tasks});
+    const {rows:[context]}=await client.query("select saas_control.team_rule_context() as rules from public.hotel_staff_access where "+scope+" and role='owner' and is_active limit 1",keys);
+    return ok({members:rows.map(present),limit:identity.limit,presets:jobs.presets,tasks:jobs.tasks,policy:context?.rules||{}});
   }
 
   // Serialize team changes for this owner and recheck the manager in the scoped transaction.

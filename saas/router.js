@@ -77,7 +77,7 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
 
   router.use((req, res, next) => {
     if ((req.method === "GET" && ["/overview","/portfolio"].includes(req.path)) ||
-        (req.method === "POST" && req.path === "/scope") ||
+        (req.method === "POST" && ["/scope","/staff-access"].includes(req.path)) ||
         (req.method === "POST" && req.path === "/command" && READ_OPERATIONS.has(req.body?.operation))) {
       res.locals.saasRead = true;
       return readLimiter(req, res, next);
@@ -117,6 +117,12 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
     res.set("Cache-Control","private, no-store");
     res.json({success:true,data:{...data,queryMs:Math.round(performance.now()-before),
       memoryBytes:process.memoryUsage().rss,uptime:Math.trunc(process.uptime())}});
+  }));
+  router.post("/staff-access",guarded(async(req,res)=>{
+    const target=z.object({tenantId:z.string().uuid(),propertyId:z.string().regex(/^[1-9]\d{0,18}$/)
+      .refine(v=>BigInt(v)<=9223372036854775807n)}).strict().parse(req.body);
+    const data=require("../utils/staff-jobs").directory(await store.staffAccess(req,target));
+    return res.json({success:true,data});
   }));
   router.post("/scope", guarded(async (req, res) => {
     if (!store.readScope) throw task8Error("TASK8_DISABLED",503);

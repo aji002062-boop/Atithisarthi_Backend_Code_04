@@ -1,5 +1,14 @@
 # ServeHotels backend
 
+## Staff permissions · 31 December 2026
+
+SaaS admin → Business permissions → choose a privately approved or enrolled business → Manage staff access. Select a job for present and future employees, or one staff account. Review the changes, enter a reason and confirm with the current administrator password. Staff rules use the existing onboarding and lifecycle grants, scoped session, one-use proof, conflict checks and audit history. There is no change to owner credentials, subscription or website publication.
+
+* Default retains the owner assignment and any applicable job rule. ON grants the task subject to its parent task and the existing plan and module checks. OFF on either the employee or job blocks the task and dependent operations. A personal ON applies only to the reviewed job. If an employee changes jobs, review their rules again. A personal OFF continues to protect the account.
+* The existing task catalogue covers bookings, reception, restaurant, kitchen, cashier, support and reports. Only receptionists can receive room collection and room checkout. No staff rule grants owner administration, PIN recovery, merchant secrets, refunds or platform privileges. An owner can still manage ordinary team assignments under the admin rules.
+* A confirmed change ends the selected employee's sessions or those of the selected job in that business. Sync pending offline tickets first. Keep private data and credentials out of reasons. No rules are set by the migration.
+* Apply the staff_controls migration once, then deploy the backend and frontend. Test with `node --test tests/staff-controls.test.js tests/staff-jobs.test.js tests/staff-team.test.js`. For recovery restore affected settings from Audit history through the same UI. Keep the authorization checks and migration in place while overrides exist. A backend rollback to a version without rule enforcement would ignore restrictions. Do not roll back the database over business records.
+
 ## First client rollout · 28 December 2026
 
 1. Apply `supabase/migrations/20261228105500_client_portfolio.sql` once before deploying the backend. Deploy the dashboard after API readiness. It adds two read functions in the private control schema. No hotel, payment, permission, commercial switch or existing table is changed. Global list, detail and usage grants are required together for portfolio access.

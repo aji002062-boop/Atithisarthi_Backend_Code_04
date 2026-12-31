@@ -93,6 +93,15 @@ const website = z.object({
 const quantity = z.number().int().min(0).max(1000000);
 const quota = z.object({enabled:z.boolean(), limit:quantity}).strict();
 const inheritedQuota = quota.extend({limit:quantity.nullable()});
+const jobs = require("../utils/staff-jobs");
+const staffAccess = z.object({
+  propertyId:id, etag:z.string().regex(/^[a-f0-9]{64}$/),
+  job:z.enum(Object.keys(jobs.presets)), staffId:id.optional(),
+  rules:z.object(Object.fromEntries(Object.keys(jobs.tasks).map(k=>[k,z.boolean().optional()]))).strict()
+}).strict().refine(input=>Object.entries(input.rules).every(([k,v])=>{
+  const [,parent,only]=jobs.tasks[k];
+  return (!only||only===input.job) && !(v && parent && input.rules[parent]===false);
+}));
 const release = z.discriminatedUnion("action", [
   z.object({action:z.literal("channels"), propertyId:id,domainId:uuid,ordering:z.boolean()}).strict(),
   z.object({action:z.literal("permissions"), propertyId:id, rules:z.object({
@@ -125,6 +134,7 @@ const operations = Object.freeze({
     values: z.record(z.string().max(80), z.json()) }).strict(),
   "readiness.get": tenant,
   "lifecycle.transition": z.union([
+    z.object({tenantId:uuid,reason,staffAccess}).strict(),
     z.object({tenantId:uuid,reason,enrollment:z.object({
       propertyId:id,slug:z.string().regex(/^[a-z0-9][a-z0-9-]{0,119}$/),
       businessType:z.enum(["hotel","restaurant","hotel_restaurant"]),review:z.string().regex(/^[a-f0-9]{64}$/),
