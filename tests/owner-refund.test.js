@@ -133,6 +133,28 @@ test("owner refund API with committed reservations, strict merchant scope and si
     return res;
   };
   const initial=await pool.query("select * from orders");
+  await t.test("only signed and processed capture evidence can supply a fee for this page and merchant",async()=>{
+    const {captureFees}=require("../payments/gateway-evidence");
+    const scope={tenantId,propertyId:"7",propertySlug:"qa"},gateway={accountId:account,merchantRef:"qa",credentialRef:"v1"};
+    const read=(changes={},list=[intentId])=>captureFees(pool,scope,{...gateway,...changes},list);
+    await pool.query(`create table payment_webhook_inbox(payment_intent_id uuid,tenant_id uuid,property_id bigint,
+      gateway_account_id uuid,merchant_ref text,provider text,status text,webhook_secret_ref text,event_type text,payload jsonb)`);
+    const capture={id:"pay_A",order_id:"order_A",currency:"INR",amount:3150,captured:true,fee:75,tax:12};
+    const add=async patch=>pool.query(`insert into payment_webhook_inbox values
+      ($1,$2,7,$3,'qa','razorpay','PROCESSED','fixture','payment.captured',$4)`,
+      [intentId,tenantId,account,{payload:{payment:{entity:{...capture,...patch}}}}]);
+    for(const change of [{id:"pay_B"},{order_id:"order_B"},{currency:"USD"},{amount:3000},{captured:false}])await add(change);
+    assert.equal((await read()).size,0);
+    await add({});
+    assert.equal((await read()).get(intentId),75);
+    assert.equal((await read({accountId:id()})).size,0);
+    assert.equal((await read({credentialRef:"replaced"})).size,0);
+    assert.equal((await read({},[id()])).size,0);
+    await pool.query("update payment_webhook_inbox set webhook_secret_ref=null");
+    assert.equal((await read()).size,0);
+    await add({});await add({fee:52});
+    assert.equal((await read()).size,0);
+  });
   await t.test("blocked submissions make no provider call",async()=>{
     for(const role of ["manager","kitchen","cashier","waiter","receptionist"])assert.equal((await submit({},role)).code,403);
     assert.equal((await submit({},"owner","8")).code,404);
@@ -209,13 +231,32 @@ test("owner refund API with committed reservations, strict merchant scope and si
     decline={code:"BAD_REQUEST_ERROR",description:"Insufficient balance for pay_confidential"};
     const requestId=id();
     const refusal=await submit({requestId,refundedMinor:100});
-    assert.match(refusal.body.message,/declined.*funds/);
+    assert.match(refusal.body.message,/declined.*available balance/);
     assert.doesNotMatch(refusal.body.message,/confidential/);
     const {rows:[row]}=await pool.query("select * from food_payment_refunds where request_id=$1",[requestId]);
     assert.equal(row.status,"failed");assert.equal(row.refusal_code,"balance");
     assert.equal(row.provider_refund_id,null);
-    assert.equal((await submit({requestId,refundedMinor:100})).code,409);
+    assert.equal((await submit({requestId,refundedMinor:100,fundsChecked:true})).code,409);
     decline=false;
-    assert.match((await submit({refundedMinor:100})).body.message,/processed/);
+    const sent=posts.length;
+    assert.equal((await submit({refundedMinor:100})).code,409);
+    assert.equal((await submit({refundedMinor:100,availableBalance:9000})).code,400);
+    assert.equal((await submit({refundedMinor:100,fundsChecked:false})).code,400);
+    assert.equal(posts.length,sent);
+    assert.match((await submit({refundedMinor:100,fundsChecked:true})).body.message,/processed/);
+  });
+  await t.test("TEST invalid request on full balance requires fresh funds confirmation and a unique receipt",async()=>{
+    const full={refundedMinor:200,refundType:"full",amountMinor:2950};
+    decline={code:"BAD_REQUEST_ERROR",description:"Invalid request"};
+    const error=await submit(full);
+    assert.match(error.body.message,/declined.*Online available balance/);
+    const prior=posts.at(-1).receipt;
+    decline=false;
+    assert.equal((await submit(full)).code,409);
+    assert.equal((await submit({...full,fundsChecked:true,requestId:prior})).code,409);
+    assert.match((await submit({...full,fundsChecked:true})).body.message,/processed/);
+    assert.notEqual(posts.at(-1).receipt,prior);
+    assert.equal((await submit({...full,fundsChecked:true})).code,409);
+    assert.equal((await pool.query("select sum(amount_minor) amount from food_payment_refunds where status='processed'")).rows[0].amount,"3150");
   });
 });

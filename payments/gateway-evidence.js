@@ -44,10 +44,35 @@ async function readGatewayEvidence(client,scope,gateway) {
   };
 }
 
+// Fees are inclusive of the tax component. Limit this lookup to the current
+// review page and the exact authenticated capture. A payment's net credit
+// cannot establish the merchant's spendable balance after settlement.
+async function captureFees(client,scope,gateway,ids) {
+  if(!ids.length || !gateway.accountId)return new Map();
+  const {rows}=await client.query(`
+    select i.id, min(w.payload#>>'{payload,payment,entity,fee}') as fee
+    from public.payment_intents i join public.payment_webhook_inbox w
+      on w.payment_intent_id=i.id and w.tenant_id=i.tenant_id and w.property_id=i.property_id
+      and w.gateway_account_id=i.gateway_account_id and w.merchant_ref=i.merchant_ref
+      and w.provider=i.provider
+    where i.tenant_id=$1 and i.property_id=$2 and i.hotel_slug=$3 and i.gateway_account_id=$4
+      and i.merchant_ref=$5 and i.credential_ref=$6 and i.id=any($7::uuid[])
+      and i.provider='razorpay' and i.operation='FOOD_ORDER_PAYMENT' and i.status='PAID'
+      and w.status='PROCESSED' and w.webhook_secret_ref is not null and w.event_type='payment.captured'
+      and w.payload#>>'{payload,payment,entity,id}'=i.provider_payment_id
+      and w.payload#>>'{payload,payment,entity,order_id}'=i.provider_order_id
+      and w.payload#>>'{payload,payment,entity,captured}'='true'
+      and w.payload#>>'{payload,payment,entity,amount}'=i.expected_amount_minor::text
+      and w.payload#>>'{payload,payment,entity,currency}'=i.currency and i.currency='INR'
+    group by i.id having count(distinct w.payload#>>'{payload,payment,entity,fee}')=1`,
+    [scope.tenantId,scope.propertyId,scope.propertySlug,gateway.accountId,gateway.merchantRef,gateway.credentialRef,ids]);
+  return new Map(rows.filter(r=>/^\d{1,10}$/.test(r.fee)).map(r=>[r.id,Number(r.fee)]));
+}
+
 function verifiedTestCycle(gateway,proof) {
   return gateway.mode==="TEST" && !!gateway.accountId && !!gateway.credentialRef && !!gateway.merchantRef &&
     gateway.perHotelFeatureEnabled===true && gateway.configured===true && gateway.secretConfigured===true &&
     gateway.webhookConfigured===true && gateway.resolutionMode==="PER_PROPERTY" && gateway.status==="ACTIVE" &&
     !!proof.lastCapture && !!proof.lastRefund && proof.unresolved===0 && proof.openRefunds===0 && proof.openPayments===0;
 }
-module.exports={readGatewayEvidence,verifiedTestCycle};
+module.exports={readGatewayEvidence,verifiedTestCycle,captureFees};

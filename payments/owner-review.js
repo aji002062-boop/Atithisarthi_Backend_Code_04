@@ -1,7 +1,7 @@
 "use strict";
 const { z } = require("zod");
 const legacy = require("./legacy-paid-retry");
-const {readGatewayEvidence,verifiedTestCycle}=require("./gateway-evidence");
+const {readGatewayEvidence,verifiedTestCycle,captureFees}=require("./gateway-evidence");
 const settlement = require("./settlement-check");
 const bcrypt = require("bcryptjs");
 const { rateLimit } = require("express-rate-limit");
@@ -28,6 +28,7 @@ const refundDetails = {
   refundType:z.enum(["partial","full"])
 };
 const refundSchema = reconcileSchema.extend({
+  fundsChecked:z.literal(true).optional(),
   orderId:refundDetails.orderId.optional(), refundType:refundDetails.refundType.optional(),
   requestId: z.string().uuid(), amountMinor: z.number().int().min(100).max(1000000000),
   refundedMinor: z.number().int().min(0), reason: z.enum(["customer_request","duplicate","service_issue"]),
@@ -95,7 +96,16 @@ function summary(history) {
 async function history(c, scope, list) {
   return (await c.query(`select intent_id, payment_id, request_id, provider_refund_id, status, mode, amount_minor, reason, created_at, actor_id, refusal_code
     from public.food_payment_refunds where tenant_id=$1 and property_id=$2 and intent_id=any($3::uuid[])
-    order by created_at desc`, [scope.tenantId,scope.propertyId,list])).rows;
+    order by created_at desc,request_id desc`, [scope.tenantId,scope.propertyId,list])).rows;
+}
+function needsFundsCheck(ledger){
+  return ledger[0]?.status==="failed" && ["balance","test_restriction"].includes(ledger[0].refusal_code);
+}
+function checkFundsConfirmation(ledger,input){
+  // The owner attests to a separate dashboard check. Razorpay remains
+  // authoritative. Never accept a balance or authorize an amount from it.
+  check(!needsFundsCheck(ledger) || input.fundsChecked===true,
+    "Check the Online available balance in Razorpay and refresh before retrying.");
 }
 async function review(scope, offset, gateway) {
   return withTenantTransaction(scope, async c => {
@@ -104,6 +114,7 @@ async function review(scope, offset, gateway) {
     const refunds = await history(c,scope,page.map(i => i.id));
     const historical = await legacy.list(c,scope);
     const proof=await readGatewayEvidence(c,scope,gateway);
+    const fees=await captureFees(c,scope,gateway,page.filter(paid).map(i=>i.id));
     return {
       mode: gateway.mode, liveAllowed: gateway.liveConfigurationAllowed, checkoutOff: gateway.checkoutOff === true,
       liveRefundAllowed: gateway.liveRefundAllowed===true,
@@ -120,6 +131,8 @@ async function review(scope, offset, gateway) {
           i.order_status === "payment_pending" && i.payment_status === "unpaid"));
         return { intentId:i.id, order:i.order_id, createdAt:i.created_at, status:i.status,
           amountMinor:Number(i.expected_amount_minor), refundedMinor, canCheck:!!canCheck,
+          feeMinor:fees.get(i.id)<=Number(i.expected_amount_minor)?fees.get(i.id):null,
+          needsFundsCheck:needsFundsCheck(ledger),
           closedAt:i.closed_at || null, canCloseTest:!!(gateway.mode==="TEST" && sameAccount && closable(i) && !ledger.length),
           settlement:i.gateway_settlement_status || null, needsReview:i.requires_reconciliation ||
             !!open || (!i.closed_at && !canCheck && !["FAILED","CANCELLED"].includes(i.status)),
@@ -224,6 +237,7 @@ async function reserve(scope,i,input,digest,adapter) {
       current.credential_ref === i.credential_ref && current.order_id === i.order_id, "Payment changed. Refresh.");
     check(await ownerDigest(c,scope) === digest,"Sign in again.",403);
     const ledger=await history(c,scope,[i.id]);
+    checkFundsConfirmation(ledger,input);
     check(ledger.every(r=>r.mode===mode && r.payment_id===i.provider_payment_id),"Review the original merchant.");
     const {open,refundedMinor} = summary(ledger);
     if(input.resumeTest){
@@ -331,13 +345,13 @@ async function closeTestCheckout(scope,input,getStatus) {
 }
 
 const refusalNotices={
-  balance:"Check available merchant funds.",
+  balance:"Check the Online available balance in Razorpay before trying again.",
   window:"Check the refund window for this payment.",
   method:"Check this payment method's refund restrictions.",
   limit:"Check Razorpay refund limits.",
   account:"Check this merchant's refund eligibility.",
   minimum:"Check the minimum refund amount.",
-  test_restriction:"Razorpay restricted this TEST payment."
+  test_restriction:"Razorpay declined the TEST request. Check the TEST Online available balance, fees and payment eligibility."
 };
 
 async function confirmRefusal(scope,i,adapter,row,previous,code){
@@ -372,6 +386,7 @@ async function action(scope,input,getStatus) {
     check(gateway.mode===(input.confirmLive?"LIVE":"TEST") && canRefund(i,gateway,ledger),
       "Refund locked. Check the original payment, property approval and active merchant.");
     const balance=summary(ledger);
+    checkFundsConfirmation(ledger,input);
     if(input.resumeTest)checkReservation(scope,i,balance.open,input);
     else check(!balance.open,"Refund pending. Check status before another request.");
     authorizeAmount(i,input,balance.refundedMinor);

@@ -160,6 +160,14 @@ Deploy the food_refund_refusal migration after bound_refund_mode and before this
 
 Use **Review payments** to reload webhook results. **Check status** reconciles a pending or unknown request against the original merchant. Never submit a replacement after a timeout. For TEST only, between one minute and one hour after an unknown response, a matching provider balance with no receipt lets the original owner reauthorize the identical request with the original idempotency key. For unresolved LIVE requests, escalate with the merchant reference and timestamp. Only processed refunds reduce net sales. The original order, captured payment and invoice remain intact.
 
+### Refund funding and declined attempts
+
+The order's remaining amount is the captured total less processed refunds. Razorpay can deduct a fee before crediting the merchant. When the original signed capture provides the fee, the form shows the fee and original net credit. The fee already includes its tax component. The guest's refund entitlement stays unchanged.
+
+Check **Razorpay → Account & Settings → Settlement details → Online available balance** in the matching mode. Settlements and other transactions also affect these funds. Entering the current balance checks for a shortfall locally. Only an acknowledgement is sent when a previous balance refusal or generic TEST rejection requires a fresh check. The form cannot independently read the merchant's current balance. Razorpay determines the actual outcome.
+
+An HTTP 400 with “Invalid request” alone does not identify the cause. Confirm the original payment, refund list and available balance. Only after a verified decline, correct the issue and confirm a new request using the remaining amount. Retain the failed audit entry. Never use this procedure to replace a pending or unknown request. Do not create customer orders to fund refunds.
+
 ### Automatic refund reconciliation
 
 In the matching merchant's Razorpay dashboard for each enabled mode open Account & Settings → Webhooks. On the existing property endpoint keep the payment events and enable `refund.created`, `refund.processed` and `refund.failed`. Preserve the original URL and secret. A signed event never initiates a refund. It must match an existing owner request and the original payment and property. A processed event checks the provider payment, receipts for all processed partial refunds and their cumulative total even if the initial API call already succeeded. A delayed creation event cannot undo a terminal result.
