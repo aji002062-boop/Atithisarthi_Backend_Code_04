@@ -16,8 +16,8 @@ function links(data) {
   if(data.access===true && safeHost) {
     const base="https://"+data.site;
     urls.push(["Guest website",base+"/"]);
-    if(data.pos)urls.push(["Menu",base+"/menu"]);
-    if(data.pms)urls.push(["Rooms",base+"/rooms"]);
+    if(data.pos===true && ["restaurant","hotel_restaurant"].includes(data.type))urls.push(["Menu",base+"/menu"]);
+    if(data.pms===true && ["hotel","hotel_restaurant"].includes(data.type))urls.push(["Rooms",base+"/rooms"]);
   }
   return urls;
 }

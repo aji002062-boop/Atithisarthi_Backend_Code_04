@@ -125,6 +125,12 @@ test("isolated founder flows",{skip:process.env.FOUNDER_ISOLATED_CLUSTER!=="1"||
    assert.equal(bill.total,141600);assert.equal(bill.credit,3500);assert(!JSON.stringify(bill).includes("internal memo"));
    const h=await store.founderDocument(req,{tenantId:tenant});
    assert.equal(links(h).length,4);
+   // A broad subscription may cover both modules on a single-purpose business.
+   const sections=type=>links({...h,type}).map(([label])=>label);
+   assert.deepEqual(sections("restaurant"),["Staff sign-in","Guest website","Menu"]);
+   assert.deepEqual(sections("hotel"),["Staff sign-in","Guest website","Rooms"]);
+   assert.deepEqual(sections("unknown"),["Staff sign-in","Guest website"]);
+   assert.equal(links({...h,pos:false,pms:false}).length,2);
    assert.equal(links({...h,site:"user@bad.invalid"}).length,1);
    assert.equal(links({...h,access:false}).length,0);
    for(const value of [h,bill,{...bill,paid:false,business:"साई राज Hotel"}]){
