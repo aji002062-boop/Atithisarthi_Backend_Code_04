@@ -169,15 +169,16 @@ test("legacy owner sees only granted website fields and loses write access immed
 async function ownerSessionApp(t){
   const express=require("express"),app=express(),tenantId=randomUUID();
   const sid=randomUUID(),lost=randomUUID(),other=randomUUID(),ended=randomUUID();
-  const options={allowed:true,managed:false,reason:"unmanaged",slug:"hotel-sai-raj",property:"1",role:"owner"};
+  const options={allowed:true,managed:false,reason:"unmanaged",slug:"hotel-sai-raj",property:"1",role:"owner",verified:true};
   const state={calls:[],audit:[],active:new Set([sid,lost,other])};
   function auth(req,res,next){
     attachTenantRequestContext(req,{tenantId,propertyId:options.property,propertySlug:options.slug,source:"staff_jwt_hotel"});
     req.staffRole=options.role;req.staffHotelSlug=options.slug;
-    req.staffPlan={allowed:options.allowed,managed:options.managed,reason:options.reason};
+    req.staffPlan={allowed:options.allowed,managed:options.managed,reason:options.reason,
+      legacyWebsite:!options.managed && options.verified};
     req.authSession={session_id:sid,version:3};
     req.authPrincipal={principal_id:"17",role:options.role,principal_type:"hotel_staff",tenant_id:options.tenant||tenantId,
-      property_id:options.property,hotel_slug:options.slug};
+      property_id:options.boundProperty||options.property,hotel_slug:options.boundSlug||options.slug};
     next();
   }
   const transaction=(scope,work)=>work({query:async(sql,args)=>{
@@ -185,6 +186,12 @@ async function ownerSessionApp(t){
     if(sql.includes("task4_record_auth_security_event")){
       state.audit.push(args);
       return {rows:[]};
+    }
+    // The verified binding permits checking owner grants, but this fixture
+    // has no owner editing grant. The settings query must deny both methods.
+    if(sql.includes("saas_control.owner_settings")){
+      assert.deepEqual(args.slice(0,3),[tenantId,options.property,options.slug]);
+      return {rows:[{access:null}]};
     }
     assert.match(sql,/saas_control\.owner_sessions/);
     assert.deepEqual(args.slice(0,3),[sid,3,"17"]);
@@ -235,7 +242,7 @@ test("legacy access excludes logout-all, PIN, settings and forged or stale sessi
   assert.equal((await call({action:"all"})).status,403);
   assert.equal((await call({},"/pin")).status,403);
   assert.equal((await call(undefined,"/settings")).status,403);
-  assert.equal((await call({},"/settings","PATCH")).status,403);
+  assert.equal((await call({section:"website",stamp:"1",changes:{headline:"Denied"}},"/settings","PATCH")).status,403);
   for(const body of [{action:"revoke",id:lost,tenantId:randomUUID()},{action:"revoke"},{action:"revoke",id:"x"}])
     assert.equal((await call(body)).status,400);
   assert.deepEqual(state.calls,[]);
@@ -254,13 +261,25 @@ test("owner endpoint fails closed for staff, denied plans, unknown legacy sites 
   const {call,state,options,lost}=await ownerSessionApp(t);
   const valid={...options};
   for(const changed of [{role:"staff"},{role:"manager"},{role:"kitchen"},{tenant:randomUUID()},
-    {slug:"another-hotel"},{property:"2"},{allowed:false},{managed:undefined},{reason:"tenant_restricted"}]){
-    Object.assign(options,valid,{tenant:undefined},changed);
+    {verified:false},{boundSlug:"another-hotel"},{boundProperty:"2"},{allowed:false},{managed:undefined},{reason:"tenant_restricted"}]){
+    Object.assign(options,valid,{tenant:undefined,boundProperty:undefined,boundSlug:undefined},changed);
     assert.equal((await call(undefined,"/sessions?hotel=hotel-sai-raj")).status,403);
     assert.equal((await call({action:"revoke",id:lost})).status,403);
   }
   assert.equal(state.calls.length,0);
   assert.equal(state.active.size,3);
+});
+
+test("enrolled owners can manage their own devices without a specific property name or ID",async t=>{
+  const {call,options,state,lost,sid,other}=await ownerSessionApp(t);
+  Object.assign(options,{property:"275",slug:"second-property",verified:false});
+  assert.equal((await call(undefined,"/sessions?legacyWebsite=true")).status,403);
+  options.verified=true;
+  assert.equal((await call()).data.sessionsOnly,true);
+  assert.equal((await call({action:"all"})).status,403);
+  assert.equal((await call({action:"revoke",id:lost})).status,200);
+  assert.deepEqual(state.active,new Set([sid,other]));
+  assert.equal(state.audit[0][4],"275");
 });
 
 test("managed owners keep history and existing security actions",async t=>{

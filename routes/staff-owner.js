@@ -80,10 +80,10 @@ function buildOwnerRouter({auth=requireStaffAuth,transaction=withTenantTransacti
     const scope=getTenantRequestScope(req);
     if(p.tenant_id!==scope.tenantId||String(p.property_id)!==scope.propertyId||
       p.hotel_slug!==scope.propertySlug||req.staffHotelSlug!==p.hotel_slug)fail(403,"Property access denied.");
-    // Only this pre-onboarding property has been approved for session self-service.
-    // Both identifiers are from the authenticated scope, never a URL or request body.
+    // can_use returns legacyWebsite only for the enrolled property's verified,
+    // active owner. This is an identity check, independent of website edit grants.
     const legacySessionsOnly=req.staffPlan.managed===false && req.staffPlan.reason==="unmanaged" &&
-      scope.propertyId==="1" && scope.propertySlug==="hotel-sai-raj";
+      req.staffPlan.legacyWebsite===true;
     const websiteOnly=req.staffPlan.legacyWebsite===true && req.path==="/settings" && ["GET","PATCH"].includes(req.method);
     if(req.staffPlan.managed!==true&&!websiteOnly&&!(legacySessionsOnly&&req.path==="/sessions"))fail(403,"An authorized owner is required.");
     req.ownerScope={...scope,actor:p.principal_id,sid:session.session_id,version:session.version,legacySessionsOnly};
