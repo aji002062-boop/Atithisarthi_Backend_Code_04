@@ -6,6 +6,7 @@ const loginSchema = z.object({
     .trim()
     .min(1, "Email is required")
     .email("Enter a valid email address"),
+  code: z.string().max(40).optional(),
   password: z
     .string()
     .min(1, "Password is required")

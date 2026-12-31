@@ -76,8 +76,8 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
   });
 
   router.use((req, res, next) => {
-    if ((req.method === "GET" && ["/overview","/portfolio"].includes(req.path)) ||
-        (req.method === "POST" && ["/scope","/staff-access"].includes(req.path)) ||
+    if ((req.method === "GET" && ["/overview","/portfolio","/security","/revenue"].includes(req.path)) ||
+        (req.method === "POST" && ["/scope","/staff-access","/document"].includes(req.path)) ||
         (req.method === "POST" && req.path === "/command" && READ_OPERATIONS.has(req.body?.operation))) {
       res.locals.saasRead = true;
       return readLimiter(req, res, next);
@@ -110,6 +110,31 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
 
   router.get("/overview", guarded(async (req, res) => res.json({ success: true, data: store.workspace ? {...await store.workspace(req), scopedTabs: !!store.readScope} : await store.execute(req, { operation: "overview", payload: {} }),
     safety: { productionActivationEnabled: false, providerBillingEnabled: false, notificationDeliveryEnabled: false } })));
+  router.get("/security",guarded(async(req,res)=>{
+    const data=await require("./founder-security").createSecurity({sessions}).account(req);
+    res.json({success:true,data});
+  }));
+  router.post("/security",stepupLimiter,guarded(async(req,res)=>{
+    const data=await require("./founder-security").createSecurity({sessions}).account(req,req.body||{});
+    if(req.body.action==="password") sessions.clearRefreshCookie(res,sessions.PRINCIPAL_PLATFORM_ADMIN);
+    res.json({success:true,data});
+  }));
+  router.get("/revenue",guarded(async(req,res)=>{
+    const {year}=z.object({year:z.string().regex(/^20\d\d$/)}).strict().parse(req.query);
+    const data=await store.revenue(req,Number(year));
+    if(!data || data.months?.length!==12)throw task8Error("TASK8_UNAVAILABLE",503);
+    res.json({success:true,data});
+  }));
+  router.post("/document",guarded(async(req,res)=>{
+    const scope=z.discriminatedUnion("kind",[
+      z.object({kind:z.literal("invoice"),tenantId:z.string().uuid(),invoiceId:z.string().uuid()}).strict(),
+      z.object({kind:z.literal("handover"),tenantId:z.string().uuid()}).strict()
+    ]).parse(req.body);
+    const record=await store.founderDocument(req,scope);
+    if(record?.kind!==scope.kind)throw task8Error("TASK8_DOCUMENT_SCOPE");
+    const pdf=await require("./founder-documents").render(record);
+    res.json({success:true,data:{pdf:pdf.toString("base64")}});
+  }));
   router.get("/portfolio",guarded(async (req,res)=>{
     const before=performance.now();
     const data=await store.portfolio(req);

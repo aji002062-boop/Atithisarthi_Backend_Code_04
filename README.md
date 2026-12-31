@@ -6,6 +6,24 @@ Use the sibling folders `backend` and `frontend` for development. Both have thei
 
 From the parent workspace run `node backend/scripts/scan-secrets.js`, `node backend/scripts/verify-frontend-runtime-config-source-safe.js` and `node --test frontend/scripts/release-privacy.test.cjs`. The scanner reports matches without printing credentials. Test exceptions bind to a specific file, detector and value digest. Payment unit tests use synthetic configuration. The older PowerShell verification helper lives at `backend/scripts/task2a_vs_code_tests.ps1`.
 
+## Founder account, billing and handover
+
+Open the existing /saas/ workspace. Account security applies to the signed-in platform administrator. Hotel PINs and hotel sessions are separate.
+
+* Choose Account security → Set up authenticator. Confirm the current password, scan the private QR in a TOTP app and confirm with the password and a fresh six-digit code within ten minutes. Store all ten one-time recovery codes offline before closing. Never send the setup QR or codes to a client. On sign-in, a recovery code can replace the authenticator code after password verification. Replace recovery codes after a loss. Five incorrect factor attempts trigger a ten-minute pause. A used code cannot be submitted again.
+* Account security lists this account's sessions with India timestamps. Sign out one or all other sessions with reauthentication. Password change signs this account out everywhere. Enabling or disabling two-step login or replacing codes ends its other sessions.
+* Subscriptions → select a business → SaaS invoice history → Invoice PDF. Open, print, download or share on devices supporting file sharing. The current business label and any later credits appear separately from original amounts and dates. Only confirmed offline platform receipts count as payments. TEST copies are labelled. Use the separate tax invoicing process if a GST tax invoice is required.
+* Onboarding or Subscriptions → choose a managed business → Handover PDF. It includes owner instructions, applicable sign-in and public QR links and plan status. Recheck links and download a new copy after changes to access or publication. Share credentials separately.
+* Revenue shows monthly and yearly INR receipts by payment date in Asia/Kolkata. Credits count on the credit date and reduce collections including tax. New clients are counted at their first paid receipt. Current MRR is the pre-tax plan value of active paid coverage normalized per month. ARR annualizes the unrounded amount. Pending plan estimates use reviewed taxes. Guest bills and simulated transactions are excluded.
+
+### Operations and recovery
+
+Apply founder_security and founder_documents_revenue in order before the backend, then release the frontend. Existing administrators opt in individually. Preserve REFRESH_TOKEN_HMAC_SECRET in the protected deployment configuration with your recovery material. Changing that key requires a managed factor migration or verified unenrollment first. Losing it can invalidate both the encrypted authenticator seeds and recovery codes. If a founder loses both devices and codes, follow a verified administrator recovery procedure. There is no public bypass.
+
+For rollback keep the login guard, restricted schema, key and a compatible login API and UI while any factor is enrolled. Restore a compatible version if an authentication deployment fails. The read-only document and revenue functions can be removed by signature after rolling back those consumers. No hotel, website or transaction rollback is required.
+
+Run tests/founder.test.js only on a disposable local PostgreSQL 17 cluster at 127.0.0.1 port 57419 with CASHIER_PG_PASSWORD and FOUNDER_ISOLATED_CLUSTER=1. The test creates cluster roles and a temporary database. Use a fresh cluster for every run. Set FOUNDER_BROWSER=1 with playwright-core available to Node, Chrome installed and the sibling frontend test release built for the browser workflow. It uses fictional records and blocks nonlocal requests.
+
 ## Thermal printing and kitchen dispatch
 
 For an acceptance check, send one item from the table QR and add a second item in a separate submission. The first KOT should remain unchanged. Only the second item belongs on the add-on slip, even when both submissions contain the same dish. The counter copy includes both submissions. Cancelling the whole order removes both tickets from the active kitchen board and locks guest editing. Verify each cancellation slip against its original KOT number. Use a different unpaid QA order for cancellation and a separate issued bill for the counter check.

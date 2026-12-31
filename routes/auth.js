@@ -35,7 +35,8 @@ router.post(
   validateBody(loginSchema),
   async (req, res) => {
     try {
-      const { email, password } = req.validatedBody;
+      res.set("Cache-Control","no-store");
+      const { email, password, code } = req.validatedBody;
 
       const normalizedEmail = String(email).trim().toLowerCase();
 
@@ -99,12 +100,20 @@ router.post(
       let token;
       let accessExpiresAt;
       if (env.authSessionIssuanceEnabled) {
-        const session = await createSession({
+        const issue = transaction => createSession({
           principalType: PRINCIPAL_PLATFORM_ADMIN,
           principalId: adminUser.id,
           userAgent: req.headers["user-agent"] || "",
           requestId: req.requestId || null
-        });
+        }, {transaction});
+        const result = readSaasConfig().controlPlaneEnabled
+          ? await require("../saas/founder-security").createSecurity().login(adminUser,code,issue)
+          : {session:await issue()};
+        if (!result.session) {
+          const reason = result.blocked ? "FACTOR_THROTTLED" : result.required ? "FACTOR_REQUIRED" : "FACTOR_INVALID";
+          return res.status(result.blocked ? 429 : 401).json({success:false,code:reason,message:"Two-step verification required."});
+        }
+        const {session} = result;
         token = session.accessToken;
         accessExpiresAt = session.accessExpiresAt.toISOString();
         setRefreshCookie(res, PRINCIPAL_PLATFORM_ADMIN, session.refreshCredential);
