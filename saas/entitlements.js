@@ -91,6 +91,7 @@ async function canUse(capability, canonicalContext, { permission, operation = "c
 function requirements(req, permission) {
   const path = String(req.originalUrl || req.url).split("?")[0].replace(/\/+$/, "");
   if (path === "/api/staff/room-service-orders") return ["pos", "pms"];
+  if (path.startsWith("/api/staff/printing/")) return ["pos"];
   if (/^\/api\/staff\/(?:reservations|ordering-settings|table-master)(?:\/|$)/.test(path)) return ["pos"];
   if (/^\/api\/staff\/(?:room-management|room-booking)\//.test(path) && permission.startsWith("settings.")) return ["pms"];
   if (/^\/api\/staff\/qr-orders(?:\/|$)/.test(path) || permission.startsWith("qr.")) return ["qr_ordering", "pos"];

@@ -124,6 +124,9 @@ allow("collect","PATCH /orders/:id/mark-paid","PATCH /orders/:id/mark-family-pai
 allow("collect","GET /cashier/quote/:id","GET /cashier/receipt/:id","GET /cashier/shifts","POST /cashier/shifts");
 allow("take","GET /operations/floor","POST /operations/floor");
 allow("take","GET /orders/offline","POST /orders/offline");
+allow("orders","GET /printing/orders","POST /printing/orders");
+allow("board","GET /printing/board","POST /printing/board");
+allow("bill","POST /printing/counter");
 allow("collect","GET /operations/checks","POST /operations/checks");
 allow("reports","GET /cashier/day");
 allow("support","GET /support-requests","PATCH /support-requests/:id/status");

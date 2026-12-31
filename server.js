@@ -484,6 +484,7 @@ app.use((req,res,next)=>{
   });
 });
 
+app.use("/api/thermal", require("./routes/staff-printing").stationRouter());
 app.use(globalLimiter);
 
 
@@ -550,6 +551,7 @@ app.use("/api/public/assistant", publicAssistantRoute);
 app.use("/api/auth", authRoute);
 app.use("/api/staff/login", createStaffLoginLimiter());
 app.use("/api/staff", staffReadLimiter, staffMutationLimiter);
+app.use("/api/staff/printing", require("./routes/staff-printing").buildPrinting());
 app.use("/api/staff", require("./utils/notification-live").broadcastStaffWrites);
 app.use("/api/staff/owner", require("./routes/staff-owner").buildOwnerRouter());
 app.use("/api/staff/catalogue", require("./routes/staff-catalogue").buildCatalogueRouter());

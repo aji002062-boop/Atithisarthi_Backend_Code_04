@@ -21,6 +21,10 @@ function access(job,route,body={},rights=presets[job],restricted=false){
 }
 for(const [job,rights] of Object.entries(presets)){
   test(job+" has only assigned tasks",()=>{
+    assert.equal(access(job,"GET printing/orders"),rights.includes("orders"));
+    assert.equal(access(job,"POST printing/board"),rights.includes("prepare")||rights.includes("serve"));
+    assert.equal(access(job,"POST printing/settings"),false);
+    assert.equal(access(job,"POST printing/counter"),rights.includes("bill"));
     assert(valid(job,rights));
     for(const route of ["GET me","POST logout","GET notifications/summary"])assert(access(job,route));
     for(const route of ["GET team","POST team","PATCH team/2","PUT payment-gateway","POST tables",
