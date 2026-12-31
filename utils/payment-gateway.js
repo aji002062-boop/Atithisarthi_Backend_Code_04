@@ -140,18 +140,45 @@ function assertRazorpayRuntimeOptions(options) {
   }
 }
 
-function refundRefusal(error,status) {
+// Return only fixed vocabulary to the owner. Razorpay descriptions may
+// include merchant references or arbitrary parameters, even in TEST.
+function testRefundDiagnostic(error) {
+  if(!error || typeof error!=="object")return "No structured Razorpay error. Check the merchant dashboard.";
+  const tags=[];
+  for(const field of ["code","source","step","reason","field","description"]){
+    const value=String(error[field]||"").slice(0,500).toLowerCase();
+    const safeWords=new Set(("bad request error server gateway merchant bank customer business account invalid input " +
+      "refund refunds payment payments amount failed failure code source step reason field order transaction transactions " +
+      "mode test live captured authorized settled settlement available balance funds blocked debit credit insufficient " +
+      "not less than below greater high low minimum maximum exceed exceeded limit reached only allowed partial full " +
+      "permitted restricted forbidden international domestic currency inr paise rupees minimum amount support supported " +
+      "disabled activated active access enabled permissions permission feature service unavailable please contact " +
+      "speed normal instant receipt idempotency idempotent key send retry request different same duplicate already " +
+      "processing processed another exists currently being refunded progress pending timeout time expired after before " +
+      "older hours days minutes months number attempts pay details method api action period format characters " +
+      "required mandatory valid length unique must cannot be initiated initiate create created unable perform " +
+      "something went wrong again later try internal authentication verification kyc completed on for with " +
+      "can this is at least of more no has been your you and should have do from to").split(" "));
+    const words=value.split(/[^a-z0-9]+/).filter(word=>safeWords.has(word)||/^\d{1,3}$/.test(word));
+    if(words.length)tags.push(field+"="+words.join(" ").slice(0,165));
+  }
+  return tags.length?tags.join(" · "):"Unrecognized Razorpay error. Check the merchant dashboard.";
+}
+
+function refundRefusal(error,status,isTest) {
   const detail=String(error?.description||"").slice(0,500);
   const reason=String(error?.reason||"");
-  if(status!==400 || error?.code!=="BAD_REQUEST_ERROR" ||
-    /already|duplicate|receipt|idempoten|in.progress|concurrent|processing|busy|timeout|try again|retry|pending|conflict|internal error/i.test(detail+" "+reason))return null;
+  if(status!==400 || error?.code!=="BAD_REQUEST_ERROR" || !detail ||
+    /already|duplicate|receipt|idempoten|in.progress|concurrent|processing|busy|timeout|try again|retry|pending|conflict|internal error|went wrong|temporar|later|unknown/i.test(detail+" "+reason))return null;
   if(/insufficient|not enough|balance.*(low|enough|less|sufficient|available)|balance_exceeded/i.test(detail+" "+reason))return "balance";
   if(/(older|old payment|too old|refund period|time limit|expired|[0-9]+\s*(days?|months?|hours?)|refund window)/i.test(detail))return "window";
-  if(/test (mode|payment|transaction)|in test|test_mode/i.test(detail+" "+reason))return "test_restriction";
+  if(isTest && /test (mode|payment|transaction)|in test|test_mode/i.test(detail+" "+reason))return "test_restriction";
   if(/(partial|full|method|gateway).*(refund|supported|allowed|not possible)|refund.*(method|partial|not supported)/i.test(detail))return "method";
   if(/(maximum|limit|number of refunds|exceed)/i.test(detail))return "limit";
   if(/minimum|at least|less than/i.test(detail))return "minimum";
-  if(/(disabled|not enabled|not activated|not permitted|not allowed|not eligible|restricted)/i.test(detail))return "account";
+  if(/(disabled|not enabled|not activated|not permitted|not allowed|not eligible|restricted|not active|not authorised|not authorized)/i.test(detail))return "account";
+  if(isTest && (/invalid|mandatory|not valid|required|cannot be|must be|not possible|not available|not applicable|not permissible|not accept|denied|not configured/i.test(detail) ||
+    /^(input_validation_failed|invalid_request_error|invalid_request|invalid_parameter|payment_not_refundable)$/.test(reason)))return "test_restriction";
   return null;
 }
 
@@ -484,16 +511,10 @@ function createRazorpayCredentialAdapter({
       const error = providerRequestError(response, creating ? "PROVIDER_ORDER_REJECTED" : "PROVIDER_LOOKUP_FAILED");
       if (requestOptions.method==="POST" && path.endsWith("/refund")) {
         // Do not surface arbitrary provider text, account details or credentials.
-        error.refusalCode=refundRefusal(data?.error,response.status);
+        const isTest=options.keyId.startsWith("rzp_test_");
+        error.refusalCode=refundRefusal(data?.error,response.status,isTest);
         error.refundNotice="Review this request in the merchant dashboard.";
-        if(options.keyId.startsWith("rzp_test_") && response.status===400){
-          const detail=String(data?.error?.description||"");
-          // TEST-only diagnostic. Exclude merchant IDs, addresses, URLs, long
-          // numbers, credentials and other dynamic values from provider text.
-          if(/^[a-zA-Z0-9 ,.'()-]{5,160}$/.test(detail) && /refund|payment|amount|transaction/i.test(detail) &&
-             !/\d{4}|[a-z]{19}|(key|secret|token|phone|email|password|contact|pin|card|account number)/i.test(detail))
-            error.refundNotice=detail;
-        }
+        if(isTest && response.status===400)error.refundNotice=testRefundDiagnostic(data?.error);
       }
       if (creating && ![400, 401, 403, 422, 429].includes(response.status)) {
         error.code = "PROVIDER_OUTCOME_UNKNOWN";

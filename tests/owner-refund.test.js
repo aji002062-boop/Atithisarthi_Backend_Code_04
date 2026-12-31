@@ -185,11 +185,12 @@ test("owner refund API with committed reservations, strict merchant scope and si
   });
   await t.test("an absent TEST receipt can only resume the identical owner request after a fresh balance check",async()=>{
     await pool.query("truncate food_payment_refunds; update merchant set mode='TEST',key_id='rzp_test_fixture'");
-    mode="TEST";remote.length=0;posts.length=0;decline={code:"BAD_REQUEST_ERROR",description:"Duplicate payment receipt for pay_confidential"};
+    mode="TEST";remote.length=0;posts.length=0;decline={code:"BAD_REQUEST_ERROR",description:"Duplicate payment receipt for pay_confidential9123456789"};
     const requestId=id();
     const first=await submit({requestId});
     assert.match(first.body.message,/unconfirmed.*HTTP 400/);
-    assert.doesNotMatch(first.body.message,/confidential/);
+    assert.match(first.body.message,/duplicate payment receipt/);
+    assert.doesNotMatch(first.body.message,/confidential|9123456789/);
     const resume={requestId,resumeTest:true};
     assert.equal((await submit(resume)).code,409);
     await pool.query("update food_payment_refunds set created_at=now()-interval '5 minutes'");
