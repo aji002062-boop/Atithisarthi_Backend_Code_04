@@ -156,7 +156,7 @@ Global activation remains locked. Each website requires explicit commercial appr
 
 LIVE requires commercial food ordering, a production runtime and the active original per-property LIVE merchant with webhook credentials. Pausing new online checkout alone does not prevent returning an existing payment. The global SaaS activation switch stays separate. No database migration is required on systems with the two existing property refund migrations.
 
-Use **Review payments** to reload webhook results. **Check status** reconciles a pending or unknown request against the original merchant. Never submit a replacement after a timeout. If no matching receipt appears, escalate with the merchant reference and timestamp. Only processed refunds reduce net sales. The original order, captured payment and invoice remain intact.
+Use **Review payments** to reload webhook results. **Check status** reconciles a pending or unknown request against the original merchant. Never submit a replacement after a timeout. For TEST only, between one minute and one hour after an unknown response, a matching provider balance with no receipt lets the original owner reauthorize the identical request with the original idempotency key. For unresolved LIVE requests, escalate with the merchant reference and timestamp. Only processed refunds reduce net sales. The original order, captured payment and invoice remain intact.
 
 ### Automatic refund reconciliation
 

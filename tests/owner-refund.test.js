@@ -87,7 +87,7 @@ test("owner refund API with committed reservations, strict merchant scope and si
     authRefreshCookieSecure:true,perHotelPaymentGatewayEnabled:true,perHotelPaymentGatewayRequireExplicitPolicy:true,
     paymentGatewayEnabled:true,paymentWebhookWorkerEnabled:true});
   const original=resolver.resolvePaymentGateway;
-  let allowed=true,wrongMerchant=false,lose=false,reject=false,lag=false;
+  let allowed=true,wrongMerchant=false,lose=false,reject=false,lag=false,mode="LIVE",decline=false;
   t.mock.method(commercial,"currentRelease",async()=>allowed);
   t.mock.method(tenant,"withTenantTransaction",transaction);
   t.mock.method(resolver,"resolvePaymentGateway",opts=>original({...opts,repository:{
@@ -104,8 +104,9 @@ test("owner refund API with committed reservations, strict merchant scope and si
     const body=JSON.parse(init.body);
     assert.equal(init.headers["X-Refund-Idempotency"],body.receipt);
     const row=(await pool.query("select * from food_payment_refunds where request_id=$1",[body.receipt])).rows[0];
-    assert.equal(row.status,"unknown");assert.equal(row.mode,"LIVE");assert.equal(Number(row.amount_minor),body.amount);
+    assert.equal(row.status,"unknown");assert.equal(row.mode,mode);assert.equal(Number(row.amount_minor),body.amount);
     posts.push(body);
+    if(decline)return Response.json({error:{description:"Insufficient balance and confidential merchant details"}},{status:400});
     const result={id:"rfnd_"+posts.length,payment_id:"pay_A",currency:"INR",status:reject?"failed":"processed",
       amount:body.amount,receipt:body.receipt};
     remote.push(result);
@@ -116,13 +117,13 @@ test("owner refund API with committed reservations, strict merchant scope and si
   delete require.cache[require.resolve("../payments/owner-review")];
   const {registerReview}=require("../payments/owner-review");
   registerReview({get(){},post(path,...handlers){routes[path]=handlers.at(-1);}},async()=>({
-    mode:"LIVE",status:"ACTIVE",resolutionMode:"PER_PROPERTY",liveRefundAllowed:allowed,
+    mode,status:"ACTIVE",resolutionMode:"PER_PROPERTY",liveRefundAllowed:allowed,
     perHotelFeatureEnabled:true,webhookConfigured:true,configured:true,secretConfigured:true,
     accountId:account,merchantRef:"qa",credentialRef:"v1"
   }));
   const submit=async(patch={},role="owner",propertyId="7",path="/refund")=>{
     const body=path==="/refund"?{intentId,requestId:id(),amountMinor:100,refundedMinor:0,reason:"customer_request",
-      orderId:"42",refundType:"partial",currentPin:"683159",confirmLive:true,...patch}:{intentId};
+      orderId:"42",refundType:"partial",currentPin:"683159",...(mode==="TEST"?{confirmTest:true}:{confirmLive:true}),...patch}:{intentId};
     const req={body,authPrincipal:{role,principal_type:"hotel_staff",tenant_id:tenantId,property_id:propertyId,
       hotel_slug:"qa",principal_id:"5"},staffRole:role,staffHotelSlug:"qa",staffPlan:{allowed:true},authSession:{session_id:id()}};
     attachTenantRequestContext(req,{tenantId,propertyId,propertySlug:"qa",source:"staff"});
@@ -158,6 +159,7 @@ test("owner refund API with committed reservations, strict merchant scope and si
     lose=true;
     assert.match((await submit({refundedMinor:100})).body.message,/unconfirmed/);
     lose=false;
+    assert.equal((await submit({resumeTest:true,refundedMinor:100})).code,400);
     assert.equal((await submit({refundedMinor:100})).code,409);
     assert.equal(posts.length,2);
     assert.match((await check()).body.message,/processed/);
@@ -180,5 +182,26 @@ test("owner refund API with committed reservations, strict merchant scope and si
     assert.equal(posts.length,4);
     assert.deepEqual((await pool.query("select * from orders")).rows,initial.rows);
     assert.equal((await pool.query("select sum(amount_minor) amount from food_payment_refunds where status='processed'")).rows[0].amount,"3150");
+  });
+  await t.test("an absent TEST receipt can only resume the identical owner request after a fresh balance check",async()=>{
+    await pool.query("truncate food_payment_refunds; update merchant set mode='TEST',key_id='rzp_test_fixture'");
+    mode="TEST";remote.length=0;posts.length=0;decline=true;
+    const requestId=id();
+    const first=await submit({requestId});
+    assert.match(first.body.message,/HTTP 400.*balance/);
+    assert.doesNotMatch(first.body.message,/confidential/);
+    const resume={requestId,resumeTest:true};
+    assert.equal((await submit(resume)).code,409);
+    await pool.query("update food_payment_refunds set created_at=now()-interval '5 minutes'");
+    assert.equal((await check()).body.resumeTest.requestId,requestId);
+    for(const patch of [{amountMinor:101},{reason:"duplicate"},{requestId:id()}])
+      assert.equal((await submit({...resume,...patch})).code,409);
+    assert.equal(posts.length,1);
+    decline=false;
+    assert.match((await submit(resume)).body.message,/processed/);
+    assert.deepEqual(posts[0],posts[1]);
+    assert.equal((await submit(resume)).code,409);
+    assert.equal((await pool.query("select * from food_payment_refunds")).rowCount,1);
+    assert.equal(posts.length,2);
   });
 });

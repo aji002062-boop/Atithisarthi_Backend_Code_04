@@ -467,6 +467,17 @@ function createRazorpayCredentialAdapter({
     if (!response.ok) {
       const creating = path === "/orders" && requestOptions.method === "POST";
       const error = providerRequestError(response, creating ? "PROVIDER_ORDER_REJECTED" : "PROVIDER_LOOKUP_FAILED");
+      if (requestOptions.method==="POST" && path.endsWith("/refund")) {
+        // Do not surface arbitrary provider text, account details or credentials.
+        const details=String(data?.error?.description || "");
+        error.refundNotice=/insufficient|balance.*(low|enough|less|sufficient|available)/i.test(details)
+          ? "Check the merchant's available refund balance."
+          : /old payment|older than|too old|refund period|time limit/i.test(details)
+            ? "Check the provider's refund window for this payment."
+            : /already|duplicate|in progress/i.test(details)
+              ? "Check for an existing refund on the merchant account."
+              : "Review this request in the merchant dashboard.";
+      }
       if (creating && ![400, 401, 403, 422, 429].includes(response.status)) {
         error.code = "PROVIDER_OUTCOME_UNKNOWN";
         error.uncertain = true;
