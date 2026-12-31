@@ -26,4 +26,11 @@ function kitchenRounds(order) {
   };
 }
 
-module.exports = { kitchenRounds };
+// The scoped history query already joins rounds. For the legacy batch
+// lookup, QR submissions have a reference instead of a POS sequence.
+function needsRoundLookup(order) {
+  return order.order_type === "dine-in" && Array.isArray(order.items) &&
+    order.items.some(item => item?.orderRoundSequence || item?.qrSubmissionReference);
+}
+
+module.exports = { kitchenRounds, needsRoundLookup };

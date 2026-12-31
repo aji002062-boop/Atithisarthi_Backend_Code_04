@@ -3,7 +3,27 @@ const test=require("node:test"),assert=require("node:assert/strict"),fs=require(
 const {randomUUID:id}=require("node:crypto");
 const {Pool}=require("pg");
 const {kitchen,receipt}=require("../utils/thermal-slips");
-const {kitchenRounds}=require("../utils/kitchen-rounds");
+const {kitchenRounds,needsRoundLookup}=require("../utils/kitchen-rounds");
+test("staff history keeps joined QR additions even without a POS sequence on the invoice lines",async()=>{
+ const ref="qr-extra";
+ const ticket={id:362,order_type:"dine-in",status:"cancelled",items:[
+   {name:"Tea",qrSubmissionReference:"first"},{name:"Dosa",qrSubmissionReference:ref}
+ ]};
+ const rounds=[{sequence_number:2,status:"new",items:[{name:"Dosa",qrSubmissionReference:ref}]}];
+ assert.equal(needsRoundLookup(ticket),true);
+ assert.equal(needsRoundLookup({...ticket,items:[{orderRoundSequence:2}]}),true);
+ assert.equal(needsRoundLookup({...ticket,items:[null,{name:"Tea"}]}),false);
+ assert.equal(needsRoundLookup({...ticket,order_type:"standard"}),false);
+ const src=fs.readFileSync(__dirname+"/../routes/staff.js","utf8");
+ const context={getTenantRequestScope:()=>({}),decodeOrderHistory:value=>value};
+ require("node:vm").runInNewContext(src.slice(src.indexOf("async function readScopedStaffOrders("),
+   src.indexOf("function canReadScopedStaffOrders(")),context);
+ const req={dashboardRead:{limit:120,orders:[{ticket,rounds}]}};
+ const snapshot=await context.readScopedStaffOrders(req,{hotelSlug:"qa",limit:120});
+ const history=kitchenRounds({...snapshot.orders[0],_orderRounds:snapshot.rounds.get("362")});
+ assert.deepEqual(history.items.map(i=>i.orderRoundSequence),[undefined,2]);
+ assert.equal(history.rounds[0].status,"cancelled");
+});
 test("QR rounds split identical dishes by submission, and full cancellation closes all KDS tickets without rewriting history",()=>{
  const items=[{name:"Tea",qrSubmissionReference:"a"},{name:"Tea",qrSubmissionReference:"b"}];
  const rounds=[{sequence_number:2,status:"new",items:[items[1]]}];

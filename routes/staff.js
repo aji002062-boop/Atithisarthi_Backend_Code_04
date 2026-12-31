@@ -104,7 +104,7 @@ const {
 const {
   getStaffTenantMutationClient
 } = require("../utils/tenant-route-database");
-const { kitchenRounds } = require("../utils/kitchen-rounds");
+const { kitchenRounds, needsRoundLookup } = require("../utils/kitchen-rounds");
 const {
   ORDER_CREATION_SCOPES,
   buildOrderCreationRequestFingerprint,
@@ -3427,7 +3427,7 @@ async function readScopedStaffOrders(req, {hotelSlug, limit, rangeStart, kitchen
   const staffById = new Map(), rounds = new Map(), checkedOut = new Set();
   for (const {ticket, creator, rounds: entries, closed} of rows) {
     if (creator) staffById.set(String(creator.id), buildResolvedStaffUserResponse(creator));
-    if (entries && (kitchen || (ticket.order_type === "dine-in" && ticket.items?.some?.(item => item.orderRoundSequence)))) {
+    if (entries && (kitchen || ticket.order_type === "dine-in")) {
       rounds.set(String(ticket.id), entries);
     }
     if (closed) checkedOut.add(String(ticket.room_booking_id));
@@ -4046,8 +4046,7 @@ router.get("/orders", requireStaffAuth, requireStaffFoodModule, async (req, res)
       [staffById, rounds] = await timeDatabaseCall(res, () => Promise.all([
         getOrderCreatedByStaffMap(supabase, safeOrders),
         fetchStaffOrderRoundsByOrderIds({
-          hotelSlug, orderIds: safeOrders.filter(order => order.order_type === "dine-in" &&
-            order.items?.some?.(item => item.orderRoundSequence)).map(order => order.id)
+          hotelSlug, orderIds: safeOrders.filter(needsRoundLookup).map(order => order.id)
         })
       ]));
     }
