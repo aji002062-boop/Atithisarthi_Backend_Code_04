@@ -30,12 +30,13 @@ function drawTaxInvoice(data,{rect,rule,text,block}) {
   const state=d=>d.state+" / "+states[d.state];
   const money=n=>"INR "+(n/100).toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2});
   const mutedText=(v,x,y,w)=>text(v,x,y,w,9,700,muted);
-  const preview=data.preview===true;
+  const preview=data.preview===true, rehearsal=data.rehearsal===true;
   rect(0,0,596,8,teal,0);
   text("ServeHotels",40,53,170,17,700,teal);
   text(preview?"PREVIEW  /  NOT FOR TAX USE":data.duplicate?"DUPLICATE FOR SUPPLIER":"ORIGINAL FOR RECIPIENT",215,51,340,10,700,preview?"#944700":teal,true);
   rule(71);
-  text(preview?"Tax invoice preview":"Tax invoice",40,111,310,25,700);
+  text(rehearsal?"QA tax invoice":preview?"Tax invoice preview":"Tax invoice",40,111,310,25,700);
+  if(rehearsal)text("TEST ONLY / VOID / NOT FOR TAX USE",40,131,287,10,700,"#99421a");
   text(preview?"UNNUMBERED":serial,342,98,213,15,700,teal,true);
   text((preview?"Preview date  ":"Invoice date  ")+date(data.issued)+" IST",320,120,235,10,400,muted,true);
   function identity(p,x,title){
@@ -44,7 +45,7 @@ function drawTaxInvoice(data,{rect,rule,text,block}) {
     block(p.name,x+12,185,228,11,2,700);
     block(p.address,x+12,222,228,9.5,3);
     text(state(p)+"  /  "+p.pin,x+12,268,228,9.5);
-    text(p.gstin?"GSTIN  "+p.gstin:"Unregistered recipient",x+12,287,228,10,700,teal);
+    text(p.gstin?"GSTIN  "+(rehearsal?p.gstin.slice(0,2)+"XXXXXXXXXXXXX":p.gstin):"Unregistered recipient",x+12,287,228,10,700,teal);
     if(p.email)text(p.email,x+12,303,228,9,400,muted);
   }
   identity(s,40,"SUPPLIER");
@@ -78,29 +79,29 @@ function drawTaxInvoice(data,{rect,rule,text,block}) {
   rect(264,582,291,45,pale);
   text("Invoice total",277,610,100,12,700,teal);
   text(money(data.total),381,610,162,14,700,teal,true);
-  mutedText(preview?"PREVIEW ONLY":"PAYMENT RECORD",40,603,204);
-  text(preview?"No payment or tax document issued":label(data.method)+" / ending "+data.reference,40,622,211,10,700);
+  mutedText(rehearsal?"TEST / VOID":preview?"PREVIEW ONLY":"PAYMENT RECORD",40,603,204);
+  text(preview||rehearsal?"No payment or tax document issued":label(data.method)+" / ending "+data.reference,40,622,211,10,700);
   rule(652);
   if(preview){
     text(data.example?"FICTIONAL DATA  /  SAMPLE":"ESTIMATE  /  NOT ISSUED",40,681,243,11,700,"#944700");
     block("This preview has no invoice number and cannot be used to claim input tax credit.",40,704,228,10,3,400,muted);
   }else{
-    mutedText("SUBSCRIPTION RECEIPT",40,681,222);
-    text(data.number,40,702,242,9);
-    block("The original invoice total is preserved. Any subsequent adjustment is separate.",40,726,225,9,3,400,muted);
+    mutedText(rehearsal?"ROLLED BACK":"SUBSCRIPTION RECEIPT",40,681,222);
+    text(rehearsal?"No receipt or fiscal number retained.":data.number,40,702,242,9);
+    block(rehearsal?"Fictional test only. Do not sign, send to a client or claim input tax credit.":"The original invoice total is preserved. Any subsequent adjustment is separate.",40,726,225,9,3,400,muted);
   }
   text("For "+s.name,306,681,249,10,700,ink,true);
   rect(353,732,202,1,line,0);
   text(s.signatory,306,750,249,10,700,ink,true);
   text("Authorised signatory",306,765,249,9,400,muted,true);
   rule(785);
-  text(preview?"PREVIEW ONLY":"ServeHotels   /   SaaS billing",40,807,325,9,700,muted);
+  text(rehearsal?"TEST ONLY / VOID":preview?"PREVIEW ONLY":"ServeHotels   /   SaaS billing",40,807,325,9,700,muted);
   text("1  /  1",462,807,93,9,700,muted,true);
 }
 
 async function render(data) {
   const invoice=data.kind==="invoice";
-  const title=data.gst?(data.preview?"Invoice preview":"Tax invoice"):invoice?"Subscription invoice":"Client handover";
+  const title=data.rehearsal?"QA ONLY - VOID":data.gst?(data.preview?"Invoice preview":"Tax invoice"):invoice?"Subscription invoice":"Client handover";
   const urls=invoice?[]:links(data);
   const qrs=await Promise.all(urls.map(([,url])=>QR.toBuffer(url,{margin:3,width:360,errorCorrectionLevel:"M"})));
   const doc=new PDFDocument({size:"A4",margin:0,info:{Title:title,Author:"ServeHotels"}});

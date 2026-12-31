@@ -21,6 +21,46 @@ module.exports=async function(t,{db,store,tx,req,scoped,tenant,other,contract,in
     [id,"SH-"+id,tenant,contract,at,net,tax,tax+net,snapshot]);
   return id;
  };
+ await t.test("private GST rehearsal uses the tax trigger and restores profiles, invoices and the register",async()=>{
+   // The fixture supplies only the unrelated control-plane command envelope.
+   // Fiscal reads, profile writes, savepoints and invoice triggers use PostgreSQL.
+   const {previewTerms}=require("../saas/term-rehearsal");
+   const {response}=require("../saas/gst-rehearsal");
+   const conn=await db.connect();
+   const info={tenantId:tenant,privateClient:true,managed:true,commercialActivation:false,isPubliclyActive:false,
+    legacyEnrolled:false,displayName:"Example QA",state:"suspended",propertySlug:"qa-demo",revision:1};
+   const selection={tenantId:tenant,contractId:contract,includeGst:true};
+   const c={query:async(sql,args)=>{
+     const ret=result=>({rows:[{result}]});
+     if(sql.includes("issue_stepup"))return ret({token:randomUUID()});
+     if(!sql.toLowerCase().startsWith("select saas_control.execute"))return conn.query(sql,args);
+     const op=args[2],payload=JSON.parse(args[3]);
+     if(op==="plans.create")return ret({...payload,planVersionId:randomUUID()});
+     if(op==="plans.list")return ret({plans:[]});
+     const n=(await conn.query("select count(*)::int n from saas_control.gst_issues")).rows[0].n;
+     if(op==="tenants.get")return ret({tenant:info,domains:[],release:{publicEnabled:false},invoices:Array(n),
+       subscription:{contractId:n?contract+"-"+n:contract,status:"expired",recordedStatus:n?"paid_active":"trialing",
+       contract:{interval:"month",amountMinor:199900,currency:"INR",taxReviewed:true}}});
+     assert.equal(op,"subscriptions.change");
+     if(n===1&&payload.reference===c.first)throw Object.assign(Error(),{code:"23505",constraint:"private_receipt_reference"});
+     c.first=payload.reference;
+     const id=await insert({via:conn});
+     return ret({tenantId:tenant,invoiceId:id,number:"SH-"+id,contractId:contract+"-"+(n+1),customerCharged:false,
+       periodStart:"2026-0"+(n+1)+"-01",periodEndsAt:"2026-0"+(n+2)+"-01",totalMinor:payload.amountMinor});
+   }};
+   try{
+     await conn.query("begin");
+     const result=await previewTerms(c,req.authSession,selection);
+     const data=await response(result);
+     assert.deepEqual(data.samples.map(x=>x.taxes),[{cgst:17991,sgst:17991},{igst:35982}]);
+     assert.equal(data.gstRecords,undefined);
+     for(const item of data.samples)for(const key of ["original","supplier"])assert.match(item[key],/^JVBERi0/);
+     assert.equal((await conn.query("select * from saas_control.gst_profiles")).rowCount,0);
+     assert.equal((await conn.query("select * from saas_control.gst_issues")).rowCount,0);
+     assert.equal((await conn.query("select * from saas_control.audit_events")).rowCount,0);
+     await assert.rejects(response({...result,rolledBack:false}));
+   }finally{await conn.query("rollback");conn.release();}
+ });
  await t.test("GST identity checks, Indian state, SAC, credential and scope requirements",async()=>{
    const valid={action:"supplier",details:seller,password:randomUUID(),version:0,confirmed:true,tenantId:tenant};
    assert.equal(gst.parse(valid).details.gstin,seller.gstin);

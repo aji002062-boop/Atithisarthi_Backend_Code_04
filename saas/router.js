@@ -228,7 +228,8 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
   router.post("/preview-terms",stepupLimiter,guarded(async (req,res)=>{
     const {password,...selection}=require("./term-rehearsal").input.parse(req.body);
     await reauthenticate(req,password);
-    const data=await store.previewTerms(req,selection);
+    const result=await store.previewTerms(req,selection);
+    const data=selection.includeGst?await require("./gst-rehearsal").response(result):result;
     return res.json({success:true,data});
   }));
   router.post("/test-billing-evidence", guarded(async (req, res) => {

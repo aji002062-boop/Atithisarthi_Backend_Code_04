@@ -21,6 +21,22 @@ test("preview refuses scope overrides, real receipt attributes, malformed amount
   await assert.rejects(previewTerms({query:async()=>{calls++;return {rows:[{result:{tenant,subscription:{contractId:randomUUID()}}}]};}},{},selection));
   assert.equal(calls,1);
 });
+test("GST rehearsal rejects a supplied price, a second action and non-private or published businesses",async()=>{
+  const preview={tenantId,contractId,includeGst:true,password:"fixture-only"};
+  assert(input.safeParse(preview).success);
+  for(const extra of [{planVersionId:randomUUID()},{amountMinor:1},{includePrivateReview:true},{reference:"x"},{supplier:{}}])
+    assert(!input.safeParse({...preview,...extra}).success);
+  const qa={...tenant,managed:true,legacyEnrolled:false,displayName:"Example QA",propertySlug:"qa-demo",commercialActivation:false,state:"suspended"};
+  for(const extra of [{privateClient:false},{state:"approved_for_test"},{commercialActivation:true},{legacyEnrolled:true},
+    {propertySlug:"live-business"},{displayName:"Current hotel"},{isPubliclyActive:true}]){
+    const history=[];
+    const before={tenant:{...qa,...extra},subscription:{contractId,status:"expired",recordedStatus:"trialing",contract:{}},
+      release:{publicEnabled:false},invoices:[]};
+    await assert.rejects(previewTerms({query:async sql=>{history.push(sql);return {rows:[{result:before}]};}},
+      {},{tenantId,contractId,includeGst:true}));
+    assert(history.every(sql=>sql.startsWith("select saas_control.execute")||sql.startsWith("SAVEPOINT")||sql.startsWith("ROLLBACK")));
+  }
+});
 test("preview always discards intermediate writes even on failed grants",async()=>{
   const calls=[];
   const client={query:async sql=>{

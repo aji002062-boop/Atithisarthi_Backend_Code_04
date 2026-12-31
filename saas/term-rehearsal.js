@@ -4,17 +4,21 @@ const {z}=require("zod");
 
 // A preview can only exercise the same grant-checked procedure as a real
 // private term. No supplied receipt, idempotency key or proof is accepted.
-const input=z.object({
+const input=z.union([z.object({
+  tenantId:z.string().uuid(),contractId:z.string().uuid(),includeGst:z.literal(true),password:z.string().min(8).max(256)
+}).strict(),z.object({
   tenantId:z.string().uuid(),contractId:z.string().uuid(),planVersionId:z.string().uuid(),
   amountMinor:z.number().int().positive().max(2000000000000),
   includePrivateReview:z.boolean().optional(),
   password:z.string().min(8).max(256)
-}).strict();
+}).strict()]);
 function ensure(ok) {
   if (!ok) throw Object.assign(new Error("Invalid subscription preview"),{code:"TASK8_CONTRACT_CONFLICT"});
 }
 async function previewTerms(client,session,selection,guard=false) {
-  const {tenantId,planVersionId,amountMinor}=selection;
+  const {tenantId}=selection;
+  let {planVersionId,amountMinor}=selection;
+  let gst;
   const auth=[session.session_id,session.version];
   const op="subscriptions.change";
   const execute="select saas_control.execute($1::uuid,$2::bigint,$3::text,$4::jsonb,$5::text,$6::text) as result";
@@ -32,6 +36,11 @@ async function previewTerms(client,session,selection,guard=false) {
         [...auth,operation,payload])).rows[0].result.token;
       return (await client.query(execute,[...auth,operation,payload,randomUUID(),proof])).rows[0].result;
     }
+    if(selection.includeGst){
+      ensure(!selection.includePrivateReview);
+      gst=await require("./gst-rehearsal").stage(client,session,before,authorized);
+      ({planVersionId,amountMinor}=gst);
+    }
     let contractId=selection.contractId;
     const apply=async reference=>{
       const payload=JSON.stringify({tenantId,planVersionId,contractId,amountMinor,reference,
@@ -40,6 +49,7 @@ async function previewTerms(client,session,selection,guard=false) {
       ensure(data?.tenantId===tenantId && data.customerCharged===false && data.contractId &&
         data.invoiceId && data.number && Number(data.totalMinor)===amountMinor &&
         Date.parse(data.periodEndsAt)>Date.parse(data.periodStart));
+      if(gst)await gst.capture(data.invoiceId);
       contractId=data.contractId;
       terms.push({periodStart:data.periodStart,periodEndsAt:data.periodEndsAt,totalMinor:amountMinor});
     };
@@ -100,6 +110,11 @@ async function previewTerms(client,session,selection,guard=false) {
     after.release.reviewed===before.release.reviewed && after.tenant.isPubliclyActive===false &&
     after.domains.length===before.domains.length && after.release.releaseDomain===before.release.releaseDomain &&
     after.release.orderingRequested===before.release.orderingRequested);
-  return {terms,duplicateBlocked,rolledBack:true,customerCharged:false,privateReview};
+  const result={terms,duplicateBlocked,rolledBack:true,customerCharged:false,privateReview};
+  if(gst){
+    ensure(after.tenant.commercialActivation===false && after.release.publicEnabled===false);
+    result.gstRecords=await gst.verifyRollback();
+  }
+  return result;
 }
 module.exports={input,previewTerms};
