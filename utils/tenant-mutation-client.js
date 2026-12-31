@@ -423,7 +423,18 @@ class TenantMutationBuilder {
         ? JSON.stringify(value) : value);
       return `${quoteIdentifier(column)} = $${values.length}`;
     });
-    return `UPDATE public.${quoteIdentifier(this.table, "table")} SET ${assignments.join(", ")}${this.buildFilters(values)}`;
+    let sql = `UPDATE public.${quoteIdentifier(this.table, "table")} SET ${assignments.join(", ")}${this.buildFilters(values)}`;
+    if (this.table === "order_rounds" && columns.includes("status")) {
+      // Round versions do not advance on parent cancellation. Serialize
+      // against cancellation as well as concurrent round edits.
+      sql += `${this.filters.length ? " AND" : " WHERE"} EXISTS (
+        SELECT 1 FROM public.orders AS parent
+        WHERE parent.tenant_id = order_rounds.tenant_id AND parent.property_id = order_rounds.property_id
+          AND parent.hotel_slug = order_rounds.hotel_slug AND parent.id = order_rounds.order_id::bigint
+          AND parent.status <> 'cancelled' FOR SHARE
+      )`;
+    }
+    return sql;
   }
 
   buildDelete(values) {

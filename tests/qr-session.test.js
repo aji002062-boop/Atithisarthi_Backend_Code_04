@@ -50,6 +50,17 @@ test("cross-site QR session survives checkout and status without exposing the se
   rows.orders[0].kitchen_status = "accepted";
   assert.equal((await read()).editable, false);
   rows.orders[0].kitchen_status = "new";
+  // A whole-order cancellation can leave its addition row at "new".
+  rows.qr_order_submissions[0].round_sequence = 2;
+  rows.order_rounds = [{ hotel_slug: "fixture", order_id: rows.orders[0].id, sequence_number: 2, status: "new" }];
+  rows.orders[0].kitchen_status = "served";
+  assert.equal((await read()).editable, true);
+  rows.orders[0].status = "cancelled";
+  const cancelled = await read();
+  assert.equal(cancelled.status, "cancelled");
+  assert.equal(cancelled.editable, false);
+  rows.orders[0].status = rows.orders[0].kitchen_status = "new";
+  rows.qr_order_submissions[0].round_sequence = 1;
   rows.qr_order_submissions[0].status = "cancelled";
   assert.equal((await read()).editable, false);
   rows.qr_order_submissions[0].status = "new";

@@ -20,6 +20,13 @@ const tickets=`
    select o.id,o.table_number,o.room_number,o.order_entry_type,o.status,
      coalesce(r.sequence_number,1) seq,coalesce(r.source,o.order_source) source,
      coalesce(r.status,o.kitchen_status,'new') stage, coalesce(r.items,o.items) items,
+     case when r.id is null and o.items @? '$[*].qrSubmissionReference' then
+       array(select distinct line->>'qrSubmissionReference'
+         from public.order_rounds q cross join lateral
+           jsonb_array_elements(case when jsonb_typeof(q.items)='array' then q.items else '[]'::jsonb end) lines(line)
+         where ${scope} and q.order_id=o.id::text and q.sequence_number>1
+           and line->>'qrSubmissionReference' is not null)
+     end as qr_additions,
      case when r.id is null then o.note else r.note end note,
      case when r.id is not null then r.created_at else greatest(o.created_at,o.payment_verified_at) end opened,
      (r.id is null and coalesce(o.creation_idempotency_key,'') like 'offline:%') as offline

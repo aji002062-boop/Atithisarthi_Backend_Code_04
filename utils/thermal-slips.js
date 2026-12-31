@@ -11,7 +11,9 @@ function kitchen(row,previous) {
   const round=Number(row.seq), cancelled=row.status==="cancelled" || row.stage==="cancelled";
   const table=clean(row.table_number,50), room=clean(row.room_number,50);
   const location=[table && "Table "+table,room && "Room "+room].filter(Boolean).join(" / ");
-  const lines=list(row.items).filter(x=>x && (round>1 || !Number(x.orderRoundSequence)) && x.kitchenStatus!=="cancelled")
+  const additions=new Set(list(row.qr_additions));
+  const lines=list(row.items).filter(x=>x && (round>1 || (!Number(x.orderRoundSequence) &&
+    !additions.has(x.qrSubmissionReference))) && x.kitchenStatus!=="cancelled")
     .map(x=>({name:clean(x.name,250),qty:Number(x.qty??x.quantity),note:clean(x.note),
       parts:list(x.comboItems).map(p=>clean(p.quantity??p.qty??1,8)+" x "+clean(p.name,180))}))
     .filter(x=>x.name && x.qty>0 && Number.isFinite(x.qty));

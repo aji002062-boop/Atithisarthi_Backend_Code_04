@@ -104,6 +104,7 @@ const {
 const {
   getStaffTenantMutationClient
 } = require("../utils/tenant-route-database");
+const { kitchenRounds } = require("../utils/kitchen-rounds");
 const {
   ORDER_CREATION_SCOPES,
   buildOrderCreationRequestFingerprint,
@@ -2614,9 +2615,8 @@ function buildStaffOrderResponse(
   { includeFinancials = true } = {}
 ) {
   const createdByStaffId = normalizeOrderCreatedByStaffId(order.created_by_staff_id);
-  const items = Array.isArray(order.items) ? order.items : [];
+  const { items, rounds } = kitchenRounds(order);
   const additionPolicy = getStaffOrderAdditionPolicy(order);
-  const rounds = Array.isArray(order._orderRounds) ? order._orderRounds : [];
 
   return {
     id: order.id,
@@ -2688,6 +2688,7 @@ function isTruthyStaffQueryFlag(value) {
 }
 
 function getEffectiveKitchenStatus(order = {}) {
+  if (order.status === "cancelled") return "cancelled";
   const explicitKitchenStatus = normalizeStatusValue(order.kitchen_status);
 
   if (STAFF_KDS_STATUSES.includes(explicitKitchenStatus)) {
@@ -2777,6 +2778,7 @@ function buildStaffKdsOrderResponse(
       roomNumber: baseOrder.roomService?.roomNumber || ""
     },
     status: baseOrder.status,
+    ...(options.forTickets ? { rounds: baseOrder.rounds } : {}),
     version: baseOrder.version,
     note: baseOrder.note,
     items: baseOrder.items,
@@ -2791,8 +2793,7 @@ function buildStaffKdsOrderResponse(
 function buildStaffKdsRoundTickets(order = {}, staffById = new Map(), options = {}) {
   if (order.status === "legacy_closed") return [];
   if (gatewayControlsOrder(order)) return [];
-  const baseOrder = buildStaffKdsOrderResponse(order, staffById, options);
-  const rounds = Array.isArray(order._orderRounds) ? order._orderRounds : [];
+  const { rounds = [], ...baseOrder } = buildStaffKdsOrderResponse(order, staffById, { ...options, forTickets: true });
   if (!rounds.length) return [baseOrder];
 
   const originalItems = (Array.isArray(baseOrder.items) ? baseOrder.items : []).filter(
@@ -2805,8 +2806,7 @@ function buildStaffKdsRoundTickets(order = {}, staffById = new Map(), options = 
     kotReference: `KOT-${order.id}-01`,
     kdsTicketId: `${order.id}:round:1`
   };
-  const additionTickets = rounds.map((round) => {
-    const mappedRound = mapStaffOrderRound(round, options);
+  const additionTickets = rounds.map((mappedRound) => {
     return {
       ...baseOrder,
       items: mappedRound.items,
@@ -3783,6 +3783,16 @@ router.patch(
         kitchenStatus
       }));
       const databaseClient = await getStaffTenantMutationClient(req, supabase);
+      // The tenant client checks and locks the parent in the update statement.
+      // Older PostgREST deployments need an explicit scoped read.
+      if (databaseClient === supabase) {
+        const parent = await supabase.from("orders").select("status")
+          .eq("hotel_slug", hotelSlug).eq("id", orderId).maybeSingle();
+        if (parent.error) throw parent.error;
+        if (!parent.data || parent.data.status === "cancelled") {
+          return res.status(409).json({success:false, code:"ROUND_CHANGED", message:"This order is no longer active. Refresh the kitchen board."});
+        }
+      }
       const { data, error } = await databaseClient
         .from("order_rounds")
         .update({

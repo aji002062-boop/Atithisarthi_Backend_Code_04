@@ -2,6 +2,8 @@
 
 ## Thermal printing and kitchen dispatch
 
+For an acceptance check, send one item from the table QR and add a second item in a separate submission. The first KOT should remain unchanged. Only the second item belongs on the add-on slip, even when both submissions contain the same dish. The counter copy includes both submissions. Cancelling the whole order removes both tickets from the active kitchen board and locks guest editing. Verify each cancellation slip against its original KOT number. Use a different unpaid QA order for cancellation and a separate issued bill for the counter check.
+
 No hotel is enrolled automatically. Apply the thermal_station migration before deploying the API. The migration adds two scoped tables and a boolean plan check. It does not update orders, receipts, permissions or public release flags. To roll back, disconnect stations in Orders → Printers, stop the Windows app, revert the web/API commits and leave the protected tables intact.
 
 * An authorized POS owner pairs one Windows PC per property. Download the app in Orders → Printers, extract it, open ServeHotels Station and paste a new five-minute code. It is single use. Refresh, select the installed Windows queues for kitchen and counter, set 58 or 80 mm independently, save and test both. Confirm paper before enabling any sources. The PC must stay awake and the app running. Signatures and local driver support are a deployment responsibility. Build and test instructions are in frontend/scripts/thermal.

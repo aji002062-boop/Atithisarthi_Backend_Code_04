@@ -3,6 +3,18 @@ const test=require("node:test"),assert=require("node:assert/strict"),fs=require(
 const {randomUUID:id}=require("node:crypto");
 const {Pool}=require("pg");
 const {kitchen,receipt}=require("../utils/thermal-slips");
+const {kitchenRounds}=require("../utils/kitchen-rounds");
+test("QR rounds split identical dishes by submission, and full cancellation closes all KDS tickets without rewriting history",()=>{
+ const items=[{name:"Tea",qrSubmissionReference:"a"},{name:"Tea",qrSubmissionReference:"b"}];
+ const rounds=[{sequence_number:2,status:"new",items:[items[1]]}];
+ const original={status:"new",kitchen_status:"served",items,_orderRounds:rounds};
+ const board=kitchenRounds(original);
+ assert.deepEqual(board.items.map(item=>item.orderRoundSequence),[undefined,2]);
+ assert.equal(board.rounds[0].status,"new");
+ assert.equal(kitchenRounds({...original,status:"cancelled"}).rounds[0].status,"cancelled");
+ assert.equal(rounds[0].status,"new");
+ assert.equal(items[1].orderRoundSequence,undefined);
+});
 test("KOT minimises data, prints removals, separates add-ons and excludes payment holds",()=>{
  const base={id:"34",seq:1,items:[{name:"Tea",qty:3,price:22},{name:"Milk",qty:1,orderRoundSequence:2}],customer_name:"SECRET",note:"\x1bno sugar"};
  const a=kitchen(base);
@@ -97,12 +109,26 @@ test("Actual queued dispatch, tenant RLS, pair, run, deduplicate, correct, cance
  assert.equal((await manual()).duplicate,true);
  await pool.query(`update orders set items='[{"name":"Tea","qty":1}]' where id=11`);
  const updated=(await poll()).job;assert.ok(updated.lines.includes("CANCEL 1 x Tea"));await ack(updated);
- await pool.query(`insert into order_rounds values($1,$2,$3,1,'11',2,'qr','new','[{"qty":1,"name":"Cake"}]','warm')`,keys);
+ const addition=[{qty:1,name:"Cake",qrSubmissionReference:"added"}];
+ // The secure QR RPC appends these items to the parent for billing without
+ // an orderRoundSequence. No revised original should be dispatched.
+ await pool.query(`update orders set items=items || $1::jsonb where id=11`,[JSON.stringify(addition)]);
+ await pool.query(`insert into order_rounds values($1,$2,$3,1,'11',2,'qr','new',$4,'warm')`,[...keys,JSON.stringify(addition)]);
  const add=(await poll()).job;assert.ok(add.lines.includes("ADD-ON"));assert.ok(!add.lines.join("").includes("Tea"));await ack(add);
+ assert.equal((await poll()).job,undefined);
+ const preview=await tx(db=>printKot(db,c,{order:"11",round:1,preview:true}));
+ assert.doesNotMatch(JSON.stringify(preview),/Cake/);
+ const {createTenantMutationClient}=require("../utils/tenant-mutation-client");
+ const client=createTenantMutationClient({tenantId:keys[0],propertyId:keys[1],propertySlug:keys[2]},
+   {transactionRunner:(_scope,fn)=>fn(pool)});
+ const change=()=>client.from("order_rounds").update({status:"preparing"}).eq("hotel_slug",keys[2])
+   .eq("order_id","11").eq("sequence_number",2).select("*").maybeSingle();
+ assert.equal((await change()).data.status,"preparing");
  await pool.query("update order_rounds set status='cancelled'");
  const cancelled=(await poll()).job;assert.equal(cancelled.lines[0],"CANCEL");await ack(cancelled);
  await pool.query("update orders set status='cancelled' where id=11");
- const root=(await poll()).job;assert.equal(root.lines[0],"CANCEL");await ack(root);
+ const root=(await poll()).job;assert.equal(root.lines[0],"CANCEL");assert.ok(!root.lines.join("").includes("Cake"));await ack(root);
+ const stale=await change();assert.equal(stale.error,null);assert.equal(stale.data,null);
  await pool.query("update orders set status='new',payment_verified_at=now() where id=12");
  printers[0].ready=false;
  assert.equal((await poll()).job,undefined);

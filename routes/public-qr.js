@@ -508,12 +508,15 @@ router.patch("/submissions/:publicReference", qrWriteLimiter, validateBody(secur
       return res.status(400).json({ success: false, message: "The selected variant or add-on is not available for secure QR ordering." });
     }
     const orderResult = await supabase.from("orders")
-      .select("payment_method,table_number")
+      .select("payment_method,table_number,status")
       .eq("id", currentSubmission.order_id)
       .eq("hotel_slug", session.hotel_slug)
       .maybeSingle();
     if (orderResult.error) throw orderResult.error;
     if (!orderResult.data) return res.status(404).json({ success: false, message: "This table order is no longer available." });
+    if (orderResult.data.status === "cancelled") {
+      return res.status(409).json({ success: false, code: "QR_EDIT_LOCKED", message: "This order was cancelled. Editing is closed." });
+    }
     const pricing = await calculateVerifiedOrderPricing({
       hotelSlug: session.hotel_slug,
       items: req.validatedBody.items.map((item) => ({ id: item.menuItemId, qty: item.quantity, note: item.note || "" })),
@@ -616,17 +619,16 @@ router.get("/submissions/:publicReference", qrContextLimiter, async (req, res) =
       return res.status(404).json({ success: false, message: "This QR order is not available in your session." });
     }
     const submission = submissionResult.data;
-    let kitchenStatus = submission.status;
-    if (Number(submission.round_sequence) === 1) {
-      const orderResult = await supabase.from("orders").select("kitchen_status,status").eq("id", submission.order_id).eq("hotel_slug", session.hotel_slug).maybeSingle();
-      if (orderResult.error) throw orderResult.error;
-      kitchenStatus = orderResult.data?.kitchen_status || orderResult.data?.status || submission.status;
-    } else {
-      const roundResult = await supabase.from("order_rounds").select("status").eq("order_id", submission.order_id).eq("hotel_slug", session.hotel_slug).eq("sequence_number", submission.round_sequence).maybeSingle();
-      if (roundResult.error) throw roundResult.error;
-      kitchenStatus = roundResult.data?.status || submission.status;
-    }
-    const editable = ["pending", "new"].includes(submission.status) &&
+    const addition = Number(submission.round_sequence) > 1;
+    const [parent, round] = await Promise.all([
+      supabase.from("orders").select("kitchen_status,status").eq("id", submission.order_id).eq("hotel_slug", session.hotel_slug).maybeSingle(),
+      addition ? supabase.from("order_rounds").select("status").eq("order_id", submission.order_id)
+        .eq("hotel_slug", session.hotel_slug).eq("sequence_number", submission.round_sequence).maybeSingle() : null
+    ]);
+    if (parent.error || round?.error) throw parent.error || round.error;
+    const kitchenStatus = parent.data?.status === "cancelled" ? "cancelled" :
+      (addition ? round.data?.status : parent.data?.kitchen_status || parent.data?.status) || submission.status;
+    const editable = !!parent.data && (!addition || !!round.data) && ["pending", "new"].includes(submission.status) &&
       ["pending", "new", "received"].includes(String(kitchenStatus).toLowerCase()) &&
       (!submission.edit_expires_at || Date.parse(submission.edit_expires_at) > Date.now());
     res.set("Cache-Control", "no-store");
