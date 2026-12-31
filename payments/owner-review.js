@@ -93,7 +93,7 @@ function summary(history) {
   };
 }
 async function history(c, scope, list) {
-  return (await c.query(`select intent_id, payment_id, request_id, provider_refund_id, status, mode, amount_minor, reason, created_at, actor_id
+  return (await c.query(`select intent_id, payment_id, request_id, provider_refund_id, status, mode, amount_minor, reason, created_at, actor_id, refusal_code
     from public.food_payment_refunds where tenant_id=$1 and property_id=$2 and intent_id=any($3::uuid[])
     order by created_at desc`, [scope.tenantId,scope.propertyId,list])).rows;
 }
@@ -123,7 +123,8 @@ async function review(scope, offset, gateway) {
           closedAt:i.closed_at || null, canCloseTest:!!(gateway.mode==="TEST" && sameAccount && closable(i) && !ledger.length),
           settlement:i.gateway_settlement_status || null, needsReview:i.requires_reconciliation ||
             !!open || (!i.closed_at && !canCheck && !["FAILED","CANCELLED"].includes(i.status)),
-          refunds:ledger.map(r => ({status:r.status,amountMinor:Number(r.amount_minor),reason:r.reason,at:r.created_at})),
+          refunds:ledger.map(r => ({status:r.status,amountMinor:Number(r.amount_minor),reason:r.reason,at:r.created_at,
+            ...(r.refusal_code?{notice:refusalNotices[r.refusal_code]}:{})})),
           canCompare:!!(paid(i) && sameAccount && !open),
           canRefund:!!(canRefund(i,gateway,ledger) && !open && Number(i.expected_amount_minor)-refundedMinor >= 100)
         };
@@ -329,6 +330,36 @@ async function closeTestCheckout(scope,input,getStatus) {
   return {message:"TEST checkout #"+i.order_id+" closed in ServeHotels. The original order and payment history are unchanged."};
 }
 
+const refusalNotices={
+  balance:"Check available merchant funds.",
+  window:"Check the refund window for this payment.",
+  method:"Check this payment method's refund restrictions.",
+  limit:"Check Razorpay refund limits.",
+  account:"Check this merchant's refund eligibility.",
+  minimum:"Check the minimum refund amount.",
+  test_restriction:"Razorpay restricted this TEST payment."
+};
+
+async function confirmRefusal(scope,i,adapter,row,previous,code){
+  // A 400 alone cannot release a payment. Verify the original capture and
+  // every existing refund again. Never infer rejection from a missing webhook.
+  const [payment,refunds]=await Promise.all([adapter.getPaymentStatus(i.provider_payment_id),adapter.listRefunds(i.provider_payment_id)]);
+  validateCapturedEvidence({intent:i,evidence:payment});
+  if(payment.raw.id!==i.provider_payment_id || payment.raw.captured!==true ||
+    refunds.some(r=>r.receipt===row.request_id))return false;
+  verifyBalance(i,payment,previous,refunds);
+  return withTenantTransaction(scope,async c=>{
+    const current=await loadIntent(c,scope,i.id,true);
+    if(!paid(current) || current.provider_payment_id!==i.provider_payment_id ||
+      current.gateway_account_id!==i.gateway_account_id || current.requires_reconciliation)return false;
+    const result=await c.query(`update public.food_payment_refunds
+      set status='failed',refusal_code=$7,reviewed_at=clock_timestamp()
+      where tenant_id=$1 and property_id=$2 and intent_id=$3 and request_id=$4 and actor_id=$5
+      and payment_id=$6 and status='unknown' and provider_refund_id is null`,
+      [scope.tenantId,scope.propertyId,i.id,row.request_id,scope.actor,i.provider_payment_id,code]);
+    return result.rowCount===1;
+  });
+}
 async function action(scope,input,getStatus) {
   const refund = !!input.requestId;
   const {i,ledger,digest} = await withTenantTransaction(scope,async c => ({
@@ -404,6 +435,10 @@ async function action(scope,input,getStatus) {
     await record(scope,row,result);
     return mode+" refund: " + result.status;
   } catch(error) {
+    if(error.refusalCode && refusalNotices[error.refusalCode] &&
+       await confirmRefusal(scope,i,adapter,row,previous,error.refusalCode).catch(()=>false))
+      return mode+" refund declined (Razorpay HTTP 400). "+refusalNotices[error.refusalCode]+
+        (mode==="TEST"?" "+error.refundNotice:"");
     if(error.refundNotice && Number.isInteger(error.providerStatus))
       return mode+" refund unconfirmed (Razorpay HTTP "+error.providerStatus+"). "+error.refundNotice+" Use Check status.";
     return "Refund outcome unconfirmed. Use Check status, do not resubmit.";

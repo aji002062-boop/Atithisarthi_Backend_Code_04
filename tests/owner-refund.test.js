@@ -72,7 +72,7 @@ test("owner refund API with committed reservations, strict merchant scope and si
     insert into orders values ('${tenantId}',7,'qa',42,'delivered','captured','billed','served','paid',
       'pay_A',now(),'order_A',31.50,'INR',null,null);`);
   await pool.query("insert into hotel_staff_access values ($1,7,'qa',5,'owner',true,$2)",[tenantId,bcrypt.hashSync("683159",4)]);
-  for(const name of ["20261219044823_property_refund_review","20261219060400_bound_refund_mode"])
+  for(const name of ["20261219044823_property_refund_review","20261219060400_bound_refund_mode","20261231095428_food_refund_refusal"])
     await pool.query("begin;"+fs.readFileSync(__dirname+"/../supabase/migrations/"+name+".sql","utf8")+";commit;");
   const transaction=async(s,fn)=>{
     const c=await pool.connect();
@@ -106,7 +106,7 @@ test("owner refund API with committed reservations, strict merchant scope and si
     const row=(await pool.query("select * from food_payment_refunds where request_id=$1",[body.receipt])).rows[0];
     assert.equal(row.status,"unknown");assert.equal(row.mode,mode);assert.equal(Number(row.amount_minor),body.amount);
     posts.push(body);
-    if(decline)return Response.json({error:{description:"Insufficient balance and confidential merchant details"}},{status:400});
+    if(decline)return Response.json({error:decline},{status:400});
     const result={id:"rfnd_"+posts.length,payment_id:"pay_A",currency:"INR",status:reject?"failed":"processed",
       amount:body.amount,receipt:body.receipt};
     remote.push(result);
@@ -185,10 +185,10 @@ test("owner refund API with committed reservations, strict merchant scope and si
   });
   await t.test("an absent TEST receipt can only resume the identical owner request after a fresh balance check",async()=>{
     await pool.query("truncate food_payment_refunds; update merchant set mode='TEST',key_id='rzp_test_fixture'");
-    mode="TEST";remote.length=0;posts.length=0;decline=true;
+    mode="TEST";remote.length=0;posts.length=0;decline={code:"BAD_REQUEST_ERROR",description:"Duplicate payment receipt for pay_confidential"};
     const requestId=id();
     const first=await submit({requestId});
-    assert.match(first.body.message,/HTTP 400.*balance/);
+    assert.match(first.body.message,/unconfirmed.*HTTP 400/);
     assert.doesNotMatch(first.body.message,/confidential/);
     const resume={requestId,resumeTest:true};
     assert.equal((await submit(resume)).code,409);
@@ -203,5 +203,18 @@ test("owner refund API with committed reservations, strict merchant scope and si
     assert.equal((await submit(resume)).code,409);
     assert.equal((await pool.query("select * from food_payment_refunds")).rowCount,1);
     assert.equal(posts.length,2);
+  });
+  await t.test("only definite refusal with unchanged remote evidence releases the balance without a fake provider ID",async()=>{
+    decline={code:"BAD_REQUEST_ERROR",description:"Insufficient balance for pay_confidential"};
+    const requestId=id();
+    const refusal=await submit({requestId,refundedMinor:100});
+    assert.match(refusal.body.message,/declined.*funds/);
+    assert.doesNotMatch(refusal.body.message,/confidential/);
+    const {rows:[row]}=await pool.query("select * from food_payment_refunds where request_id=$1",[requestId]);
+    assert.equal(row.status,"failed");assert.equal(row.refusal_code,"balance");
+    assert.equal(row.provider_refund_id,null);
+    assert.equal((await submit({requestId,refundedMinor:100})).code,409);
+    decline=false;
+    assert.match((await submit({refundedMinor:100})).body.message,/processed/);
   });
 });

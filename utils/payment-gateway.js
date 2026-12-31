@@ -140,6 +140,21 @@ function assertRazorpayRuntimeOptions(options) {
   }
 }
 
+function refundRefusal(error,status) {
+  const detail=String(error?.description||"").slice(0,500);
+  const reason=String(error?.reason||"");
+  if(status!==400 || error?.code!=="BAD_REQUEST_ERROR" ||
+    /already|duplicate|receipt|idempoten|in.progress|concurrent|processing|busy|timeout|try again|retry|pending|conflict|internal error/i.test(detail+" "+reason))return null;
+  if(/insufficient|not enough|balance.*(low|enough|less|sufficient|available)|balance_exceeded/i.test(detail+" "+reason))return "balance";
+  if(/(older|old payment|too old|refund period|time limit|expired|[0-9]+\s*(days?|months?|hours?)|refund window)/i.test(detail))return "window";
+  if(/test (mode|payment|transaction)|in test|test_mode/i.test(detail+" "+reason))return "test_restriction";
+  if(/(partial|full|method|gateway).*(refund|supported|allowed|not possible)|refund.*(method|partial|not supported)/i.test(detail))return "method";
+  if(/(maximum|limit|number of refunds|exceed)/i.test(detail))return "limit";
+  if(/minimum|at least|less than/i.test(detail))return "minimum";
+  if(/(disabled|not enabled|not activated|not permitted|not allowed|not eligible|restricted)/i.test(detail))return "account";
+  return null;
+}
+
 function providerRequestError(response, fallbackCode) {
   const error = new Error("Payment provider request failed");
   error.code = fallbackCode;
@@ -469,14 +484,16 @@ function createRazorpayCredentialAdapter({
       const error = providerRequestError(response, creating ? "PROVIDER_ORDER_REJECTED" : "PROVIDER_LOOKUP_FAILED");
       if (requestOptions.method==="POST" && path.endsWith("/refund")) {
         // Do not surface arbitrary provider text, account details or credentials.
-        const details=String(data?.error?.description || "");
-        error.refundNotice=/insufficient|balance.*(low|enough|less|sufficient|available)/i.test(details)
-          ? "Check the merchant's available refund balance."
-          : /old payment|older than|too old|refund period|time limit/i.test(details)
-            ? "Check the provider's refund window for this payment."
-            : /already|duplicate|in progress/i.test(details)
-              ? "Check for an existing refund on the merchant account."
-              : "Review this request in the merchant dashboard.";
+        error.refusalCode=refundRefusal(data?.error,response.status);
+        error.refundNotice="Review this request in the merchant dashboard.";
+        if(options.keyId.startsWith("rzp_test_") && response.status===400){
+          const detail=String(data?.error?.description||"");
+          // TEST-only diagnostic. Exclude merchant IDs, addresses, URLs, long
+          // numbers, credentials and other dynamic values from provider text.
+          if(/^[a-zA-Z0-9 ,.'()-]{5,160}$/.test(detail) && /refund|payment|amount|transaction/i.test(detail) &&
+             !/\d{4}|[a-z]{19}|(key|secret|token|phone|email|password|contact|pin|card|account number)/i.test(detail))
+            error.refundNotice=detail;
+        }
       }
       if (creating && ![400, 401, 403, 422, 429].includes(response.status)) {
         error.code = "PROVIDER_OUTCOME_UNKNOWN";
