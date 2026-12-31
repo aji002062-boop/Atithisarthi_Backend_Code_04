@@ -30,6 +30,12 @@ async function status(client) {
   return (await client.query("select * from public.task5_get_property_gateway_status()")).rows[0];
 }
 
+async function lockGateway(client,scope) {
+  await client.query("select pg_advisory_xact_lock(hashtextextended($1,0))",
+    ["gateway:"+scope.tenantId+":"+scope.propertyId]);
+  return status(client);
+}
+
 function merchantReady(row) {
   return row?.resolution_mode==="PER_PROPERTY" && row.mode==="LIVE" && row.account_status==="ACTIVE" &&
     row.configured===true && row.secret_configured===true && row.webhook_configured===true &&
@@ -57,4 +63,4 @@ function matchesCheckout(release,binding,current) {
     binding.adapter?.publicKeyId?.startsWith("rzp_live_") && binding.adapter.merchantRef===current.adapter.merchantRef &&
     binding.adapter.credentialRef===current.adapter.credentialRef;
 }
-module.exports={productionMerchantRuntime,currentRelease,merchantReady,guestCheckout,matchesCheckout,status};
+module.exports={productionMerchantRuntime,currentRelease,merchantReady,guestCheckout,matchesCheckout,status,lockGateway};

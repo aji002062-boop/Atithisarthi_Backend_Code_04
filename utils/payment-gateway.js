@@ -566,10 +566,11 @@ function createRazorpayCredentialAdapter({
     if (!options.keyId.startsWith("rzp_test_")) throw new Error("TEST refund refused");
     return submitRefund(paymentId,amountMinor,receipt);
   }
-  async function createLiveRefund(paymentId,amountMinor,receipt) {
+  async function createLiveRefund(paymentId,amountMinor,receipt,grant) {
     if (!options.keyId.startsWith("rzp_live_") || !getPaymentGatewayConfig().isProduction ||
       options.apiBaseUrl!=="https://api.razorpay.com/v1" ||
-      require("../saas/config").readSaasConfig().productionActivationEnabled!==true) throw Error("LIVE refund refused");
+      !require("../payments/owner-review").consumeLiveDispatch(grant,createLiveRefund,paymentId,amountMinor,receipt))
+      throw Error("LIVE refund refused");
     return submitRefund(paymentId,amountMinor,receipt);
   }
   async function submitRefund(paymentId,amountMinor,receipt) {

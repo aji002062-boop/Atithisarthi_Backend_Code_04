@@ -37,6 +37,7 @@ router.use(rateLimit({windowMs:900000,limit:6,standardHeaders:true,legacyHeaders
 const {readGatewayEvidence,verifiedTestCycle}=require("../payments/gateway-evidence");
 async function reviewAccount(row) {
   return {...safeStatus(row),accountId:row.gateway_account_id,
+    liveRefundAllowed:row.liveAllowed===true && commercial.merchantReady(row),
     unlinked:await new WebhookInboxStore(supabase).countUnlinked(row)};
 }
 require("../payments/owner-review").registerReview(router, async scope => {
@@ -133,11 +134,7 @@ async function readInternalStatus(scope) {
   return {...row,liveAllowed};
 }
 
-async function lockGateway(client,scope) {
-  await client.query("select pg_advisory_xact_lock(hashtextextended($1,0))",
-    ["gateway:"+scope.tenantId+":"+scope.propertyId]);
-  return commercial.status(client);
-}
+const {lockGateway}=commercial;
 
 function handleAdminError(res, error) {
   const { code, status, message } = classifyGatewayAdminError(error);

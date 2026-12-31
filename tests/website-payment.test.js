@@ -55,6 +55,7 @@ function gatewayFixture(overrides = {}) {
     getPaymentGatewayConfig:()=>({razorpay:{}}),
     createRazorpayCredentialAdapter:()=>({testConnection:async()=>calls.push("auth")}),
     classifyGatewayAdminError:e=>({code:e.code,status:e.httpStatus||500}),...overrides};
+  ctx.commercial.lockGateway=require("../payments/commercial-checkout").lockGateway;
   vm.runInNewContext(gatewaySource.slice(gatewaySource.indexOf("function firstRow("),gatewaySource.indexOf("module.exports")),ctx);
   return {ctx,current,calls,send: async (route,body)=>{
     const res={code:200,status(n){this.code=n;return this},json(data){this.body=data;return this}};
