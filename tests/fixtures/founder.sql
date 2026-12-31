@@ -43,3 +43,11 @@ begin
  values(sid,kind,uid,ax,rx);
  return jsonb_build_object('status','created','principal_id',uid,'session_id',sid,'principal_type',kind,'version',1);
 end $$;
+
+-- Additions for the subscription tax invoice fixture.
+alter table saas_control.tenant_lifecycle add primary key(tenant_id);
+alter table saas_control.invoices add column created_by bigint default 1;
+create table saas_control.audit_events(actor_id bigint,tenant_id uuid,operation text,before_evidence jsonb,after_evidence jsonb,request_digest text);
+grant insert on saas_control.audit_events to saas_control_owner;
+create function saas_control.digest(jsonb) returns text language sql as $$select md5($1::text)$$;
+create function saas_control.immutable_record() returns trigger language plpgsql as $$begin raise exception 'TASK8_IMMUTABLE_HISTORY';end$$;

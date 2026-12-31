@@ -18,7 +18,12 @@ function createSaasStore(transaction = require("../utils/tenant-database").withA
   return Object.freeze({
     staffAccess: (req,{tenantId,propertyId}) => call("select saas_control.staff_access_panel($1,$2,$3,$4) as result",
       [...identity(req),tenantId,propertyId],true),
-    founderDocument: (req,{tenantId,invoiceId}) => call("select saas_control.founder_document($1,$2,$3,$4) as result",[...identity(req),tenantId,invoiceId||null],true),
+    legalBilling:(req,{tenantId,action="read",version=null,details=null})=>call(
+      "select saas_control.legal_billing($1,$2,$3,$4,$5,$6::jsonb) as result",
+      [...identity(req),tenantId,action,version,details?JSON.stringify(details):null],action==="read"),
+    founderDocument:(req,{tenantId,invoiceId})=>call(
+      "select saas_control.founder_document($1,$2,$3,$4) || case when $4::uuid is null then '{}'::jsonb else saas_control.gst_document($1,$2,$3,$4) end as result",
+      [...identity(req),tenantId,invoiceId||null],true),
     revenue: (req,year) => call("select saas_control.founder_revenue($1,$2,$3) as result",[...identity(req),year],true),
     portfolio: req => call("select saas_control.client_portfolio($1,$2) as result",identity(req),true),
     // Both operations must pass their original SQL session and grant checks.

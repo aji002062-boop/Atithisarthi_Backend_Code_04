@@ -15,6 +15,8 @@ module.exports=async function({db,tx,store,user,password,tenant,invoice}){
  app.use("/api/auth",require("../routes/auth"));
  const fake={tenantId:tenant,propertyId:"17",propertySlug:"narmada-qa",managed:true,displayName:"Narmada QA",privateClient:true,businessType:"hotel_restaurant",state:"approved_for_test"};
  const listing={tenants:[fake]};
+ const prices={plans:[{planVersionId:require("node:crypto").randomUUID(),code:"qa",name:"Current",currency:"INR",amountMinor:199900,
+   taxReviewed:true,taxBps:1800,interval:"month",capabilities:{pos:true,pms:true},limits:{staff:20,properties:1,outlets:1,rooms:15}}]};
  const detail={tenant:fake,invoices:[{invoiceId:invoice,number:"SH-01",amountMinor:120000,taxMinor:21600,totalMinor:141600,currency:"INR"}]};
  const sessions={...live,validateSession:async claims=>{
    const row=(await db.query("select * from auth_sessions where id=$1 and revoked_at is null and refresh_expires_at>now()",[claims.sid])).rows[0];
@@ -23,7 +25,8 @@ module.exports=async function({db,tx,store,user,password,tenant,invoice}){
  }};
  app.use("/api/admin/saas",require("../saas/router").createSaasRouter({
    sessions,store:{...store,workspace:async()=>listing,portfolio:async()=>({clients:[]}),
-     readScope:async()=>({listing,detail,prices:{plans:[]}})}
+     execute:async(req,cmd)=>{assert.equal(cmd.operation,"plans.list");return prices;},
+     readScope:async()=>({listing,detail,prices})}
  }));
  const base=path.resolve(__dirname,"../..");
  const receipt=JSON.parse(fs.readFileSync(path.join(base,".cache/task7e/frontend/cloudflare-test-receipt.json")));
@@ -74,6 +77,51 @@ module.exports=async function({db,tx,store,user,password,tenant,invoice}){
     assert(file.length>6000&&file.subarray(0,5).toString()==="%PDF-");
     await get("#dialog-close").click();
   }
+  step="GST billing and registration checks";
+  await nav("billing");
+  const download=async(name)=>{
+    await click(name);
+    const [d]=await Promise.all([p.waitForEvent("download"),get("#action-dialog a[download]").click()]);
+    const file=fs.readFileSync(await d.path());
+    assert(file.length>6000&&file.subarray(0,5).toString()==="%PDF-");
+    const filename=d.suggestedFilename();
+    await get("#dialog-close").click();
+    return filename;
+  };
+  await download("Sample PDF");
+  await click("Edit supplier");
+  const fill=(name,value)=>get("#action-dialog [name="+name+"]").fill(value);
+  const check=name=>get("#action-dialog [name="+name+"]").check();
+  await fill("name","QA Platform Legal");
+  await check("confirmed");await check("standard");
+  await fill("password",require("node:crypto").randomUUID());
+  await click("Save supplier");
+  await p.getByText(/password could not be verified/).waitFor();
+  await fill("password",password);await click("Save supplier");
+  await p.getByText("QA Platform Legal",{exact:true}).waitFor();
+  step="GST client settings";
+  await click("Edit client");
+  await fill("name","Verified QA Recipient");
+  await get("#action-dialog [name=state]").selectOption("27");
+  await fill("address","QA Road, Mumbai");await fill("pin","400001");
+  await check("confirmed");await fill("password",password);await click("Save client");
+  await p.getByText(/IGST .*Place of supply/).waitFor();
+  await p.reload();await nav("billing");
+  await p.getByText("Verified QA Recipient",{exact:true}).waitFor();
+  for(const width of [1280,768,390,320]){
+    await p.setViewportSize({width,height:780});await fit();
+  }
+  await p.setViewportSize({width:1366,height:810});
+  step="GST preview, original and supplier download";
+  await download("Preview PDF");
+  const original=await download("Invoice PDF");
+  assert.match(original,/ServeHotels-invoice-(SH|UT)-/);
+  assert.match(await download("Supplier copy"),/supplier-(SH|UT)-/);
+  await nav("plans");await click("Copy to new version");
+  assert.equal(await get("#action-dialog [name=amountMinor]").inputValue(),"199900");
+  assert.equal(await get("#action-dialog [name=taxBps]").inputValue(),"1800");
+  assert.equal(await get("#action-dialog [name=taxReviewed]").isChecked(),false);
+  await get("#dialog-close").click();
   step="authenticator";
   await nav("security");await click("Set up authenticator");
   const pass=async()=>get("#action-dialog input[name=password]").fill(password);

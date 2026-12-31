@@ -101,6 +101,10 @@ test("isolated founder flows",{skip:process.env.FOUNDER_ISOLATED_CLUSTER!=="1"||
  await db.query("insert into saas_control.plan_versions values ($1,'INR',true,120000,1800)",[plan]);
  await db.query("insert into saas_control.invoices values ($1,'SH-01',$2,$3,now(),now(),now()+interval '1 year',120000,21600,141600,$4), (gen_random_uuid(),'TEST',$2,$3,now(),now(),now()+interval '1 month',100,0,100,'{}')",[invoice,tenant,contract,snapshot]);
  await db.query("insert into saas_control.credits values ($1,$2,now(),3500)",[tenant,invoice]);
+ // Apply over historical TEST and paid receipts to check the no-backfill guarantee.
+ const migrationRoot=path.join(__dirname,"../supabase/migrations");
+ const migration=fs.readdirSync(migrationRoot).find(f=>f.endsWith("_subscription_gst.sql"));
+ await db.query("begin;\n"+fs.readFileSync(path.join(migrationRoot,migration),"utf8")+"\ncommit;");
  await t.test("pending amounts require reviewed tax and count separately",async()=>{
    await db.query("update saas_control.subscriptions set status='pending_payment'");
    await db.query("update saas_control.invoices set snapshot=$1 where number='TEST'",[snapshot]);
@@ -141,6 +145,7 @@ test("isolated founder flows",{skip:process.env.FOUNDER_ISOLATED_CLUSTER!=="1"||
    assert.equal(links(await store.founderDocument(req,{tenantId:tenant})).length,1);
    await db.query("update saas_control.tenant_lifecycle set previous_routing='{}' where tenant_id=$1",[tenant]);
  });
+ const fiscalId=await require("./subscription-gst.cjs")(t,{db,store,tx,req,scoped,tenant,other,contract,invoice});
  await t.test("database rate limit, replacing codes, revoking one device and resetting password",async()=>{
    await db.query("update founder_private.factors set attempts=0 where actor=1");
    for(let n=0;n<5;n++)assert((await sec.login(user,"invalid")).invalid);
@@ -161,6 +166,6 @@ test("isolated founder flows",{skip:process.env.FOUNDER_ISOLATED_CLUSTER!=="1"||
  });
  if(process.env.FOUNDER_BROWSER==='1'){
    const browserQA=require("./founder-browser.cjs");
-   await t.test("Chrome founder workflow through the API",async()=>browserQA({db,tx,store,user,password,tenant,invoice}));
+   await t.test("Chrome founder workflow through the API",async()=>browserQA({db,tx,store,user,password,tenant,invoice,fiscalId}));
  }
 });

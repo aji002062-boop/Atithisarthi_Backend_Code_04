@@ -21,9 +21,86 @@ function links(data) {
   }
   return urls;
 }
+// The fiscal copy uses the immutable issue, never today's editable profile.
+// Reserve the signature space for a real signature. A typed name is not a DSC.
+function drawTaxInvoice(data,{rect,rule,text,block}) {
+  const {states,check}=require("./subscription-gst");
+  check(data);
+  const {supplier:s,recipient:b,taxes,serial}=data.gst;
+  const state=d=>d.state+" / "+states[d.state];
+  const money=n=>"INR "+(n/100).toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2});
+  const mutedText=(v,x,y,w)=>text(v,x,y,w,9,700,muted);
+  const preview=data.preview===true;
+  rect(0,0,596,8,teal,0);
+  text("ServeHotels",40,53,170,17,700,teal);
+  text(preview?"PREVIEW  /  NOT FOR TAX USE":data.duplicate?"DUPLICATE FOR SUPPLIER":"ORIGINAL FOR RECIPIENT",215,51,340,10,700,preview?"#944700":teal,true);
+  rule(71);
+  text(preview?"Tax invoice preview":"Tax invoice",40,111,310,25,700);
+  text(preview?"UNNUMBERED":serial,342,98,213,15,700,teal,true);
+  text((preview?"Preview date  ":"Invoice date  ")+date(data.issued)+" IST",320,120,235,10,400,muted,true);
+  function identity(p,x,title){
+    rect(x,143,252,173,"#f2f7f5");
+    mutedText(title,x+12,164,228);
+    block(p.name,x+12,185,228,11,2,700);
+    block(p.address,x+12,222,228,9.5,3);
+    text(state(p)+"  /  "+p.pin,x+12,268,228,9.5);
+    text(p.gstin?"GSTIN  "+p.gstin:"Unregistered recipient",x+12,287,228,10,700,teal);
+    if(p.email)text(p.email,x+12,303,228,9,400,muted);
+  }
+  identity(s,40,"SUPPLIER");
+  identity(b,303,"BILL TO  /  SERVICE RECIPIENT");
+  mutedText("PLACE OF SUPPLY",40,342,170);
+  text(state(b),40,361,302,11,700);
+  mutedText("REVERSE CHARGE",360,342,180);
+  text("No",360,361,175,11,700);
+  rect(40,383,515,32,teal);
+  text("Description of service",52,403,245,10,700,"white");
+  text("SAC",314,403,75,10,700,"white");
+  text("Taxable value",398,403,145,10,700,"white",true);
+  text("ServeHotels software subscription",52,438,243,11,700);
+  text(s.sac,314,438,75,11);
+  text(money(data.net),391,438,152,11,700,ink,true);
+  text(data.plan+" / "+label(data.interval),52,456,280,10,400,muted);
+  text(preview?"Illustration only. No service period booked.":"Service period   "+date(data.start)+" to "+date(data.end),52,474,315,9.5,400,muted);
+  rule(492);
+  mutedText("TAX TREATMENT",40,519,205);
+  text(s.state===b.state?"Intra-state":"Inter-state",40,539,195,11,700);
+  text("GST rate  "+s.rateBps/100+"%",40,557,205,10);
+  function amount(title,value,y){
+    text(title,277,y,106,10.5);
+    text(money(value),387,y,156,10.5,700,ink,true);
+  }
+  amount("Taxable value",data.net,519);
+  let y=542;
+  for(const k of ["cgst","sgst","utgst","igst"])if(Object.hasOwn(taxes,k)){
+    amount(k.toUpperCase()+"  "+s.rateBps/(k==="igst"?100:200)+"%",taxes[k],y);y+=23;
+  }
+  rect(264,582,291,45,pale);
+  text("Invoice total",277,610,100,12,700,teal);
+  text(money(data.total),381,610,162,14,700,teal,true);
+  mutedText(preview?"PREVIEW ONLY":"PAYMENT RECORD",40,603,204);
+  text(preview?"No payment or tax document issued":label(data.method)+" / ending "+data.reference,40,622,211,10,700);
+  rule(652);
+  if(preview){
+    text(data.example?"FICTIONAL DATA  /  SAMPLE":"ESTIMATE  /  NOT ISSUED",40,681,243,11,700,"#944700");
+    block("This preview has no invoice number and cannot be used to claim input tax credit.",40,704,228,10,3,400,muted);
+  }else{
+    mutedText("SUBSCRIPTION RECEIPT",40,681,222);
+    text(data.number,40,702,242,9);
+    block("The original invoice total is preserved. Any subsequent adjustment is separate.",40,726,225,9,3,400,muted);
+  }
+  text("For "+s.name,306,681,249,10,700,ink,true);
+  rect(353,732,202,1,line,0);
+  text(s.signatory,306,750,249,10,700,ink,true);
+  text("Authorised signatory",306,765,249,9,400,muted,true);
+  rule(785);
+  text(preview?"PREVIEW ONLY":"ServeHotels   /   SaaS billing",40,807,325,9,700,muted);
+  text("1  /  1",462,807,93,9,700,muted,true);
+}
+
 async function render(data) {
   const invoice=data.kind==="invoice";
-  const title=invoice?"Subscription invoice":"Client handover";
+  const title=data.gst?(data.preview?"Invoice preview":"Tax invoice"):invoice?"Subscription invoice":"Client handover";
   const urls=invoice?[]:links(data);
   const qrs=await Promise.all(urls.map(([,url])=>QR.toBuffer(url,{margin:3,width:360,errorCorrectionLevel:"M"})));
   const doc=new PDFDocument({size:"A4",margin:0,info:{Title:title,Author:"ServeHotels"}});
@@ -60,6 +137,11 @@ async function render(data) {
       }else row=joined;
     }
     text(row,x,y+index*(size+5),width,size,weight,color);
+  }
+  if(data.gst){
+    drawTaxInvoice(data,{rect,rule,text,block});
+    doc.end();
+    return bytes;
   }
   rect(0,0,596,8,teal,0);
   rect(40,37,32,32,teal);text("S",50,60,18,20,700,"white");

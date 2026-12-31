@@ -76,7 +76,7 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
   });
 
   router.use((req, res, next) => {
-    if ((req.method === "GET" && ["/overview","/portfolio","/security","/revenue"].includes(req.path)) ||
+    if ((req.method === "GET" && ["/overview","/portfolio","/security","/revenue","/billing"].includes(req.path)) ||
         (req.method === "POST" && ["/scope","/staff-access","/document"].includes(req.path)) ||
         (req.method === "POST" && req.path === "/command" && READ_OPERATIONS.has(req.body?.operation))) {
       res.locals.saasRead = true;
@@ -125,15 +125,43 @@ function createSaasRouter({ sessions = require("../utils/auth-session"), store =
     if(!data || data.months?.length!==12)throw task8Error("TASK8_UNAVAILABLE",503);
     res.json({success:true,data});
   }));
+  const billing=require("./subscription-gst");
+  router.get("/billing",guarded(async (req,res)=>{
+    const data=await store.legalBilling(req,billing.scope.parse(req.query));
+    res.json({success:true,data:{...data,states:billing.states}});
+  }));
+  router.post("/billing",stepupLimiter,guarded(async (req,res)=>{
+    const {password,...input}=billing.parse(req.body);
+    await reauthenticate(req,password);
+    const data=await store.legalBilling(req,input);
+    res.json({success:true,data:{...data,states:billing.states}});
+  }));
   router.post("/document",guarded(async(req,res)=>{
     const scope=z.discriminatedUnion("kind",[
-      z.object({kind:z.literal("invoice"),tenantId:z.string().uuid(),invoiceId:z.string().uuid()}).strict(),
+      z.object({kind:z.literal("invoice"),tenantId:z.string().uuid(),invoiceId:z.string().uuid(),copy:z.literal("supplier").optional()}).strict(),
+      z.object({kind:z.literal("preview"),tenantId:z.string().uuid(),planVersionId:z.string().uuid().optional()}).strict(),
       z.object({kind:z.literal("handover"),tenantId:z.string().uuid()}).strict()
     ]).parse(req.body);
-    const record=await store.founderDocument(req,scope);
-    if(record?.kind!==scope.kind)throw task8Error("TASK8_DOCUMENT_SCOPE");
+    let record;
+    if(scope.kind==="preview"){
+      const profile=await store.legalBilling(req,scope);
+      let plan;
+      if(scope.planVersionId){
+        const plans=await store.execute(req,{operation:"plans.list",payload:{}});
+        plan=plans?.plans?.find(p=>p.planVersionId===scope.planVersionId);
+        if(!plan)throw task8Error("TASK8_GST_RATE",409);
+      }
+      record=billing.preview(profile,plan);
+    }else{
+      record=await store.founderDocument(req,scope);
+      if(record?.kind!==scope.kind)throw task8Error("TASK8_DOCUMENT_SCOPE");
+      if(scope.copy==="supplier"){
+        if(!record.gst)throw task8Error("TASK8_DOCUMENT_SCOPE");
+        record.duplicate=true;
+      }
+    }
     const pdf=await require("./founder-documents").render(record);
-    res.json({success:true,data:{pdf:pdf.toString("base64")}});
+    res.json({success:true,data:{pdf:pdf.toString("base64"),serial:record.gst?.serial}});
   }));
   router.get("/portfolio",guarded(async (req,res)=>{
     const before=performance.now();
