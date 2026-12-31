@@ -131,7 +131,7 @@ test("static headers start CSP in report-only mode with no new HSTS/framing enfo
 
 test("frontend packaging retains private source/dependency exclusions and excludes local tool state", () => {
   const rules = fs.readFileSync(path.resolve(__dirname, "../../frontend/.assetsignore"), "utf8").split(/\r?\n/);
-  for (const pattern of ["node_modules/", ".git/", ".env", ".env.*", "package.json", "package-lock.json", ".wrangler/", ".cache/"]) assert.ok(rules.includes(pattern), pattern);
+  for (const pattern of ["node_modules/", ".git/", ".env", ".env.*", ".dev.vars", ".dev.vars.*", "service-account*.json", "package.json", "package-lock.json", ".wrangler/", ".cache/"]) assert.ok(rules.includes(pattern), pattern);
   assert.ok(!rules.includes("vendor/") && !rules.includes("js/") && !rules.includes("img/"));
 });
 
@@ -156,6 +156,27 @@ test("empty env values do not consume the next setting and invalid allowlists fa
   assert.equal(scanText(["JWT", "_SECRET=\nNEXT_SETTING=false"].join(""), ".env.example").length, 0);
   assert.throws(() => validateAllowlist([{ file: "backend/routes/live.js", detector: "assigned-secret", valueSha256: "0".repeat(64), reason: "no" }]));
   assert.throws(() => validateAllowlist([{ file: "backend/tests/x.js", detector: "assigned-secret", valueSha256: "invalid", reason: "no" }]));
+});
+
+test("a reviewed SaaS fixture cannot suppress matches in application files or new test values", () => {
+  const file = "tests/saas/provider-review.test.cjs";
+  const content = assignment("synthetic-fixture");
+  const { detector, valueSha256 } = scanText(content, file)[0];
+  const fixture = { file, detector, valueSha256, reason: "Isolated unit fixture" };
+  const list = validateAllowlist([fixture]);
+  assert.equal(scanText(content, file, list)[0].status, "fixture-approved");
+  assert.equal(scanText(content, "frontend/js/main.js", list)[0].status, "manual-review");
+  assert.equal(scanText(assignment("changed-fixture"), file, list)[0].status, "manual-review");
+  assert.throws(() => validateAllowlist([{...fixture, file: "tests/saas/router.cjs"}]));
+});
+
+test("server key and Git token patterns are detected without echoing the value", () => {
+  for (const prefix of ["sb_secret_", "ghp_", "github_pat_"]) {
+    const value = prefix + "x".repeat(30);
+    const found = scanText(value, "frontend/js/main.js");
+    assert.equal(found[0].status, "manual-review");
+    assert.ok(!JSON.stringify(found).includes(value));
+  }
 });
 
 test("private-key fingerprints include the complete material and change with content", () => {

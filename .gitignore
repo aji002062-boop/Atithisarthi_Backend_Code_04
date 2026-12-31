@@ -13,6 +13,13 @@ dist/
 *.p12
 *.pfx
 credentials*.json
+service-account*.json
+service_account*.json
+*.env
+*.env.local
+*.env.production
+*.pwd
+*.sql.gz
 runtime-uploads/
 uploads/
 tmp/

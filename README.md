@@ -1,5 +1,11 @@
 # ServeHotels backend
 
+## Working copies and release checks
+
+Use the sibling folders `backend` and `frontend` for development. Both have their own GitHub main branch. Keep production credentials in the deployment environment. The frontend build fills the public URL tags in the eight root pages and the nested SaaS page. Keep their source values blank.
+
+From the parent workspace run `node backend/scripts/scan-secrets.js`, `node backend/scripts/verify-frontend-runtime-config-source-safe.js` and `node --test frontend/scripts/release-privacy.test.cjs`. The scanner reports matches without printing credentials. Test exceptions bind to a specific file, detector and value digest. Payment unit tests use synthetic configuration. The older PowerShell verification helper lives at `backend/scripts/task2a_vs_code_tests.ps1`.
+
 ## Thermal printing and kitchen dispatch
 
 For an acceptance check, send one item from the table QR and add a second item in a separate submission. The first KOT should remain unchanged. Only the second item belongs on the add-on slip, even when both submissions contain the same dish. The counter copy includes both submissions. Cancelling the whole order removes both tickets from the active kitchen board and locks guest editing. Verify each cancellation slip against its original KOT number. Use a different unpaid QA order for cancellation and a separate issued bill for the counter check.

@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
-require("dotenv").config({ path: path.join(__dirname, "../.env"), quiet: true });
+require("./fixtures/payment-env");
 const {
   PaymentIntegrityError,
   digestJson,

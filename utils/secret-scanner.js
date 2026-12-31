@@ -19,6 +19,8 @@ function scanText(source, file, allowlist = []) {
       status: fixture ? "fixture-approved" : placeholder ? "placeholder-example" : "manual-review" });
   };
   const detectors = [
+    ["supabase-secret-key", /\bsb_secret_[A-Za-z0-9_-]{20,}/g],
+    ["github-access-token", /\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}/g],
     ["postgres-connection-url", /postgres(?:ql)?:\/\/[^\s"'`<>]+/gi],
     ["razorpay-key-id", /\brzp_(?:test|live)_[A-Za-z0-9_-]{6,}\b/g],
     ["jwt-like-token", /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g]
@@ -50,7 +52,7 @@ function validateAllowlist(entries) {
   const seen = new Set();
   for (const entry of entries) {
     const key = `${entry.file}:${entry.detector}:${entry.valueSha256}`;
-    const eligibleFile = /^(?:backend\/tests\/|backend\/scripts\/verify-|backend\/scripts\/task5-(?:gateway-runtime-permission|rotation-rollback)-probe\.sql$|scripts\/operations\/task7a-local-baseline\.cjs$|(?:backend\/)?\.env[^/]*\.example$)/;
+    const eligibleFile = /^(?:backend\/tests\/|tests\/saas\/[a-z0-9-]+\.test\.cjs$|backend\/scripts\/verify-|backend\/scripts\/task5-(?:gateway-runtime-permission|rotation-rollback)-probe\.sql$|scripts\/operations\/task7a-local-baseline\.cjs$|(?:backend\/)?\.env[^/]*\.example$)/;
     if (!eligibleFile.test(entry.file || "") || entry.file.includes("..") ||
       !/^[a-f0-9]{64}$/.test(entry.valueSha256 || "") || !entry.reason || seen.has(key)) throw new Error("Secret fixture allowlist entry is invalid");
     seen.add(key);

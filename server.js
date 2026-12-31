@@ -83,7 +83,6 @@ const app = express();
 if (connectedLocal) {
   app.use((req, res, next) => req.headers.host === "localhost:" + process.env.PORT ? next() : res.sendStatus(400));
 }
-//const PORT = 5000;
 const PORT = env.port;
 app.set("trust proxy", env.trustProxyHops);
 
@@ -487,15 +486,6 @@ app.use((req,res,next)=>{
 app.use("/api/thermal", require("./routes/staff-printing").stationRouter());
 app.use(globalLimiter);
 
-
-
-// app.get("/api/health", (req, res) => {
-//   res.json({
-//     success: true,
-//     message: "Backend is running"
-//   });
-// });
-
 app.get("/api/health", (req, res) => {
   res.json({
     success: true,
@@ -571,11 +561,10 @@ app.use("/api/payments", paymentsRoute);
 app.use("/api/admin/upload", uploadRoute);
 
 app.use((err, req, res, next) => {
-  // console.error("Unhandled server error:", err);
-logger.error("Unhandled server error", {
-  message: err.message,
-  stack: env.isDevelopment ? err.stack : undefined
-});
+  logger.error("Unhandled server error", {
+    message: err.message,
+    stack: env.isDevelopment ? err.stack : undefined
+  });
 
   if (err.message === "Not allowed by CORS") {
     return res.status(403).json({
@@ -592,15 +581,6 @@ logger.error("Unhandled server error", {
     message: "Internal server error"
   });
 });
-
-// app.listen(PORT, () => {
-//   // console.log(`Server running on http://localhost:${PORT}`);
-//   logger.info("Server started", {
-//   port: PORT,
-//   nodeEnv: env.nodeEnv
-// });
-
-// });
 
 try {
   const server = app.listen(PORT, (connectedLocal || (env.nodeEnv === "test" && process.env.TASK8_LOCAL_FIXTURE === "true")) ? "127.0.0.1" : undefined, () => {

@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const path = require("node:path");
 const test = require("node:test");
-require("dotenv").config({ path: path.join(__dirname, "../.env"), quiet: true });
+require("./fixtures/payment-env");
 const { env } = require("../config/env");
 const {
   GatewayResolutionError,

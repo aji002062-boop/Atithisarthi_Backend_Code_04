@@ -11,7 +11,8 @@ const TARGET_PAGES = [
   { pageName: "order-tracking.html", requireContactSheetTag: false, requirePolicyTags: true },
   { pageName: "rooms.html", requireContactSheetTag: false, requirePolicyTags: false },
   { pageName: "kitchen-display.html", requireContactSheetTag: false, requirePolicyTags: false },
-  { pageName: "qr-order-status.html", requireContactSheetTag: false, requirePolicyTags: false }
+  { pageName: "qr-order-status.html", requireContactSheetTag: false, requirePolicyTags: false },
+  { pageName: "saas/index.html", requireContactSheetTag: false, requirePolicyTags: false }
 ];
 const OPTIONAL_BOOLEAN_FLAGS = [
   "app-allow-order-whatsapp-fallback-on-save-failure",
