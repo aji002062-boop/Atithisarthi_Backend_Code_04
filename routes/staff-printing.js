@@ -148,9 +148,10 @@ async function device(db,keys,token,body) {
   const auth=fresh?"pairing_hash=$4 and pairing_until>now()":"device_hash=$4 and expires_at>now()";
   const s=(await db.query(`select * from public.thermal_stations where ${scope} and ${auth} for update`,[...keys,digest(token)])).rows[0];
   check(s,"Station pairing expired or disconnected.",401);
+  // The scoped SaaS predicate checks active hotels OR current private staff eligibility.
   const granted=(await db.query(`select saas_control.thermal_access() and exists(
       select from public.hotel_staff_access where ${scope} and role='owner' and is_active and id=$4)
-    and exists(select from public.hotels where tenant_id=$1 and id=$2 and slug=$3 and is_active)
+    and exists(select from public.hotels where tenant_id=$1 and id=$2 and slug=$3)
     and not exists(select from public.hotel_feature_settings where ${scope} and enable_food_module=false) as ok`,[...keys,s.owner_id])).rows[0];
   check(granted?.ok,"Station access paused.",403);
   if(fresh){

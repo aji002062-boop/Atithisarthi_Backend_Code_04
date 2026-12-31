@@ -46,6 +46,11 @@ test("Actual queued dispatch, tenant RLS, pair, run, deduplicate, correct, cance
  payment_verified_at timestamptz,creation_idempotency_key text,order_entry_type text);
  create table order_rounds(${cols},id bigint,order_id text,sequence_number int,source text,status text,items jsonb,note text,created_at timestamptz default now());
  create table hotels(tenant_id uuid,id bigint,slug text,is_active boolean);
+ grant select on hotels to saas_control_owner;
+ create table saas_control.demo_grants(tid uuid,pid bigint,slug text);
+ grant select on saas_control.demo_grants to saas_control_owner;
+ create function saas_control.private_demo_eligible(uuid,bigint,text) returns boolean language sql as
+ $$select exists(select from saas_control.demo_grants where tid=$1 and pid=$2 and slug=$3)$$;
  create table tenants(id uuid,status text);
  grant select on tenants to saas_control_owner;
  insert into tenants values('${keys[0]}','active');
@@ -58,6 +63,7 @@ test("Actual queued dispatch, tenant RLS, pair, run, deduplicate, correct, cance
  insert into orders(tenant_id,property_id,hotel_slug,id) values('${keys[0]}',1,'test-inn',10);
  `);
  await pool.query("begin;"+fs.readFileSync(__dirname+"/../supabase/migrations/20261231071000_thermal_station.sql","utf8")+"\ncommit;");
+ await pool.query("begin;"+fs.readFileSync(__dirname+"/../supabase/migrations/20261231072500_thermal_staff_eligibility.sql","utf8")+"\ncommit;");
  async function tx(fn,k=keys) {
    const db=await pool.connect();
    try{await db.query("begin;set local role app_tenant_runtime;");
@@ -114,6 +120,9 @@ test("Actual queued dispatch, tenant RLS, pair, run, deduplicate, correct, cance
  await tx(db=>counter(db,c,{order:"11"}));
  const bill=(await poll()).job;assert.equal(bill.printer,"C");assert.equal(bill.width,80);assert.ok(bill.lines.includes("TOTAL Rs. 123.55"));await ack(bill);
  await setup("test",{route:"kitchen"});await ack((await poll()).job);
+ await pool.query("update hotels set is_active=false");await assert.rejects(poll(),/paused/);
+ await pool.query("insert into saas_control.demo_grants values($1,$2,$3)",keys);
+ assert.equal((await poll()).job,undefined);
  await pool.query("update saas_control.subscriptions set status='suspended'");await assert.rejects(poll(),/paused/);
  await setup("revoke");await assert.rejects(poll(),/expired/);
 });
