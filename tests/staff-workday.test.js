@@ -163,6 +163,13 @@ test("isolated PostgreSQL 17 staff workday",{skip:!process.env.CASHIER_PG_PASSWO
     await assert.rejects(update(a,decide(stale.id)),/changed/);
     await update(a,decide(stale.id,"rejected"));
     assert.ok((await update(cashier,request("discount","3",{amount:500}))).automatic);
+    await assert.rejects(update(cashier,request("discount","3",{amount:100})));
+    const followup=request("cancel","3");
+    await update(cashier,followup);
+    await update(a,decide(followup.id));
+    assert.equal((await pool.query("select status from orders where id=3")).rows[0].status,"cancelled");
+    await pool.query("update orders set kitchen_status='ready' where id=6");
+    await assert.rejects(update(cashier,request("cancel","6")),/kitchen stage/);
     const free=request("complimentary","4");
     await update(cashier,free);
     await update(a,decide(free.id));

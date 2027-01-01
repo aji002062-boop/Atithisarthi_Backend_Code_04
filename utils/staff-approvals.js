@@ -49,8 +49,9 @@ async function prepare(db,c,v) {
   check(o&&["new","confirmed","preparing","completed"].includes(o.status)&&o.payment_status==="unpaid"&&
     !o.room_service_charge_to_room&&!o.room_booking_id&&!o.payment_gateway&&!o.gateway_order_id&&!o.gateway_payment_id&&
     !o.payment_verified_at&&!o.paid_at&&!o.billed_at&&!o.bill_number&&o.billing_status!=="billed"&&
-    !Number(o.payment_amount)&&!o.totals?.approvalId,"Choose an open, unpaid, unbilled manual order from this property.");
-  if(v.kind==="cancel")check(o.status!=="completed"&&o.kitchen_status!=="served","Service is complete.");
+    !Number(o.payment_amount)&&(v.kind==="cancel"||!o.totals?.approvalId),"Choose an open, unpaid, unbilled manual order from this property.");
+  if(v.kind==="cancel")check(o.status!=="completed"&&!["ready","served","cancelled"].includes(o.kitchen_status),
+    "The kitchen stage no longer permits cancellation.");
   const totals=v.kind==="cancel"?null:price(o,v);
   return {...v,stamp:hash([o.order_version,o.items,o.totals,o.status,o.kitchen_status]),
     original:o.totals?.total??o.totals?.normalTotal,totals};
