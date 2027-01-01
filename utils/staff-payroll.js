@@ -14,7 +14,7 @@ const actions={
   adjust:{...form,date:z.string().date(),minutes:z.number().int().min(0).max(1440),note:reason},
   advance:{...form,amount:minor.positive(),note:reason},
   voidAdvance:{...form,entry:ref,note:reason},
-  finalize:{...form,stamp},paid:{...form,entry:ref,note:reason}
+  clearTerms:{...form,stamp},finalize:{...form,stamp},paid:{...form,entry:ref,note:reason}
 };
 function schema(extra) {
   return z.discriminatedUnion("action",Object.entries({...actions,...extra}).map(([action,fields])=>
@@ -80,7 +80,7 @@ async function payroll(db,c,staff,period) {
   if(fixed)return {...fixed.details,final:fixed.id,closed:fixed.at,paid:paid?.at,reference:paid?.details.note,active};
   const terms=(await db.query(`select details from public.staff_day_log where ${scope} and staff=$4 and
     action='terms' and business_date <= $5::date order by business_date desc,seq desc limit 1`,args)).rows[0]?.details||null;
-  const pay=calculate(rows,terms,period);
+  const pay=calculate(rows,terms?.disabled?null:terms,period);
   return {...pay,active,stamp:hash([staff,pay,active])};
 }
 async function attendance(db,c,v,today) {
@@ -116,6 +116,10 @@ async function attendance(db,c,v,today) {
   if(action==="adjust"){
     check(v.date.startsWith(period)&&v.date<=today&&v.date!==p.active?.date,"Choose a closed workday.",400);
     return {date:v.date,details:fields};
+  }
+  if(action==="clearTerms"){
+    check(p.terms&&v.stamp===p.stamp,"Review the current pay terms first.");
+    return {action:"terms",date,details:{disabled:true}};
   }
   if(action==="finalize") {
     check(period<today.slice(0,7)&&p.terms&&p.stamp===v.stamp&&!p.active?.date.startsWith(period),

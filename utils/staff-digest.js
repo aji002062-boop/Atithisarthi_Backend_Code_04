@@ -101,12 +101,14 @@ async function claim(db,c) {
   const date=addCalendarDays(calendar(rows[0].due_at),-1);
   const r=await report(db,c,date);
   const channels=["email","whatsapp"].filter(key=>p[key]);
-  const delivery=Object.fromEntries(channels.map(k=>[k,"Pending"]));
+  // Private demos can rehearse scheduled reporting, never external distribution.
+  const internal=rows[0].caps.private===true;
+  const delivery=Object.fromEntries(channels.map(k=>[k,internal?"Private dashboard only":"Pending"]));
   const saved=await db.query(`insert into public.staff_digest(tenant_id,property_id,hotel_slug,business_date,report,delivery)
     values($1,$2,$3,$4,$5,$6) on conflict do nothing`,[...c.keys,date,r,delivery]);
   await db.query(`update public.staff_digest_schedule set due_at=((timezone($4,due_at)::date+1)+$5::time)
     at time zone $4 where ${scope}`,[...c.keys,zone(),p.time]);
-  if(saved.rowCount)return {r,channels,version:p.version};
+  if(saved.rowCount)return {r,channels:internal?[]:channels,version:p.version};
 }
 // A unique, committed daily claim precedes provider I/O. Never replay an ambiguous send.
 async function deliver(c,job,transaction,provider=send,readContacts=contacts) {

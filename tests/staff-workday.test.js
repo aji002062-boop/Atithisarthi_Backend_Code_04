@@ -80,18 +80,20 @@ test("isolated PostgreSQL 17 staff workday",{skip:!process.env.CASHIER_PG_PASSWO
     create schema saas_control;
     grant usage on schema saas_control to app_tenant_runtime;
     create table tenants(id uuid,status text);
-    create table hotels(tenant_id uuid,id bigint,is_active boolean);
+    create table hotels(tenant_id uuid,id bigint,is_active boolean,slug text default 'private-fixture');
     create table saas_control.tenant_lifecycle(tenant_id uuid,property_id bigint,business_type text,state text);
     create table saas_control.subscriptions(tenant_id uuid,contract_id int,status text,period_ends_at timestamptz,grace_ends_at timestamptz);
     create table saas_control.contracts(tenant_id uuid,id int,snapshot jsonb);
     create table saas_control.runtime_config(enabled boolean);
+    create function saas_control.private_demo_eligible(uuid,bigint,text) returns boolean
+      language sql as 'select $3=''private-fixture''';
     create function saas_control.commercial_window_allowed(text,timestamptz,timestamptz,timestamptz) returns boolean
       language sql as 'select $1=''active''';
     grant usage,create on schema saas_control to saas_control_owner;
     grant select on all tables in schema saas_control,public to saas_control_owner;
     insert into saas_control.runtime_config values(true);
   `);
-  for(const name of ["20261223060204_property_operations","20270101062151_staff_workday","20270101063905_staff_workday_scope"])
+  for(const name of ["20261223060204_property_operations","20270101062151_staff_workday","20270101063905_staff_workday_scope","20270101064754_workday_private_reports"])
     await pool.query(fs.readFileSync(path.join(__dirname,"../supabase/migrations/"+name+".sql"),"utf8"));
   const pin=randomUUID();
   await pool.query(`insert into hotel_staff_access(tenant_id,property_id,hotel_slug,id,role,is_active,pin_hash)
@@ -139,7 +141,13 @@ test("isolated PostgreSQL 17 staff workday",{skip:!process.env.CASHIER_PG_PASSWO
     await update(a,adv);
     assert.equal((await update(a,adv)).replay,true);
     await update(a,{action:"voidAdvance",staff:"8",month:adv.month,entry:adv.id,note:"Correction"});
-    assert.equal((await view(cashier,"pay")).pay.advance,0);
+    const current=(await view(cashier,"pay")).pay;
+    assert.equal(current.advance,0);
+    const stop={action:"clearTerms",staff:"8",month:current.period,stamp:current.stamp};
+    await assert.rejects(update(cashier,stop),/Owner/);
+    await update(a,stop);
+    assert.equal((await view(cashier,"pay")).pay.terms,null);
+    assert.equal((await view(cashier,"pay",period)).pay.net,85000);
   });
   await t.test("cancel, discount limit, complimentary, stale order, cross-property, duplicate and finalized guards",async()=>{
     const pending=request("cancel","1");
@@ -190,6 +198,12 @@ test("isolated PostgreSQL 17 staff workday",{skip:!process.env.CASHIER_PG_PASSWO
       ["insert into saas_control.contracts values($1,1,$2)",[tid,{capabilities:{reporting:true,pos:true}}]],
       ["insert into saas_control.subscriptions values($1,1,'active',now(),now())",[tid]]
     ])await pool.query(sql,params);
+    const caps=()=>run(a,async db=>(await db.query("select saas_control.staff_digest_access() as value")).rows[0].value);
+    assert.equal((await caps()).private,false);
+    await pool.query("update hotels set is_active=false,slug='inactive-property'");
+    assert.equal(await caps(),null);
+    await pool.query("update hotels set slug='private-fixture'");
+    assert.equal((await caps()).private,true);
     const claims=await Promise.all([1,2].map(()=>run(a,db=>digest.claim(db,a))));
     const job=claims.find(Boolean);
     assert.equal(claims.filter(Boolean).length,1);
