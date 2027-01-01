@@ -548,6 +548,7 @@ app.use("/api/staff/catalogue", require("./routes/staff-catalogue").buildCatalog
 app.use("/api/staff/promotions", require("./routes/staff-promotions").buildPromotionRouter());
 app.use("/api/staff/team", require("./routes/staff-team").buildTeamRouter());
 app.use("/api/staff/cashier", require("./routes/staff-cashier").buildCashierRouter());
+app.use("/api/staff/workday", require("./routes/staff-workday").buildWorkdayRouter());
 app.use("/api/staff/operations", require("./routes/staff-operations").buildOperationsRouter());
 app.use("/api/staff/folios", require("./routes/staff-folios").buildFolioRouter());
 app.use("/api/staff/notifications", staffNotificationsRoute);
@@ -603,6 +604,7 @@ try {
     startTestimonialNotificationIntentWorker();
     startStaffRoundNotificationIntentWorker();
     startPaidOrderNotificationIntentWorker();
+    require("./utils/staff-digest").start();
   });
   const shutdown = async () => {
     const task8Stopped = hostedTask8Test.close();
@@ -614,6 +616,7 @@ try {
     stopTestimonialNotificationIntentWorker();
     stopStaffRoundNotificationIntentWorker();
     stopPaidOrderNotificationIntentWorker();
+    require("./utils/staff-digest").stop();
     await task8Stopped;
     server.close(() => process.exit(0));
   };

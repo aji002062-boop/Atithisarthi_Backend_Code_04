@@ -1080,7 +1080,8 @@ function mergeStaffOrderAdditionTotals(existingTotals = {}, deltaTotals = {}) {
   // Keep the rate and precision locked when the parent order was created.
   if (merged.gstPercent != null && current.gst != null && current.subtotal != null) {
     const precision = current.gstPrecision === 2 ? 2 : 0;
-    const tax = percentageMinor(minor(merged.subtotal), merged.gstPercent, precision);
+    const taxable = minor(merged.subtotal) - (current.approvalId ? minor(current.discount) : 0n);
+    const tax = percentageMinor(taxable, merged.gstPercent, precision);
     const correction = tax - minor(merged.gst);
     merged.gst = scaledIntegerToNumber(tax, MONEY_SCALE);
     for (const key of ["normalTotal", "total", "final", "gpayFinalTotal"]) {
@@ -5394,6 +5395,7 @@ router.patch("/orders/:id/status", requireStaffAuth, requireStaffFoodModule, asy
         message: `Status must be one of: ${STAFF_ORDER_STATUSES.join(", ")}`
       });
     }
+    if (status === "cancelled" && !await require("./staff-workday").guardCancellation(req,res)) return;
     const lifecycleUpdate = {
       status,
       kitchen_status: {

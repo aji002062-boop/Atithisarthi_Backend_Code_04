@@ -1,5 +1,7 @@
 # ServeHotels backend
 
+[Workday guide](WORKDAY.md) covers approvals, staff time, pay, daily summaries and rollback.
+
 ## Working copies and release checks
 
 Use the sibling folders `backend` and `frontend` for development. Both have their own GitHub main branch. Keep production credentials in the deployment environment. The frontend build fills the public URL tags in the eight root pages and the nested SaaS page. Keep their source values blank.

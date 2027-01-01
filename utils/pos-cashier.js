@@ -14,7 +14,8 @@ const stamp = z.string().regex(/^[a-f0-9]{64}$/);
 const uuid = z.string().uuid();
 const tenderParts=z.array(z.object({method:z.enum(methods), amount:minor.positive(),
     reference:z.string().trim().max(50).regex(/^[a-z0-9._ /-]*$/i).default("")}).strict()).min(1).max(4);
-const payment=z.object({receipt:uuid,stamp,parts:tenderParts}).strict();
+const payment=z.union([z.object({receipt:uuid,stamp,parts:tenderParts}).strict(),
+  z.object({receipt:uuid,stamp,complimentary:z.literal(true)}).strict()]);
 // Project the latest append-only allocation for an order without rewriting its receipt.
 const effectiveParts=`coalesce((select a.after_parts from public.pos_tender_corrections a
   where a.tenant_id=p.tenant_id and a.property_id=p.property_id and a.order_id=p.order_id
@@ -64,6 +65,16 @@ async function quote(db,ctx,id,family,writing=false) {
     let bill;
     try { bill=buildTotals(order); } catch { check(false,"No verified total. Review the original bill."); }
     const amount=Math.round(bill.balance*100);
+    if(amount===0&&order.totals?.approvalId&&bill.grandTotal===0&&bill.paid===0&&bill.refund===0){
+      check(!family,"Close the complimentary order separately before settling the table.");
+      check(order.status==="completed"&&order.billing_status==="billed"&&order.bill_number,
+        "Complete service and bill the complimentary order first.");
+      const entry=parse(uuid,order.totals.approvalId);
+      const verified=await db.query(`select 1 from public.staff_approvals where ${scope} and id=$4
+        and order_id=$5 and kind='complimentary' and decision='approved'`,[...keys,entry,id]);
+      check(verified.rowCount===1,"No verified complimentary approval.");
+      return {complimentary:true,total:0,stamp:hash([keys,actor,id,entry,order.order_version])};
+    }
     check(amount>0 && bill.paid===0 && bill.refund===0 && amount===Math.round(bill.grandTotal*100),
       "This order needs a balance review before collection.");
     total=plus(total,amount);
@@ -111,6 +122,18 @@ async function collect(db,ctx,id,family,body) {
   }
   const live=await quote(db,ctx,id,family,true);
   check(input.stamp===live.stamp,"The order or shift changed. Reopen payment and review the total.");
+  if(live.complimentary||input.complimentary){
+    check(live.complimentary&&input.complimentary,"Review the approved zero balance.");
+    // The existing table lifecycle uses 'paid' for a settled balance. Record
+    // the zero settlement in the audit log, never in drawer tender lines.
+    const closed=await db.query(`update public.orders set payment_status='paid',paid_at=statement_timestamp(),
+      order_version=coalesce(order_version,1)+1 where ${scope} and id=$4 and payment_status='unpaid' returning *`,[...keys,id]);
+    check(closed.rowCount===1,"Review the current order status.");
+    await db.query(`insert into public.staff_day_log(tenant_id,property_id,hotel_slug,id,actor,staff,action,
+      business_date,details,fingerprint) values($1,$2,$3,$4,$5,$5,'settle',(now() at time zone $6)::date,$7,$8)`,
+      [...keys,input.receipt,actor,zone(),{order:id,approval:closed.rows[0].totals.approvalId},digest]);
+    return {rows:closed.rows,replay:false};
+  }
   const lines=allocate(live.due,input.parts);
   const {rows}=await db.query(`with paid as (
       update public.orders set payment_status='paid',paid_at=statement_timestamp(),

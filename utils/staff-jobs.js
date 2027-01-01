@@ -97,6 +97,7 @@ const routes = new Map();
 function allow(task, ...entries) {
   for (const entry of entries) routes.set(entry,task);
 }
+allow("session","GET /workday","POST /workday");
 allow("session","GET /me","POST /logout","GET /notifications/stream","GET /notifications/summary",
   "POST /notifications/cards/:cardKey/acknowledge");
 allow("rooms","GET /room-booking/rooms","GET /room-booking/operations","GET /room-booking/availability",
