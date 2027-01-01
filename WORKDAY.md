@@ -27,6 +27,8 @@ Dashboard delivery works independently of external providers. Confirm a private 
 
 ## Deployment and recovery
 
-Apply staff_workday and staff_workday_scope in order, then release backend and frontend in that order. The migrations add four RLS tables and one scoped report capability function. They do not seed records. Keep an active owner and a reporting subscription for scheduled summaries. Disable summary delivery first if needed. Resolve pending requests and turn off approval rules before reverting application builds. Preserve the journals and snapshots for audit. Do not drop the tables or replay approval decisions on rollback.
+Apply staff_workday followed by staff_workday_scope, workday_private_reports and workday_pos_billing, then release backend and frontend in that order. The migrations add four RLS tables and one scoped report capability function. They do not seed records. Keep an active owner and a reporting subscription for scheduled summaries. Disable summary delivery first if needed. Resolve pending requests and turn off approval rules before reverting application builds. Preserve the journals and snapshots for audit. Do not drop the tables or replay approval decisions on rollback.
+
+The POS finalizer checks the approved discount, original item sum, GST, later additions and printed totals in the same transaction. If billing fails, retain the approval and review the order. Never repeat a collection to clear an approval error. To roll back the billing migration, first pause new adjustments and settle open adjusted orders. Restore only the prior task6_finalize_order_family function definition under its existing owner and privileges. Keep issued bills and the journal intact.
 
 Run `node --test tests/staff-workday.test.js` from the backend. The integration suite requires an isolated loopback PostgreSQL 17 instance on port 57419 with CASHIER_PG_PASSWORD and disposable database creation rights. Never point fixtures at a hosted database.

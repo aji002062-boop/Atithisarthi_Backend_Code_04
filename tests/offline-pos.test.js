@@ -73,6 +73,13 @@ test("Offline POS uses atomic creation, kitchen guards, cashier and bill finaliz
   await install("scripts/upgrade-secure-qr-order-lifecycle","is_dine_in_order_open get_staff_active_table_order sync_dine_in_order_terminal_lifecycle");
   await install("scripts/task6-c-order-atomic-idempotency","task6_create_order_atomic");
   await install("scripts/task6-e-a-pos-billing-finalizer","task6_finalize_order_family");
+  await db.query(`create table staff_approvals(${cols},id uuid,order_id bigint,kind text,decision text,details jsonb);
+    do $$begin if not exists(select from pg_roles where rolname='app_tenant_rpc_owner') then
+      create role app_tenant_rpc_owner; end if;end$$;
+    alter function task6_finalize_order_family(text,bigint,text,text,text,timestamptz,text,text,jsonb)
+      owner to app_tenant_rpc_owner;`);
+  await db.query(read("../supabase/migrations/20270101072300_workday_pos_billing.sql"));
+  assert.equal((await db.query("select has_schema_privilege('app_tenant_rpc_owner','public','create') access")).rows[0].access,false);
   await install("scripts/task6-e-b-order-state-finality-guard","task6_guard_order_state_and_finality");
   await install("scripts/task6-e-b2-finalized-order-operational-guard","task6_guard_finalized_order_operational_state");
   await db.query(`create trigger orders_00 before update on orders for each row execute function sync_dine_in_order_terminal_lifecycle();
@@ -206,5 +213,42 @@ test("Offline POS uses atomic creation, kitchen guards, cashier and bill finaliz
       return client.query("select * from pos_legacy_closures");
     });
     assert.equal(hidden.rowCount,0);
+  });
+  await t.test("Real finalizer ties a discount or zero bill to its own approval, including later items",async()=>{
+    const {buildTotals,buildTask6FoodBillNumber}=require("../utils/food-order-bill");
+    const {price}=require("../utils/staff-approvals");
+    const before=await counts();
+    for(const [num,kind,extra] of [[301,"complimentary",false],[302,"discount",false],[303,"complimentary",true],[304,"discount",true]]){
+      const entry=id(),original={subtotal:40,gst:2,gstPercent:5,gstPrecision:2,total:42,normalTotal:42,deliveryCharge:0};
+      const approved=price({order_source:"staff",totals:original},{kind,amount:250});
+      const totals={...approved,approvalId:entry};
+      if(extra)Object.assign(totals,{subtotal:80,gst:approved.gst+2,normalTotal:approved.total+42,total:approved.total+42,additionRounds:2});
+      const lines=[{qty:extra?2:1,price:40,lineTotal:totals.subtotal}];
+      const order=(await db.query(`insert into orders(tenant_id,property_id,hotel_slug,id,status,kitchen_status,payment_status,
+        billing_status,order_source,items,totals,financial_snapshot_version) values($1,$2,$3,$4,'completed','served',
+        'unpaid','not_billed','staff',$5,$6,1) returning *`,[...ctx.keys,num,JSON.stringify(lines),totals])).rows[0];
+      const at=new Date().toISOString(),key=id(),printed=buildTotals(order);
+      const issue=(changes={})=>db.query(`select task6_finalize_order_family($1,$2,'single_bill',$3,repeat('b',64),$4,'7','owner',$5)`,
+        [ctx.keys[2],num,key,at,JSON.stringify([{orderId:String(num),payloadHash:"a".repeat(64),snapshotJson:{
+          documentType:"food_order_bill",provisional:false,cancelled:false,orderReference:String(num),snapshotVersion:1,templateVersion:1,
+          invoiceNumber:buildTask6FoodBillNumber(order,at),billingStatus:"billed",paymentStatus:"unpaid",
+          items:[{quantity:lines[0].qty,unitRate:40,amount:totals.subtotal}],totals:{...printed,...changes}}}])]);
+      await db.query("insert into staff_approvals values($1,$2,$3,$4,$5,$6,'approved',$7)",
+        [id(),ctx.keys[1],ctx.keys[2],entry,num,kind,{amount:250,totals:approved}]);
+      await assert.rejects(issue(),/APPROVAL_MISMATCH/);
+      await db.query("update staff_approvals set tenant_id=$1,decision='rejected' where id=$2",[tid,entry]);
+      await assert.rejects(issue(),/APPROVAL_MISMATCH/);
+      await db.query("update staff_approvals set decision='approved',order_id=$1 where id=$2",[num+1,entry]);
+      await assert.rejects(issue(),/APPROVAL_MISMATCH/);
+      await db.query("update staff_approvals set order_id=$1 where id=$2",[num,entry]);
+      await assert.rejects(issue({discount:0}),/APPROVAL_MISMATCH/);
+      await assert.rejects(issue({taxes:[{amount:3}]}),/APPROVAL_MISMATCH/);
+      await issue();await issue();
+      const snap=(await db.query("select snapshot_json from food_order_bill_snapshots where order_id=$1",[String(num)])).rows;
+      assert.equal(snap.length,1);
+      assert.equal(snap[0].snapshot_json.totals.grandTotal,(kind==="discount"?39.38:0)+(extra?42:0));
+      await assert.rejects(db.query("update orders set totals='{}' where id=$1",[num]),/IMMUTABLE/);
+    }
+    assert.deepEqual(await counts(),{n:before.n+4,cash:before.cash,bills:before.bills+4});
   });
 });

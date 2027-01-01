@@ -117,8 +117,11 @@ function mapTask6PosBillingFinalizerError(error = {}) {
   if (marker.includes("TASK6_ORDER_BILL_FAMILY_FINALIZATION_REQUIRED")) {
     return { ok: false, status: 409, code: "ORDER_FAMILY_BILLING_REQUIRED", message: "Linked table orders must be billed together" };
   }
+  if (marker.includes("TASK6_ORDER_BILL_APPROVAL_MISMATCH")) {
+    return { ok: false, status: 409, code: "ORDER_BILLING_APPROVAL_MISMATCH", message: "The order no longer matches its approved adjustment. Review the order and approval before billing." };
+  }
   if (marker.includes("TASK6_ORDER_BILL_FINANCIAL_SNAPSHOT_NOT_FINALIZABLE")) {
-    return { ok: false, status: 409, code: "ORDER_BILLING_SNAPSHOT_UNAVAILABLE", message: "This older order lacks the original billing snapshot. No invoice was issued. Ask the owner to review the order." };
+    return { ok: false, status: 409, code: "ORDER_BILLING_SNAPSHOT_UNAVAILABLE", message: "The stored order totals could not be verified. No invoice was issued. Ask the owner to review the order." };
   }
   if (marker.includes("TASK6_ORDER_BILL_")) {
     return { ok: false, status: 409, code: "order_billing_state_conflict", message: "Order state or authoritative bill snapshot changed. Reload and try again." };
