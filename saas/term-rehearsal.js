@@ -9,16 +9,16 @@ const input=z.union([z.object({
 }).strict(),z.object({
   tenantId:z.string().uuid(),contractId:z.string().uuid(),planVersionId:z.string().uuid(),
   amountMinor:z.number().int().positive().max(2000000000000),
-  includePrivateReview:z.boolean().optional(),
+  includePrivateReview:z.boolean().optional(),includeQaReceipt:z.literal(true).optional(),
   password:z.string().min(8).max(256)
-}).strict()]);
+}).strict().refine(x=>!(x.includePrivateReview && x.includeQaReceipt))]);
 function ensure(ok) {
   if (!ok) throw Object.assign(new Error("Invalid subscription preview"),{code:"TASK8_CONTRACT_CONFLICT"});
 }
 async function previewTerms(client,session,selection,guard=false) {
   const {tenantId}=selection;
   let {planVersionId,amountMinor}=selection;
-  let gst;
+  let gst,receipt,store;
   const auth=[session.session_id,session.version];
   const op="subscriptions.change";
   const execute="select saas_control.execute($1::uuid,$2::bigint,$3::text,$4::jsonb,$5::text,$6::text) as result";
@@ -26,6 +26,20 @@ async function previewTerms(client,session,selection,guard=false) {
   const before=await read();
   ensure(before.tenant?.tenantId===tenantId && before.tenant.privateClient===true &&
     before.tenant.isPubliclyActive===false && before.subscription?.contractId===selection.contractId);
+  if(selection.includeQaReceipt){
+    const {tenant:t,subscription:s}=before;
+    const p=s.contract;
+    ensure(!selection.includePrivateReview && !selection.includeGst && t.managed===true &&
+      /^qa-/.test(t.propertySlug) && /\bQA\b/i.test(t.displayName) && t.legacyEnrolled===false &&
+      t.state==="approved_for_test" && t.commercialActivation===false && before.release?.publicEnabled===false &&
+      !before.release.releaseDomain && before.invoices?.length===0 && before.domains?.length===0 &&
+      s.status==="trialing" && s.recordedStatus==="trialing" && p?.planVersionId===planVersionId &&
+      p.taxReviewed===true && p.taxBps===0 && p.currency==="INR" && p.amountMinor===amountMinor);
+    // All reads use the same grant-checked transaction as the paid term.
+    store=require("./store").createSaasStore(work=>work(client));
+    const billing=await store.legalBilling({authSession:session},{tenantId});
+    ensure(billing.supplier?.mode==="unregistered" && billing.issued.length===0);
+  }
   await client.query("SAVEPOINT private_term_preview");
   const terms=[];
   let duplicateBlocked=false,privateReview=null;
@@ -50,6 +64,15 @@ async function previewTerms(client,session,selection,guard=false) {
         data.invoiceId && data.number && Number(data.totalMinor)===amountMinor &&
         Date.parse(data.periodEndsAt)>Date.parse(data.periodStart));
       if(gst)await gst.capture(data.invoiceId);
+      if(store && !receipt){
+        receipt=await store.founderDocument({authSession:session},{tenantId,invoiceId:data.invoiceId});
+        ensure(receipt?.kind==="invoice" && receipt.paid===true && !receipt.gst &&
+          receipt.business===before.tenant.displayName && receipt.plan===before.subscription.contract.name &&
+          receipt.number===data.number && receipt.tax===0 && receipt.taxBps===0 && receipt.currency==="INR" &&
+          receipt.method==="bank" && receipt.reference?.toLowerCase()===reference.slice(-4).toLowerCase() &&
+          receipt.net===amountMinor && receipt.total===amountMinor && receipt.credit===0 &&
+          Date.parse(receipt.start)===Date.parse(data.periodStart) && Date.parse(receipt.end)===Date.parse(data.periodEndsAt));
+      }
       contractId=data.contractId;
       terms.push({periodStart:data.periodStart,periodEndsAt:data.periodEndsAt,totalMinor:amountMinor});
     };
@@ -114,6 +137,13 @@ async function previewTerms(client,session,selection,guard=false) {
   if(gst){
     ensure(after.tenant.commercialActivation===false && after.release.publicEnabled===false);
     result.gstRecords=await gst.verifyRollback();
+  }
+  if(selection.includeQaReceipt){
+    ensure(receipt && after.tenant.commercialActivation===false && after.release.publicEnabled===false &&
+      after.subscription.recordedStatus===before.subscription.recordedStatus);
+    // No usable payment evidence or internal invoice identifier leaves the rollback.
+    const pdf=await require("./founder-documents").render({...receipt,number:"VOID",reference:null,rehearsal:true});
+    result.qaReceipt={pdf:pdf.toString("base64"),total:receipt.total,tax:receipt.tax};
   }
   return result;
 }

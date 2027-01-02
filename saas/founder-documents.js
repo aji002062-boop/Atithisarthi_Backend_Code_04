@@ -149,15 +149,16 @@ async function render(data) {
   text("ServeHotels",82,60,296,19,700,teal);
   text("SERVEHOTELS.XYZ",350,56,205,10,700,muted,true);
   rule(89);text(title,40,138,367,26,700);
-  rect(414,112,141,30,invoice&&!data.paid?"#fff1d6":pale);
-  text(invoice?(data.paid?"PAYMENT RECEIVED":"TEST / NO PAYMENT"):"OWNER COPY",422,131,123,10,700,invoice&&!data.paid?"#90470d":teal,true);
+  const test=invoice&&(!data.paid||data.rehearsal);
+  rect(414,112,141,30,test?"#fff1d6":pale);
+  text(invoice?(test?"TEST / NO PAYMENT":"PAYMENT RECEIVED"):"OWNER COPY",422,131,123,10,700,test?"#90470d":teal,true);
   if(invoice) {
     const money=value=>{
       if(!Number.isSafeInteger(value)||value<0||!/^[A-Z]{3}$/.test(data.currency))throw Error("Invalid invoice amount");
       return data.currency+" "+(value/100).toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2});
     };
     if(data.net+data.tax!==data.total||data.credit>data.total)throw Error("Inconsistent invoice");
-    text("Invoice "+data.number,40,164,351,10,400,muted);
+    text(data.rehearsal?"Subscription receipt preview · No invoice issued":"Invoice "+data.number,40,164,351,10,400,muted);
     text(date(data.issued)+" IST",395,164,160,10,400,muted,true);
     rect(40,192,515,98,"#f4f7f5");
     text("BUSINESS",55,216,245,9,700,muted);
@@ -173,7 +174,7 @@ async function render(data) {
     text(money(data.net),385,381,156,11,700,ink,true);
     rule(421);
     text("RECEIPT",40,454,178,9,700,muted);
-    text(data.paid?label(data.method)+" / ending "+(data.reference||"—"):"Simulation only",40,478,203,11,700);
+    text(test?"Simulation only":label(data.method)+" / ending "+(data.reference||"—"),40,478,203,11,700);
     text("Subtotal",274,454,107);text(money(data.net),380,454,162,11,400,ink,true);
     text(data.taxBps==null?"Tax":"Tax ("+Number(data.taxBps)/100+"%)",274,482,107);
     text(money(data.tax),380,482,162,11,400,ink,true);
@@ -184,8 +185,8 @@ async function render(data) {
       text("After credits",274,613,105,11,700);text(money(data.total-data.credit),380,613,162,11,700,ink,true);
     }
     rule(644);
-    block(data.paid?"Payment was recorded by the platform administrator. No payment is due on this receipt.":"Test document only. No funds were collected. Do not use this copy as proof of payment.",40,675,508,11,2,700,teal);
-    block("Service dates and amounts come from the original subscription record. The business name reflects the current account. This copy is not a GST tax invoice.",40,724,500,10,3,400,muted);
+    block(test?"Test document only. No funds were collected. Do not use this copy as proof of payment.":"Payment was recorded by the platform administrator. No payment is due on this receipt.",40,675,508,11,2,700,teal);
+    block(data.rehearsal?"QA ONLY - VOID. The subscription and receipt were rolled back. This copy is not a GST tax invoice.":"Service dates and amounts come from the original subscription record. The business name reflects the current account. This copy is not a GST tax invoice.",40,724,500,10,3,400,muted);
   } else {
     block(data.business,40,176,512,17,3,700,teal);
     rect(40,232,515,72,"#f4f7f5");

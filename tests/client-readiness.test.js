@@ -47,6 +47,35 @@ test("preview always discards intermediate writes even on failed grants",async()
   await assert.rejects(previewTerms(client,{},selection),/grant denied/);
   assert.equal(calls.at(-1),"ROLLBACK TO SAVEPOINT private_term_preview");
 });
+test("zero-tax QA receipt requires an unpublished trial, same plan, separate preview and unregistered supplier",async()=>{
+  const plan={planVersionId:selection.planVersionId,currency:"INR",amountMinor:selection.amountMinor,taxReviewed:true,taxBps:0};
+  const q={...selection,includeQaReceipt:true};
+  const body={...q,password:"fixture-password"};
+  assert(input.safeParse(body).success);
+  for(const change of [{includePrivateReview:true},{includeGst:true},{invoiceId:randomUUID()},{reference:"receipt"},{paid:true}])
+    assert(!input.safeParse({...body,...change}).success);
+  const before={
+    tenant:{...tenant,displayName:"Private QA client",propertySlug:"qa-only",commercialActivation:false,legacyEnrolled:false},
+    subscription:{contractId,status:"trialing",recordedStatus:"trialing",contract:plan},
+    invoices:[],domains:[],release:{publicEnabled:false}
+  };
+  for(const replacement of [
+    ...[{commercialActivation:true},{isPubliclyActive:true},{legacyEnrolled:true},{state:"suspended"},
+        {privateClient:false},{propertySlug:"ordinary"},{displayName:"Other"}].map(change=>({tenant:{...before.tenant,...change}})),
+    ...[{taxReviewed:false},{taxBps:1800},{planVersionId:randomUUID()},{amountMinor:1}]
+      .map(change=>({subscription:{...before.subscription,contract:{...plan,...change}}})),
+    {subscription:{...before.subscription,status:"paid_active"}},{domains:[{}]},{invoices:[{}]},{release:{publicEnabled:true}},{}
+  ]){
+    let writes=0;
+    const db={query:async(sql,args)=>{
+      if(sql.includes("legal_billing"))return {rows:[{result:{supplier:{mode:"regular"},issued:[]}}]};
+      if(args?.[2]!=="tenants.get")writes++;
+      return {rows:[{result:{...before,...replacement}}]};
+    }};
+    await assert.rejects(previewTerms(db,{},q),/Invalid subscription preview/);
+    assert.equal(writes,0);
+  }
+});
 test("release check cannot promote staff-only clients, expired terms or simulated TLS",()=>{
   const detail={tenant,release:{website:true,profileExists:true,reviewed:true,releaseDomain:domainId,publicEnabled:true},
     subscription:{status:"paid_active",periodEndsAt:"2020-01-01"},readiness:{configurationReady:true,subscriptionEligible:true},
