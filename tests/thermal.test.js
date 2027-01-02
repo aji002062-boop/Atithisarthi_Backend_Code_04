@@ -51,7 +51,7 @@ test("Actual queued dispatch, tenant RLS, pair, run, deduplicate, correct, cance
  {skip:!process.env.CASHIER_PG_PASSWORD},async t=>{
  Object.assign(process.env,{NODE_ENV:"test",SUPABASE_URL:"https://example.invalid",SUPABASE_SERVICE_ROLE_KEY:id(),JWT_SECRET:id()});
  const {manage,device,printKot,counter,status}=require("../routes/staff-printing");
- const cfg={host:"127.0.0.1",port:57419,user:"postgres",database:"postgres",ssl:false,password:process.env.CASHIER_PG_PASSWORD};
+ const cfg=require("./fixtures/local-postgres.cjs")();
  const admin=new Pool(cfg),database="fixture_"+id().replaceAll("-","");
  await admin.query("create database "+database);
  const pool=new Pool({...cfg,database});

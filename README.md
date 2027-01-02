@@ -8,6 +8,12 @@ Use the sibling folders `backend` and `frontend` for development. Both have thei
 
 From the parent workspace run `node backend/scripts/scan-secrets.js`, `node backend/scripts/verify-frontend-runtime-config-source-safe.js` and `node --test frontend/scripts/release-privacy.test.cjs`. The scanner reports matches without printing credentials. Test exceptions bind to a specific file, detector and value digest. Payment unit tests use synthetic configuration. The older PowerShell verification helper lives at `backend/scripts/task2a_vs_code_tests.ps1`.
 
+### Isolated database tests
+
+The PostgreSQL 17 tests that use `CASHIER_PG_PASSWORD` create roles and test databases. Use a fresh disposable loopback cluster with a unique temporary password. The default port is 57419. If Windows reserves that port, start the cluster on a free local port and set `CASHIER_PG_PORT` to the same number for the test process. The fixture always connects to 127.0.0.1.
+
+Run the founder suite first on the fresh cluster with `FOUNDER_ISOLATED_CLUSTER=1`. Run the remaining suites with `--test-concurrency=1` to avoid races creating shared roles. Stop and discard the temporary cluster after testing. Keep these test variables out of Railway.
+
 ## Founder account, billing and handover
 
 Open the existing /saas/ workspace. Account security applies to the signed-in platform administrator. Hotel PINs and hotel sessions are separate.

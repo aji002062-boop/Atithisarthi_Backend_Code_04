@@ -1,4 +1,5 @@
 "use strict";
+require("./fixtures/isolated-env.cjs");
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const {randomUUID,randomBytes} = require("node:crypto");

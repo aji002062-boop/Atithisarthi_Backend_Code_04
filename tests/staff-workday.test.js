@@ -19,8 +19,7 @@ test("discount uses original GST precision and prevents stacking",()=>{
   assert.equal(price({order_source:"staff",totals},{kind:"complimentary"}).total,0);
 });
 test("isolated PostgreSQL 17 staff workday",{skip:!process.env.CASHIER_PG_PASSWORD},async t=>{
-  const config={host:"127.0.0.1",port:57419,user:"postgres",database:"postgres",ssl:false,
-    password:process.env.CASHIER_PG_PASSWORD};
+  const config=require("./fixtures/local-postgres.cjs")();
   const admin=new Pool(config),database="fixture_"+randomUUID().replaceAll("-","");
   await admin.query("create database "+database);
   const pool=new Pool({...config,database});

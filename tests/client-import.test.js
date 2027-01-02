@@ -17,7 +17,7 @@ test("inactive grant and room limit stop the batch before creating rooms",async(
 });
 test("room batch creates and audits once, with strict preview scope and read-only opening balances",{skip:!process.env.CASHIER_PG_PASSWORD},async t=>{
   const {Pool}=require("pg");
-  const opt={host:"127.0.0.1",port:57419,database:"postgres",user:"postgres",password:process.env.CASHIER_PG_PASSWORD,ssl:false};
+  const opt=require("./fixtures/local-postgres.cjs")();
   const admin=new Pool(opt),database="rooms_"+randomUUID().replaceAll("-","");
   await admin.query("create database "+database);
   const db=new Pool({...opt,database});

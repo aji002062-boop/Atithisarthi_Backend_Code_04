@@ -1,3 +1,4 @@
+require("./fixtures/isolated-env.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const db = require("../utils/tenant-database");

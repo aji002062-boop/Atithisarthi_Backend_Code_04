@@ -44,7 +44,7 @@ test("recipes are prospective, edits replace usage and cancelled lines release i
 test("PostgreSQL operations API on a disposable loopback cluster",{skip:!process.env.CASHIER_PG_PASSWORD},async t=>{
   process.env.NODE_ENV="test";process.env.SUPABASE_URL="https://example.invalid";
   process.env.SUPABASE_SERVICE_ROLE_KEY=id();process.env.JWT_SECRET=id();
-  const config={host:"127.0.0.1",port:57419,user:"postgres",database:"postgres",ssl:false,password:process.env.CASHIER_PG_PASSWORD};
+  const config=require("./fixtures/local-postgres.cjs")();
   const admin=new Pool(config),database="fixture_"+id().replaceAll("-","");
   await admin.query("create database "+database);
   const db=new Pool({...config,database});

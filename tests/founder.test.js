@@ -17,7 +17,7 @@ test("password rules reject weak, reused and truncated credentials",()=>{
   assert.ok(checkPassword(randomUUID(),original,"a@b.invalid"));
 });
 test("isolated founder flows",{skip:process.env.FOUNDER_ISOLATED_CLUSTER!=="1"||!process.env.CASHIER_PG_PASSWORD},async t=>{
- const base={user:"postgres",host:"127.0.0.1",port:57419,ssl:false,password:process.env.CASHIER_PG_PASSWORD};
+ const base=require("./fixtures/local-postgres.cjs")();
  const admin=new pg.Pool({...base,database:"postgres"}),name="founder_"+randomUUID().replaceAll("-","");
  await admin.query("create database "+name);
  const db=new pg.Pool({...base,database:name});

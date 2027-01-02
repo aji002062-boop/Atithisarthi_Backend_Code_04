@@ -34,8 +34,7 @@ test("food method periods are local calendar dates even on a UTC host",()=>{
 
 // Opt-in only on a disposable loopback PostgreSQL cluster. No application URL is used.
 test("isolated PostgreSQL 17 cashier workflows",{skip:!process.env.CASHIER_PG_PASSWORD},async t=>{
-  const config={host:"127.0.0.1",port:57419,user:"postgres",database:"postgres",ssl:false,
-    password:process.env.CASHIER_PG_PASSWORD};
+  const config=require("./fixtures/local-postgres.cjs")();
   const admin=new Pool(config),database="fixture_"+randomUUID().replaceAll("-","");
   await admin.query("create database "+database);
   const pool=new Pool({...config,database});

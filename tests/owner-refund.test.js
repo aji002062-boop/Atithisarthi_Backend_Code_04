@@ -42,7 +42,7 @@ test("refund type, stale amounts, sub-rupee remainders and mismatched orders",()
 // and the real provider adapter with all fetch calls intercepted in-process.
 test("owner refund API with committed reservations, strict merchant scope and simulated LIVE provider",
  {skip:!process.env.CASHIER_PG_PASSWORD},async t=>{
-  const cfg={host:"127.0.0.1",port:57419,user:"postgres",database:"postgres",ssl:false,password:process.env.CASHIER_PG_PASSWORD};
+  const cfg=require("./fixtures/local-postgres.cjs")();
   const admin=new Pool(cfg),database="fixture_"+id().replaceAll("-","");
   await admin.query("create database "+database);
   const pool=new Pool({...cfg,database});
